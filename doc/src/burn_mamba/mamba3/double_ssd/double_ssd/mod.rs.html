@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/mamba3/double_ssd/double_ssd/mod.rs`."><title>mod.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../../static.files/rustdoc-1e18a8e7.css"><meta name="rustdoc-vars" data-root-path="../../../../../" data-static-root-path="../../../../../static.files/" data-current-crate="burn_mamba" data-themes="" data-resource-suffix="" data-rustdoc-version="1.102.0-nightly (739adecd4 2026-11-24)" data-channel="nightly" data-search-js="search-085293d4.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../../src-files.js"></script><script defer src="../../../../../static.files/main-419f3a3f.js"></script><noscript><link rel="stylesheet" href="../../../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">burn_mamba/mamba3/double_ssd/double_ssd/</div>mod.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! # Mamba-3 — Double-Pass SSD Forward
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/mamba3/double_ssd/double_ssd/mod.rs`."><title>mod.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../../static.files/rustdoc-1e18a8e7.css"><meta name="rustdoc-vars" data-root-path="../../../../../" data-static-root-path="../../../../../static.files/" data-current-crate="burn_mamba" data-themes="" data-resource-suffix="" data-rustdoc-version="1.102.0-nightly (6181cc4f0 2026-11-28)" data-channel="nightly" data-search-js="search-085293d4.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../../src-files.js"></script><script defer src="../../../../../static.files/main-419f3a3f.js"></script><noscript><link rel="stylesheet" href="../../../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">burn_mamba/mamba3/double_ssd/double_ssd/</div>mod.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! # Mamba-3 — Double-Pass SSD Forward
 <a href=#2 id=2 data-nosnippet>2</a>//!
 <a href=#3 id=3 data-nosnippet>3</a>//! `forward_double_ssd_packed` and `step_double_ssd` on
 <a href=#4 id=4 data-nosnippet>4</a>//! [`Mamba3`](crate::mamba3::mamba3::Mamba3): the decomposition of
@@ -263,315 +263,313 @@
 <a href=#263 id=263 data-nosnippet>263</a>            b_bnlmhr: b_bnlmhr.clone(),
 <a href=#264 id=264 data-nosnippet>264</a>            c_bntmhr: c_bntmhr.clone(),
 <a href=#265 id=265 data-nosnippet>265</a>            initial_state_bhpr: cache.ssm_bhpr,
-<a href=#266 id=266 data-nosnippet>266</a>            init_state_hpr: <span class="self">self</span>.init_state_hpr.as_ref().map(|s| s.val()),
-<a href=#267 id=267 data-nosnippet>267</a>            read_stride: u,
-<a href=#268 id=268 data-nosnippet>268</a>            resets: packed.as_ref().map(|p| <span class="kw">crate</span>::packing::SsdResets {
-<a href=#269 id=269 data-nosnippet>269</a>                reset_bn: p.segments.reset_bn.clone(),
-<a href=#270 id=270 data-nosnippet>270</a>                origin_bhpr: p.origin.ssm_bhpr.clone(),
-<a href=#271 id=271 data-nosnippet>271</a>            }),
-<a href=#272 id=272 data-nosnippet>272</a>        };
-<a href=#273 id=273 data-nosnippet>273</a>        <span class="kw">let </span>(y_bntmhp, final_state_bhpr) = input_gamma.run(scan_options.ssd_path);
-<a href=#274 id=274 data-nosnippet>274</a>
-<a href=#275 id=275 data-nosnippet>275</a>        <span class="kw">let </span>(y_bntmhp, final_state_bhpr) = beta_sides.into_iter().fold(
-<a href=#276 id=276 data-nosnippet>276</a>            (y_bntmhp, final_state_bhpr),
-<a href=#277 id=277 data-nosnippet>277</a>            |(y_bntmhp, final_state_bhpr), (x_beta_bShp, b_prev_bSmhr)| {
-<a href=#278 id=278 data-nosnippet>278</a>                <span class="kw">let </span>x_beta_bnlhp =
-<a href=#279 id=279 data-nosnippet>279</a>                    x_beta_bShp.reshape([batch, nchunks, chunk_len, nheads, per_head_dim]);
-<a href=#280 id=280 data-nosnippet>280</a>                <span class="kw">let </span>b_prev_bnlmhr =
-<a href=#281 id=281 data-nosnippet>281</a>                    b_prev_bSmhr.reshape([batch, nchunks, chunk_len, mimo_rank, nheads, state_rank]);
-<a href=#282 id=282 data-nosnippet>282</a>                <span class="kw">let </span>v_beta_bnlmhp =
-<a href=#283 id=283 data-nosnippet>283</a>                    helpers::build_v_with_mimo::&lt;<span class="number">5</span>, <span class="number">6</span>&gt;(x_beta_bnlhp, mimo_x_hmp.as_ref(), <span class="number">3</span>);
-<a href=#284 id=284 data-nosnippet>284</a>                <span class="kw">let </span>zero_bhpr = Tensor::zeros([batch, nheads, per_head_dim, state_rank], <span class="kw-2">&amp;</span>device);
-<a href=#285 id=285 data-nosnippet>285</a>                <span class="kw">let </span>input_beta = Mamba3DoubleSsdInput {
-<a href=#286 id=286 data-nosnippet>286</a>                    v_bnlmhp: v_beta_bnlmhp,
-<a href=#287 id=287 data-nosnippet>287</a>                    da_bnlh: da_bnlh.clone(),
-<a href=#288 id=288 data-nosnippet>288</a>                    b_bnlmhr: b_prev_bnlmhr,
-<a href=#289 id=289 data-nosnippet>289</a>                    c_bntmhr: c_bntmhr.clone(),
-<a href=#290 id=290 data-nosnippet>290</a>                    initial_state_bhpr: zero_bhpr.clone(),
-<a href=#291 id=291 data-nosnippet>291</a>                    init_state_hpr: <span class="prelude-val">None</span>,
-<a href=#292 id=292 data-nosnippet>292</a>                    read_stride: u,
-<a href=#293 id=293 data-nosnippet>293</a>                    resets: reset_bn.clone().map(|reset_bn| <span class="kw">crate</span>::packing::SsdResets {
-<a href=#294 id=294 data-nosnippet>294</a>                        reset_bn,
-<a href=#295 id=295 data-nosnippet>295</a>                        origin_bhpr: zero_bhpr,
-<a href=#296 id=296 data-nosnippet>296</a>                    }),
-<a href=#297 id=297 data-nosnippet>297</a>                };
-<a href=#298 id=298 data-nosnippet>298</a>                <span class="kw">let </span>(y_beta_bntmhp, final_state_beta_bhpr) = input_beta.run(scan_options.ssd_path);
-<a href=#299 id=299 data-nosnippet>299</a>                (
-<a href=#300 id=300 data-nosnippet>300</a>                    y_bntmhp + y_beta_bntmhp,
-<a href=#301 id=301 data-nosnippet>301</a>                    final_state_bhpr + final_state_beta_bhpr,
-<a href=#302 id=302 data-nosnippet>302</a>                )
-<a href=#303 id=303 data-nosnippet>303</a>            },
-<a href=#304 id=304 data-nosnippet>304</a>        );
-<a href=#305 id=305 data-nosnippet>305</a>
-<a href=#306 id=306 data-nosnippet>306</a>        san(<span class="kw-2">&amp;</span>y_bntmhp);
-<a href=#307 id=307 data-nosnippet>307</a>        san(<span class="kw-2">&amp;</span>final_state_bhpr);
+<a href=#266 id=266 data-nosnippet>266</a>            read_stride: u,
+<a href=#267 id=267 data-nosnippet>267</a>            resets: packed.as_ref().map(|p| <span class="kw">crate</span>::packing::SsdResets {
+<a href=#268 id=268 data-nosnippet>268</a>                reset_bn: p.segments.reset_bn.clone(),
+<a href=#269 id=269 data-nosnippet>269</a>                origin_bhpr: p.origin.ssm_bhpr.clone(),
+<a href=#270 id=270 data-nosnippet>270</a>            }),
+<a href=#271 id=271 data-nosnippet>271</a>        };
+<a href=#272 id=272 data-nosnippet>272</a>        <span class="kw">let </span>(y_bntmhp, final_state_bhpr) = input_gamma.run(scan_options.ssd_path);
+<a href=#273 id=273 data-nosnippet>273</a>
+<a href=#274 id=274 data-nosnippet>274</a>        <span class="kw">let </span>(y_bntmhp, final_state_bhpr) = beta_sides.into_iter().fold(
+<a href=#275 id=275 data-nosnippet>275</a>            (y_bntmhp, final_state_bhpr),
+<a href=#276 id=276 data-nosnippet>276</a>            |(y_bntmhp, final_state_bhpr), (x_beta_bShp, b_prev_bSmhr)| {
+<a href=#277 id=277 data-nosnippet>277</a>                <span class="kw">let </span>x_beta_bnlhp =
+<a href=#278 id=278 data-nosnippet>278</a>                    x_beta_bShp.reshape([batch, nchunks, chunk_len, nheads, per_head_dim]);
+<a href=#279 id=279 data-nosnippet>279</a>                <span class="kw">let </span>b_prev_bnlmhr =
+<a href=#280 id=280 data-nosnippet>280</a>                    b_prev_bSmhr.reshape([batch, nchunks, chunk_len, mimo_rank, nheads, state_rank]);
+<a href=#281 id=281 data-nosnippet>281</a>                <span class="kw">let </span>v_beta_bnlmhp =
+<a href=#282 id=282 data-nosnippet>282</a>                    helpers::build_v_with_mimo::&lt;<span class="number">5</span>, <span class="number">6</span>&gt;(x_beta_bnlhp, mimo_x_hmp.as_ref(), <span class="number">3</span>);
+<a href=#283 id=283 data-nosnippet>283</a>                <span class="kw">let </span>zero_bhpr = Tensor::zeros([batch, nheads, per_head_dim, state_rank], <span class="kw-2">&amp;</span>device);
+<a href=#284 id=284 data-nosnippet>284</a>                <span class="kw">let </span>input_beta = Mamba3DoubleSsdInput {
+<a href=#285 id=285 data-nosnippet>285</a>                    v_bnlmhp: v_beta_bnlmhp,
+<a href=#286 id=286 data-nosnippet>286</a>                    da_bnlh: da_bnlh.clone(),
+<a href=#287 id=287 data-nosnippet>287</a>                    b_bnlmhr: b_prev_bnlmhr,
+<a href=#288 id=288 data-nosnippet>288</a>                    c_bntmhr: c_bntmhr.clone(),
+<a href=#289 id=289 data-nosnippet>289</a>                    initial_state_bhpr: zero_bhpr.clone(),
+<a href=#290 id=290 data-nosnippet>290</a>                    read_stride: u,
+<a href=#291 id=291 data-nosnippet>291</a>                    resets: reset_bn.clone().map(|reset_bn| <span class="kw">crate</span>::packing::SsdResets {
+<a href=#292 id=292 data-nosnippet>292</a>                        reset_bn,
+<a href=#293 id=293 data-nosnippet>293</a>                        origin_bhpr: zero_bhpr,
+<a href=#294 id=294 data-nosnippet>294</a>                    }),
+<a href=#295 id=295 data-nosnippet>295</a>                };
+<a href=#296 id=296 data-nosnippet>296</a>                <span class="kw">let </span>(y_beta_bntmhp, final_state_beta_bhpr) = input_beta.run(scan_options.ssd_path);
+<a href=#297 id=297 data-nosnippet>297</a>                (
+<a href=#298 id=298 data-nosnippet>298</a>                    y_bntmhp + y_beta_bntmhp,
+<a href=#299 id=299 data-nosnippet>299</a>                    final_state_bhpr + final_state_beta_bhpr,
+<a href=#300 id=300 data-nosnippet>300</a>                )
+<a href=#301 id=301 data-nosnippet>301</a>            },
+<a href=#302 id=302 data-nosnippet>302</a>        );
+<a href=#303 id=303 data-nosnippet>303</a>
+<a href=#304 id=304 data-nosnippet>304</a>        san(<span class="kw-2">&amp;</span>y_bntmhp);
+<a href=#305 id=305 data-nosnippet>305</a>        san(<span class="kw-2">&amp;</span>final_state_bhpr);
+<a href=#306 id=306 data-nosnippet>306</a>
+<a href=#307 id=307 data-nosnippet>307</a>        cache.ssm_bhpr = final_state_bhpr;
 <a href=#308 id=308 data-nosnippet>308</a>
-<a href=#309 id=309 data-nosnippet>309</a>        cache.ssm_bhpr = final_state_bhpr;
-<a href=#310 id=310 data-nosnippet>310</a>
-<a href=#311 id=311 data-nosnippet>311</a>        <span class="comment">// ── Unpad ─────────────────────────────────────────────────────────────
-<a href=#312 id=312 data-nosnippet>312</a>        // The SSD returns token resolution: the readout is after all `u`
-<a href=#313 id=313 data-nosnippet>313</a>        // writes, and the kernel computed only that position. From here, `t`
-<a href=#314 id=314 data-nosnippet>314</a>        // (`tokens`) is the time axis again: the read axis.
-<a href=#315 id=315 data-nosnippet>315</a>        </span><span class="kw">let </span>y_bTmhp = y_bntmhp.reshape([batch, tokens_padded, mimo_rank, nheads, per_head_dim]);
-<a href=#316 id=316 data-nosnippet>316</a>        <span class="kw">let </span>y_btmhp = <span class="kw">if </span>pad == <span class="number">0 </span>{
-<a href=#317 id=317 data-nosnippet>317</a>            y_bTmhp
-<a href=#318 id=318 data-nosnippet>318</a>        } <span class="kw">else </span>{
-<a href=#319 id=319 data-nosnippet>319</a>            y_bTmhp.narrow(<span class="number">1</span>, <span class="number">0</span>, tokens)
-<a href=#320 id=320 data-nosnippet>320</a>        };
-<a href=#321 id=321 data-nosnippet>321</a>
-<a href=#322 id=322 data-nosnippet>322</a>        <span class="comment">// ── The tail of the plant frame ───────────────────────────────────────
-<a href=#323 id=323 data-nosnippet>323</a>        </span><span class="self">self</span>.plant_tail(
-<a href=#324 id=324 data-nosnippet>324</a>            PlantTail {
-<a href=#325 id=325 data-nosnippet>325</a>                y_btmhp,
-<a href=#326 id=326 data-nosnippet>326</a>                z_bti,
-<a href=#327 id=327 data-nosnippet>327</a>                x_bshp,
-<a href=#328 id=328 data-nosnippet>328</a>                log_precision_bsh,
-<a href=#329 id=329 data-nosnippet>329</a>                tropical_ab_bsh,
-<a href=#330 id=330 data-nosnippet>330</a>                row_end,
-<a href=#331 id=331 data-nosnippet>331</a>                packed,
-<a href=#332 id=332 data-nosnippet>332</a>                new_rotation,
-<a href=#333 id=333 data-nosnippet>333</a>                new_tap_fifo,
-<a href=#334 id=334 data-nosnippet>334</a>            },
-<a href=#335 id=335 data-nosnippet>335</a>            cache,
-<a href=#336 id=336 data-nosnippet>336</a>        )
-<a href=#337 id=337 data-nosnippet>337</a>    }
-<a href=#338 id=338 data-nosnippet>338</a>}
-<a href=#339 id=339 data-nosnippet>339</a>
-<a href=#340 id=340 data-nosnippet>340</a><span class="comment">// ---------------------------------------------------------------------------
-<a href=#341 id=341 data-nosnippet>341</a>// Mamba3::step  (recurrent SSM — token-by-token decoding)
-<a href=#342 id=342 data-nosnippet>342</a>// ---------------------------------------------------------------------------
-<a href=#343 id=343 data-nosnippet>343</a>
-<a href=#344 id=344 data-nosnippet>344</a></span><span class="kw">mod </span>step {
-<a href=#345 id=345 data-nosnippet>345</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#346 id=346 data-nosnippet>346</a>
-<a href=#347 id=347 data-nosnippet>347</a>    <span class="kw">impl </span>Mamba3 {
-<a href=#348 id=348 data-nosnippet>348</a>        <span class="doccomment">/// State→output contraction:
-<a href=#349 id=349 data-nosnippet>349</a>        /// `out[b, m, h, p] = Σᵣ C[b, m, h, r] · state[b, h, p, r]`
-<a href=#350 id=350 data-nosnippet>350</a>        /// (`einsum('bhpr,bmhr-&gt;bmhp', state, C)`).
-<a href=#351 id=351 data-nosnippet>351</a>        ///
-<a href=#352 id=352 data-nosnippet>352</a>        /// At `mimo_rank == 1` the output axis of the GEMM is 1, so the matmul
-<a href=#353 id=353 data-nosnippet>353</a>        /// is a matrix–vector product. [`step_readout_siso`](Mamba3::step_readout_siso)
-<a href=#354 id=354 data-nosnippet>354</a>        /// writes it as a broadcast multiply plus a `state_rank` reduction.
-<a href=#355 id=355 data-nosnippet>355</a>        /// [`Mamba3Config::siso_specialization_decode`](crate::mamba3::mamba3::Mamba3Config::siso_specialization_decode)
-<a href=#356 id=356 data-nosnippet>356</a>        /// selects the branch. Both branches compute the same values and
-<a href=#357 id=357 data-nosnippet>357</a>        /// gradients.
-<a href=#358 id=358 data-nosnippet>358</a>        </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>step_readout(
-<a href=#359 id=359 data-nosnippet>359</a>            state_bhpr: Tensor&lt;<span class="number">4</span>&gt;,
-<a href=#360 id=360 data-nosnippet>360</a>            c_bmhr: Tensor&lt;<span class="number">4</span>&gt;,
-<a href=#361 id=361 data-nosnippet>361</a>            siso_specialization: bool,
-<a href=#362 id=362 data-nosnippet>362</a>        ) -&gt; Tensor&lt;<span class="number">4</span>&gt; {
-<a href=#363 id=363 data-nosnippet>363</a>            <span class="kw">let </span>[_batch, mimo_rank, _nheads, _state_rank] = c_bmhr.dims();
-<a href=#364 id=364 data-nosnippet>364</a>            <span class="kw">if </span>mimo_rank == <span class="number">1 </span>&amp;&amp; siso_specialization {
-<a href=#365 id=365 data-nosnippet>365</a>                <span class="self">Self</span>::step_readout_siso(state_bhpr, c_bmhr)
-<a href=#366 id=366 data-nosnippet>366</a>            } <span class="kw">else </span>{
-<a href=#367 id=367 data-nosnippet>367</a>                <span class="self">Self</span>::step_readout_mimo(state_bhpr, c_bmhr)
-<a href=#368 id=368 data-nosnippet>368</a>            }
-<a href=#369 id=369 data-nosnippet>369</a>        }
-<a href=#370 id=370 data-nosnippet>370</a>
-<a href=#371 id=371 data-nosnippet>371</a>        <span class="doccomment">/// SISO (`mimo_rank == 1`) state→output contraction: broadcast `C` over
-<a href=#372 id=372 data-nosnippet>372</a>        /// `per_head_dim` and reduce `state_rank`.
-<a href=#373 id=373 data-nosnippet>373</a>        </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>step_readout_siso(state_bhpr: Tensor&lt;<span class="number">4</span>&gt;, c_bmhr: Tensor&lt;<span class="number">4</span>&gt;) -&gt; Tensor&lt;<span class="number">4</span>&gt; {
-<a href=#374 id=374 data-nosnippet>374</a>            <span class="kw">let </span>c_bh1r: Tensor&lt;<span class="number">4</span>&gt; = c_bmhr.squeeze_dim::&lt;<span class="number">3</span>&gt;(<span class="number">1</span>).unsqueeze_dim(<span class="number">2</span>);
-<a href=#375 id=375 data-nosnippet>375</a>            <span class="kw">let </span>out_bhp1: Tensor&lt;<span class="number">4</span>&gt; = (state_bhpr * c_bh1r).sum_dim(<span class="number">3</span>);
-<a href=#376 id=376 data-nosnippet>376</a>            out_bhp1.squeeze_dim::&lt;<span class="number">3</span>&gt;(<span class="number">3</span>).unsqueeze_dim(<span class="number">1</span>) <span class="comment">// out_b1hp
-<a href=#377 id=377 data-nosnippet>377</a>        </span>}
-<a href=#378 id=378 data-nosnippet>378</a>
-<a href=#379 id=379 data-nosnippet>379</a>        <span class="doccomment">/// General MIMO state→output contraction: one matmul over `state_rank`.
-<a href=#380 id=380 data-nosnippet>380</a>        </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>step_readout_mimo(state_bhpr: Tensor&lt;<span class="number">4</span>&gt;, c_bmhr: Tensor&lt;<span class="number">4</span>&gt;) -&gt; Tensor&lt;<span class="number">4</span>&gt; {
-<a href=#381 id=381 data-nosnippet>381</a>            <span class="kw">let </span>c_bhrm = c_bmhr.permute([<span class="number">0</span>, <span class="number">2</span>, <span class="number">3</span>, <span class="number">1</span>]);
-<a href=#382 id=382 data-nosnippet>382</a>            <span class="kw">let </span>out_bhpm = state_bhpr.matmul(c_bhrm);
-<a href=#383 id=383 data-nosnippet>383</a>            out_bhpm.permute([<span class="number">0</span>, <span class="number">3</span>, <span class="number">1</span>, <span class="number">2</span>])
-<a href=#384 id=384 data-nosnippet>384</a>        }
-<a href=#385 id=385 data-nosnippet>385</a>
-<a href=#386 id=386 data-nosnippet>386</a>        <span class="doccomment">/// Process a **single token** with the pure recurrent form (the
-<a href=#387 id=387 data-nosnippet>387</a>        /// formulas are in [`Mamba3::step`]). `step` has no pathway, and it
-<a href=#388 id=388 data-nosnippet>388</a>        /// calls this function.
-<a href=#389 id=389 data-nosnippet>389</a>        ///
-<a href=#390 id=390 data-nosnippet>390</a>        /// At `micro_steps = u &gt; 1` the token is `u` of those micro-steps
-<a href=#391 id=391 data-nosnippet>391</a>        /// ([`crate::mamba3::product`]). This function evaluates them
-<a href=#392 id=392 data-nosnippet>392</a>        /// **together**, not one at a time (see the body).
-<a href=#393 id=393 data-nosnippet>393</a>        ///
-<a href=#394 id=394 data-nosnippet>394</a>        /// # Shapes
-<a href=#395 id=395 data-nosnippet>395</a>        /// - `input_bd` : `[batch, d_model]`
-<a href=#396 id=396 data-nosnippet>396</a>        /// - output     : `[batch, d_model]`
-<a href=#397 id=397 data-nosnippet>397</a>        </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>step_double_ssd(
-<a href=#398 id=398 data-nosnippet>398</a>            <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#399 id=399 data-nosnippet>399</a>            input_bd: Tensor&lt;<span class="number">2</span>&gt;,
-<a href=#400 id=400 data-nosnippet>400</a>            cache: <span class="prelude-ty">Option</span>&lt;Mamba3Cache&gt;,
-<a href=#401 id=401 data-nosnippet>401</a>        ) -&gt; (Tensor&lt;<span class="number">2</span>&gt;, Mamba3Cache) {
-<a href=#402 id=402 data-nosnippet>402</a>            <span class="kw">let </span>[batch, _d_model] = input_bd.dims();
-<a href=#403 id=403 data-nosnippet>403</a>            <span class="kw">let </span>nheads = <span class="self">self</span>.nheads();
-<a href=#404 id=404 data-nosnippet>404</a>            <span class="kw">let </span>per_head_dim = <span class="self">self</span>.per_head_dim();
-<a href=#405 id=405 data-nosnippet>405</a>            <span class="kw">let </span>state_rank = <span class="self">self</span>.state_rank;
-<a href=#406 id=406 data-nosnippet>406</a>            <span class="kw">let </span>mimo_rank = <span class="self">self</span>.mimo_rank;
-<a href=#407 id=407 data-nosnippet>407</a>            <span class="kw">let </span>u = <span class="self">self</span>.micro_steps;
-<a href=#408 id=408 data-nosnippet>408</a>
-<a href=#409 id=409 data-nosnippet>409</a>            <span class="comment">// ── The entry of the plant frame, at `tokens = 1` ─────────────────
-<a href=#410 id=410 data-nosnippet>410</a>            // `step` adds a read axis of length 1 to its input, and removes it
-<a href=#411 id=411 data-nosnippet>411</a>            // from the output of the tail. The write axis of the streams is
-<a href=#412 id=412 data-nosnippet>412</a>            // then the `u` micro-steps of the token. A Kalman gain computes its
-<a href=#413 id=413 data-nosnippet>413</a>            // decay in the entry, from the cached `ln Λ`, over those `u`
-<a href=#414 id=414 data-nosnippet>414</a>            // micro-steps: the scan of `forward` at `len = u`.
-<a href=#415 id=415 data-nosnippet>415</a>            </span><span class="kw">let </span>PlantEntry {
-<a href=#416 id=416 data-nosnippet>416</a>                <span class="kw-2">mut </span>cache,
-<a href=#417 id=417 data-nosnippet>417</a>                packed: <span class="kw">_</span>,
-<a href=#418 id=418 data-nosnippet>418</a>                row_end,
-<a href=#419 id=419 data-nosnippet>419</a>                z_bti: z_b1i,
-<a href=#420 id=420 data-nosnippet>420</a>                x_bshp: x_buhp,
-<a href=#421 id=421 data-nosnippet>421</a>                b_bsmhr: b_bumhr,
-<a href=#422 id=422 data-nosnippet>422</a>                c_btmhr: c_b1mhr,
-<a href=#423 id=423 data-nosnippet>423</a>                da_bsh: da_buh,
-<a href=#424 id=424 data-nosnippet>424</a>                alpha_bsh: alpha_buh,
-<a href=#425 id=425 data-nosnippet>425</a>                nu_bsh: nu_buh,
-<a href=#426 id=426 data-nosnippet>426</a>                nu_interior_bsh: nu_interior_buh,
-<a href=#427 id=427 data-nosnippet>427</a>                gamma_bsh: gamma_buh,
-<a href=#428 id=428 data-nosnippet>428</a>                log_precision_bsh: log_precision_buh,
-<a href=#429 id=429 data-nosnippet>429</a>                tropical_ab_bsh: tropical_ab_buh,
-<a href=#430 id=430 data-nosnippet>430</a>                new_rotation,
-<a href=#431 id=431 data-nosnippet>431</a>                new_tap_fifo,
-<a href=#432 id=432 data-nosnippet>432</a>            } = <span class="self">self</span>.plant_entry(input_bd.unsqueeze_dim::&lt;<span class="number">3</span>&gt;(<span class="number">1</span>), cache, <span class="prelude-val">None</span>, <span class="prelude-val">None</span>);
-<a href=#433 id=433 data-nosnippet>433</a>            <span class="kw">let </span>mimo_x_hmp = <span class="self">self</span>.mimo_x_hmp.as_ref().map(|p| p.val());
-<a href=#434 id=434 data-nosnippet>434</a>            <span class="kw">let </span>siso = <span class="self">self</span>.use_siso_decode_kernels();
-<a href=#435 id=435 data-nosnippet>435</a>
-<a href=#436 id=436 data-nosnippet>436</a>            <span class="comment">// ── The `u` micro-steps of the token at once, then one readout ──────
-<a href=#437 id=437 data-nosnippet>437</a>            // MambaProduct evaluates a token as `u` consecutive positions of the
-<a href=#438 id=438 data-nosnippet>438</a>            // ordinary recurrence. So a `step` call is a **write-axis block** of
-<a href=#439 id=439 data-nosnippet>439</a>            // length `u`, and one call is `forward` on a one-token sequence
-<a href=#440 id=440 data-nosnippet>440</a>            // (the parity tests assert this). The block is not walked one
-<a href=#441 id=441 data-nosnippet>441</a>            // position at a time, because that is not necessary. After the RoPE
-<a href=#442 id=442 data-nosnippet>442</a>            // trick, the transition inside the block is the *scalar* `α`,
-<a href=#443 id=443 data-nosnippet>443</a>            // so the block has a closed form:
+<a href=#309 id=309 data-nosnippet>309</a>        <span class="comment">// ── Unpad ─────────────────────────────────────────────────────────────
+<a href=#310 id=310 data-nosnippet>310</a>        // The SSD returns token resolution: the readout is after all `u`
+<a href=#311 id=311 data-nosnippet>311</a>        // writes, and the kernel computed only that position. From here, `t`
+<a href=#312 id=312 data-nosnippet>312</a>        // (`tokens`) is the time axis again: the read axis.
+<a href=#313 id=313 data-nosnippet>313</a>        </span><span class="kw">let </span>y_bTmhp = y_bntmhp.reshape([batch, tokens_padded, mimo_rank, nheads, per_head_dim]);
+<a href=#314 id=314 data-nosnippet>314</a>        <span class="kw">let </span>y_btmhp = <span class="kw">if </span>pad == <span class="number">0 </span>{
+<a href=#315 id=315 data-nosnippet>315</a>            y_bTmhp
+<a href=#316 id=316 data-nosnippet>316</a>        } <span class="kw">else </span>{
+<a href=#317 id=317 data-nosnippet>317</a>            y_bTmhp.narrow(<span class="number">1</span>, <span class="number">0</span>, tokens)
+<a href=#318 id=318 data-nosnippet>318</a>        };
+<a href=#319 id=319 data-nosnippet>319</a>
+<a href=#320 id=320 data-nosnippet>320</a>        <span class="comment">// ── The tail of the plant frame ───────────────────────────────────────
+<a href=#321 id=321 data-nosnippet>321</a>        </span><span class="self">self</span>.plant_tail(
+<a href=#322 id=322 data-nosnippet>322</a>            PlantTail {
+<a href=#323 id=323 data-nosnippet>323</a>                y_btmhp,
+<a href=#324 id=324 data-nosnippet>324</a>                z_bti,
+<a href=#325 id=325 data-nosnippet>325</a>                x_bshp,
+<a href=#326 id=326 data-nosnippet>326</a>                log_precision_bsh,
+<a href=#327 id=327 data-nosnippet>327</a>                tropical_ab_bsh,
+<a href=#328 id=328 data-nosnippet>328</a>                row_end,
+<a href=#329 id=329 data-nosnippet>329</a>                packed,
+<a href=#330 id=330 data-nosnippet>330</a>                new_rotation,
+<a href=#331 id=331 data-nosnippet>331</a>                new_tap_fifo,
+<a href=#332 id=332 data-nosnippet>332</a>            },
+<a href=#333 id=333 data-nosnippet>333</a>            cache,
+<a href=#334 id=334 data-nosnippet>334</a>        )
+<a href=#335 id=335 data-nosnippet>335</a>    }
+<a href=#336 id=336 data-nosnippet>336</a>}
+<a href=#337 id=337 data-nosnippet>337</a>
+<a href=#338 id=338 data-nosnippet>338</a><span class="comment">// ---------------------------------------------------------------------------
+<a href=#339 id=339 data-nosnippet>339</a>// Mamba3::step  (recurrent SSM — token-by-token decoding)
+<a href=#340 id=340 data-nosnippet>340</a>// ---------------------------------------------------------------------------
+<a href=#341 id=341 data-nosnippet>341</a>
+<a href=#342 id=342 data-nosnippet>342</a></span><span class="kw">mod </span>step {
+<a href=#343 id=343 data-nosnippet>343</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#344 id=344 data-nosnippet>344</a>
+<a href=#345 id=345 data-nosnippet>345</a>    <span class="kw">impl </span>Mamba3 {
+<a href=#346 id=346 data-nosnippet>346</a>        <span class="doccomment">/// State→output contraction:
+<a href=#347 id=347 data-nosnippet>347</a>        /// `out[b, m, h, p] = Σᵣ C[b, m, h, r] · state[b, h, p, r]`
+<a href=#348 id=348 data-nosnippet>348</a>        /// (`einsum('bhpr,bmhr-&gt;bmhp', state, C)`).
+<a href=#349 id=349 data-nosnippet>349</a>        ///
+<a href=#350 id=350 data-nosnippet>350</a>        /// At `mimo_rank == 1` the output axis of the GEMM is 1, so the matmul
+<a href=#351 id=351 data-nosnippet>351</a>        /// is a matrix–vector product. [`step_readout_siso`](Mamba3::step_readout_siso)
+<a href=#352 id=352 data-nosnippet>352</a>        /// writes it as a broadcast multiply plus a `state_rank` reduction.
+<a href=#353 id=353 data-nosnippet>353</a>        /// [`Mamba3Config::siso_specialization_decode`](crate::mamba3::mamba3::Mamba3Config::siso_specialization_decode)
+<a href=#354 id=354 data-nosnippet>354</a>        /// selects the branch. Both branches compute the same values and
+<a href=#355 id=355 data-nosnippet>355</a>        /// gradients.
+<a href=#356 id=356 data-nosnippet>356</a>        </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>step_readout(
+<a href=#357 id=357 data-nosnippet>357</a>            state_bhpr: Tensor&lt;<span class="number">4</span>&gt;,
+<a href=#358 id=358 data-nosnippet>358</a>            c_bmhr: Tensor&lt;<span class="number">4</span>&gt;,
+<a href=#359 id=359 data-nosnippet>359</a>            siso_specialization: bool,
+<a href=#360 id=360 data-nosnippet>360</a>        ) -&gt; Tensor&lt;<span class="number">4</span>&gt; {
+<a href=#361 id=361 data-nosnippet>361</a>            <span class="kw">let </span>[_batch, mimo_rank, _nheads, _state_rank] = c_bmhr.dims();
+<a href=#362 id=362 data-nosnippet>362</a>            <span class="kw">if </span>mimo_rank == <span class="number">1 </span>&amp;&amp; siso_specialization {
+<a href=#363 id=363 data-nosnippet>363</a>                <span class="self">Self</span>::step_readout_siso(state_bhpr, c_bmhr)
+<a href=#364 id=364 data-nosnippet>364</a>            } <span class="kw">else </span>{
+<a href=#365 id=365 data-nosnippet>365</a>                <span class="self">Self</span>::step_readout_mimo(state_bhpr, c_bmhr)
+<a href=#366 id=366 data-nosnippet>366</a>            }
+<a href=#367 id=367 data-nosnippet>367</a>        }
+<a href=#368 id=368 data-nosnippet>368</a>
+<a href=#369 id=369 data-nosnippet>369</a>        <span class="doccomment">/// SISO (`mimo_rank == 1`) state→output contraction: broadcast `C` over
+<a href=#370 id=370 data-nosnippet>370</a>        /// `per_head_dim` and reduce `state_rank`.
+<a href=#371 id=371 data-nosnippet>371</a>        </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>step_readout_siso(state_bhpr: Tensor&lt;<span class="number">4</span>&gt;, c_bmhr: Tensor&lt;<span class="number">4</span>&gt;) -&gt; Tensor&lt;<span class="number">4</span>&gt; {
+<a href=#372 id=372 data-nosnippet>372</a>            <span class="kw">let </span>c_bh1r: Tensor&lt;<span class="number">4</span>&gt; = c_bmhr.squeeze_dim::&lt;<span class="number">3</span>&gt;(<span class="number">1</span>).unsqueeze_dim(<span class="number">2</span>);
+<a href=#373 id=373 data-nosnippet>373</a>            <span class="kw">let </span>out_bhp1: Tensor&lt;<span class="number">4</span>&gt; = (state_bhpr * c_bh1r).sum_dim(<span class="number">3</span>);
+<a href=#374 id=374 data-nosnippet>374</a>            out_bhp1.squeeze_dim::&lt;<span class="number">3</span>&gt;(<span class="number">3</span>).unsqueeze_dim(<span class="number">1</span>) <span class="comment">// out_b1hp
+<a href=#375 id=375 data-nosnippet>375</a>        </span>}
+<a href=#376 id=376 data-nosnippet>376</a>
+<a href=#377 id=377 data-nosnippet>377</a>        <span class="doccomment">/// General MIMO state→output contraction: one matmul over `state_rank`.
+<a href=#378 id=378 data-nosnippet>378</a>        </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>step_readout_mimo(state_bhpr: Tensor&lt;<span class="number">4</span>&gt;, c_bmhr: Tensor&lt;<span class="number">4</span>&gt;) -&gt; Tensor&lt;<span class="number">4</span>&gt; {
+<a href=#379 id=379 data-nosnippet>379</a>            <span class="kw">let </span>c_bhrm = c_bmhr.permute([<span class="number">0</span>, <span class="number">2</span>, <span class="number">3</span>, <span class="number">1</span>]);
+<a href=#380 id=380 data-nosnippet>380</a>            <span class="kw">let </span>out_bhpm = state_bhpr.matmul(c_bhrm);
+<a href=#381 id=381 data-nosnippet>381</a>            out_bhpm.permute([<span class="number">0</span>, <span class="number">3</span>, <span class="number">1</span>, <span class="number">2</span>])
+<a href=#382 id=382 data-nosnippet>382</a>        }
+<a href=#383 id=383 data-nosnippet>383</a>
+<a href=#384 id=384 data-nosnippet>384</a>        <span class="doccomment">/// Process a **single token** with the pure recurrent form (the
+<a href=#385 id=385 data-nosnippet>385</a>        /// formulas are in [`Mamba3::step`]). `step` has no pathway, and it
+<a href=#386 id=386 data-nosnippet>386</a>        /// calls this function.
+<a href=#387 id=387 data-nosnippet>387</a>        ///
+<a href=#388 id=388 data-nosnippet>388</a>        /// At `micro_steps = u &gt; 1` the token is `u` of those micro-steps
+<a href=#389 id=389 data-nosnippet>389</a>        /// ([`crate::mamba3::product`]). This function evaluates them
+<a href=#390 id=390 data-nosnippet>390</a>        /// **together**, not one at a time (see the body).
+<a href=#391 id=391 data-nosnippet>391</a>        ///
+<a href=#392 id=392 data-nosnippet>392</a>        /// # Shapes
+<a href=#393 id=393 data-nosnippet>393</a>        /// - `input_bd` : `[batch, d_model]`
+<a href=#394 id=394 data-nosnippet>394</a>        /// - output     : `[batch, d_model]`
+<a href=#395 id=395 data-nosnippet>395</a>        </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>step_double_ssd(
+<a href=#396 id=396 data-nosnippet>396</a>            <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#397 id=397 data-nosnippet>397</a>            input_bd: Tensor&lt;<span class="number">2</span>&gt;,
+<a href=#398 id=398 data-nosnippet>398</a>            cache: <span class="prelude-ty">Option</span>&lt;Mamba3Cache&gt;,
+<a href=#399 id=399 data-nosnippet>399</a>        ) -&gt; (Tensor&lt;<span class="number">2</span>&gt;, Mamba3Cache) {
+<a href=#400 id=400 data-nosnippet>400</a>            <span class="kw">let </span>[batch, _d_model] = input_bd.dims();
+<a href=#401 id=401 data-nosnippet>401</a>            <span class="kw">let </span>nheads = <span class="self">self</span>.nheads();
+<a href=#402 id=402 data-nosnippet>402</a>            <span class="kw">let </span>per_head_dim = <span class="self">self</span>.per_head_dim();
+<a href=#403 id=403 data-nosnippet>403</a>            <span class="kw">let </span>state_rank = <span class="self">self</span>.state_rank;
+<a href=#404 id=404 data-nosnippet>404</a>            <span class="kw">let </span>mimo_rank = <span class="self">self</span>.mimo_rank;
+<a href=#405 id=405 data-nosnippet>405</a>            <span class="kw">let </span>u = <span class="self">self</span>.micro_steps;
+<a href=#406 id=406 data-nosnippet>406</a>
+<a href=#407 id=407 data-nosnippet>407</a>            <span class="comment">// ── The entry of the plant frame, at `tokens = 1` ─────────────────
+<a href=#408 id=408 data-nosnippet>408</a>            // `step` adds a read axis of length 1 to its input, and removes it
+<a href=#409 id=409 data-nosnippet>409</a>            // from the output of the tail. The write axis of the streams is
+<a href=#410 id=410 data-nosnippet>410</a>            // then the `u` micro-steps of the token. A Kalman gain computes its
+<a href=#411 id=411 data-nosnippet>411</a>            // decay in the entry, from the cached `ln Λ`, over those `u`
+<a href=#412 id=412 data-nosnippet>412</a>            // micro-steps: the scan of `forward` at `len = u`.
+<a href=#413 id=413 data-nosnippet>413</a>            </span><span class="kw">let </span>PlantEntry {
+<a href=#414 id=414 data-nosnippet>414</a>                <span class="kw-2">mut </span>cache,
+<a href=#415 id=415 data-nosnippet>415</a>                packed: <span class="kw">_</span>,
+<a href=#416 id=416 data-nosnippet>416</a>                row_end,
+<a href=#417 id=417 data-nosnippet>417</a>                z_bti: z_b1i,
+<a href=#418 id=418 data-nosnippet>418</a>                x_bshp: x_buhp,
+<a href=#419 id=419 data-nosnippet>419</a>                b_bsmhr: b_bumhr,
+<a href=#420 id=420 data-nosnippet>420</a>                c_btmhr: c_b1mhr,
+<a href=#421 id=421 data-nosnippet>421</a>                da_bsh: da_buh,
+<a href=#422 id=422 data-nosnippet>422</a>                alpha_bsh: alpha_buh,
+<a href=#423 id=423 data-nosnippet>423</a>                nu_bsh: nu_buh,
+<a href=#424 id=424 data-nosnippet>424</a>                nu_interior_bsh: nu_interior_buh,
+<a href=#425 id=425 data-nosnippet>425</a>                gamma_bsh: gamma_buh,
+<a href=#426 id=426 data-nosnippet>426</a>                log_precision_bsh: log_precision_buh,
+<a href=#427 id=427 data-nosnippet>427</a>                tropical_ab_bsh: tropical_ab_buh,
+<a href=#428 id=428 data-nosnippet>428</a>                new_rotation,
+<a href=#429 id=429 data-nosnippet>429</a>                new_tap_fifo,
+<a href=#430 id=430 data-nosnippet>430</a>            } = <span class="self">self</span>.plant_entry(input_bd.unsqueeze_dim::&lt;<span class="number">3</span>&gt;(<span class="number">1</span>), cache, <span class="prelude-val">None</span>, <span class="prelude-val">None</span>);
+<a href=#431 id=431 data-nosnippet>431</a>            <span class="kw">let </span>mimo_x_hmp = <span class="self">self</span>.mimo_x_hmp.as_ref().map(|p| p.val());
+<a href=#432 id=432 data-nosnippet>432</a>            <span class="kw">let </span>siso = <span class="self">self</span>.use_siso_decode_kernels();
+<a href=#433 id=433 data-nosnippet>433</a>
+<a href=#434 id=434 data-nosnippet>434</a>            <span class="comment">// ── The `u` micro-steps of the token at once, then one readout ──────
+<a href=#435 id=435 data-nosnippet>435</a>            // MambaProduct evaluates a token as `u` consecutive positions of the
+<a href=#436 id=436 data-nosnippet>436</a>            // ordinary recurrence. So a `step` call is a **write-axis block** of
+<a href=#437 id=437 data-nosnippet>437</a>            // length `u`, and one call is `forward` on a one-token sequence
+<a href=#438 id=438 data-nosnippet>438</a>            // (the parity tests assert this). The block is not walked one
+<a href=#439 id=439 data-nosnippet>439</a>            // position at a time, because that is not necessary. After the RoPE
+<a href=#440 id=440 data-nosnippet>440</a>            // trick, the transition inside the block is the *scalar* `α`,
+<a href=#441 id=441 data-nosnippet>441</a>            // so the block has a closed form:
+<a href=#442 id=442 data-nosnippet>442</a>            //
+<a href=#443 id=443 data-nosnippet>443</a>            //     h = (∏ⱼ αⱼ)·h₋₁ + Σⱼ wⱼ · writeⱼ ,    wⱼ = ∏_{r&gt;j} αᵣ
 <a href=#444 id=444 data-nosnippet>444</a>            //
-<a href=#445 id=445 data-nosnippet>445</a>            //     h = (∏ⱼ αⱼ)·h₋₁ + Σⱼ wⱼ · writeⱼ ,    wⱼ = ∏_{r&gt;j} αᵣ
-<a href=#446 id=446 data-nosnippet>446</a>            //
-<a href=#447 id=447 data-nosnippet>447</a>            // Its transport `wⱼ` is the decay of a write to the end of the
-<a href=#448 id=448 data-nosnippet>448</a>            // block. [`crate::mamba3::helpers::tail_decay`] computes the same
-<a href=#449 id=449 data-nosnippet>449</a>            // quantity for the tap FIFO, but only over the last `lag` of the
-<a href=#450 id=450 data-nosnippet>450</a>            // block. `wⱼ` covers the whole block.
-<a href=#451 id=451 data-nosnippet>451</a>            //
-<a href=#452 id=452 data-nosnippet>452</a>            // Every `writeⱼ` is an outer product into one shared state. So with
-<a href=#453 id=453 data-nosnippet>453</a>            // the transport, and with `(u, mimo_rank)` fused into one
-<a href=#454 id=454 data-nosnippet>454</a>            // contracted axis, each **side** of the recurrence is one
-<a href=#455 id=455 data-nosnippet>455</a>            // [`helpers::mimo_outer_sum`]. This is the same collapse as the
-<a href=#456 id=456 data-nosnippet>456</a>            // single-SSD boundary seed over its slots. Thus the op count does
-<a href=#457 id=457 data-nosnippet>457</a>            // not depend on `u`. At `u = 1` the fused axis is `mimo_rank`, and
-<a href=#458 id=458 data-nosnippet>458</a>            // this is the unchanged op graph of stock Mamba-3.
-<a href=#459 id=459 data-nosnippet>459</a>            //
-<a href=#460 id=460 data-nosnippet>460</a>            // All of this leaves the trapezoid unchanged. A tap at
-<a href=#461 id=461 data-nosnippet>461</a>            // [`TapPattern::tap_lag`] reads write position `p − lag`: the
-<a href=#462 id=462 data-nosnippet>462</a>            // [`helpers::shift_stream`] of `forward` over this block, with the
-<a href=#463 id=463 data-nosnippet>463</a>            // FIFO of the cache as the prefix. `β = ν·α` times
-<a href=#464 id=464 data-nosnippet>464</a>            // [`helpers::interior_gap_decay`] is the same gap transport (§9). At
-<a href=#465 id=465 data-nosnippet>465</a>            // lag 1 that gap has no interior, and the FIFO is one slot deep. At
-<a href=#466 id=466 data-nosnippet>466</a>            // lag `u` the block is exactly as long as the lag, so every tap
-<a href=#467 id=467 data-nosnippet>467</a>            // reads the FIFO, and none reads within the block.
-<a href=#468 id=468 data-nosnippet>468</a>            </span><span class="kw">let </span>lag = <span class="self">self</span>.tap_lag();
-<a href=#469 id=469 data-nosnippet>469</a>
-<a href=#470 id=470 data-nosnippet>470</a>            <span class="comment">// ── The two transports of the block ───────────────────────────────
-<a href=#471 id=471 data-nosnippet>471</a>            // `w` carries a write to the end of the block (`None` at `u = 1`,
-<a href=#472 id=472 data-nosnippet>472</a>            // where that product is empty). `α_total` is the whole transition
-<a href=#473 id=473 data-nosnippet>473</a>            // of the token, the one factor on the carried state.
-<a href=#474 id=474 data-nosnippet>474</a>            </span><span class="kw">let </span>w_buh = helpers::tail_decay(da_buh.clone(), u);
-<a href=#475 id=475 data-nosnippet>475</a>            <span class="kw">let </span>alpha_total_bh11 = da_buh
-<a href=#476 id=476 data-nosnippet>476</a>                .clone()
-<a href=#477 id=477 data-nosnippet>477</a>                .sum_dim(<span class="number">1</span>)
-<a href=#478 id=478 data-nosnippet>478</a>                .squeeze_dim::&lt;<span class="number">2</span>&gt;(<span class="number">1</span>)
-<a href=#479 id=479 data-nosnippet>479</a>                .exp()
-<a href=#480 id=480 data-nosnippet>480</a>                .unsqueeze_dims::&lt;<span class="number">4</span>&gt;(<span class="kw-2">&amp;</span>[<span class="number">2</span>, <span class="number">3</span>]);
-<a href=#481 id=481 data-nosnippet>481</a>
-<a href=#482 id=482 data-nosnippet>482</a>            <span class="comment">// One side of the recurrence, transported and fused:
+<a href=#445 id=445 data-nosnippet>445</a>            // Its transport `wⱼ` is the decay of a write to the end of the
+<a href=#446 id=446 data-nosnippet>446</a>            // block. [`crate::mamba3::helpers::tail_decay`] computes the same
+<a href=#447 id=447 data-nosnippet>447</a>            // quantity for the tap FIFO, but only over the last `lag` of the
+<a href=#448 id=448 data-nosnippet>448</a>            // block. `wⱼ` covers the whole block.
+<a href=#449 id=449 data-nosnippet>449</a>            //
+<a href=#450 id=450 data-nosnippet>450</a>            // Every `writeⱼ` is an outer product into one shared state. So with
+<a href=#451 id=451 data-nosnippet>451</a>            // the transport, and with `(u, mimo_rank)` fused into one
+<a href=#452 id=452 data-nosnippet>452</a>            // contracted axis, each **side** of the recurrence is one
+<a href=#453 id=453 data-nosnippet>453</a>            // [`helpers::mimo_outer_sum`]. This is the same collapse as the
+<a href=#454 id=454 data-nosnippet>454</a>            // single-SSD boundary seed over its slots. Thus the op count does
+<a href=#455 id=455 data-nosnippet>455</a>            // not depend on `u`. At `u = 1` the fused axis is `mimo_rank`, and
+<a href=#456 id=456 data-nosnippet>456</a>            // this is the unchanged op graph of stock Mamba-3.
+<a href=#457 id=457 data-nosnippet>457</a>            //
+<a href=#458 id=458 data-nosnippet>458</a>            // All of this leaves the trapezoid unchanged. A tap at
+<a href=#459 id=459 data-nosnippet>459</a>            // [`TapPattern::tap_lag`] reads write position `p − lag`: the
+<a href=#460 id=460 data-nosnippet>460</a>            // [`helpers::shift_stream`] of `forward` over this block, with the
+<a href=#461 id=461 data-nosnippet>461</a>            // FIFO of the cache as the prefix. `β = ν·α` times
+<a href=#462 id=462 data-nosnippet>462</a>            // [`helpers::interior_gap_decay`] is the same gap transport (§9). At
+<a href=#463 id=463 data-nosnippet>463</a>            // lag 1 that gap has no interior, and the FIFO is one slot deep. At
+<a href=#464 id=464 data-nosnippet>464</a>            // lag `u` the block is exactly as long as the lag, so every tap
+<a href=#465 id=465 data-nosnippet>465</a>            // reads the FIFO, and none reads within the block.
+<a href=#466 id=466 data-nosnippet>466</a>            </span><span class="kw">let </span>lag = <span class="self">self</span>.tap_lag();
+<a href=#467 id=467 data-nosnippet>467</a>
+<a href=#468 id=468 data-nosnippet>468</a>            <span class="comment">// ── The two transports of the block ───────────────────────────────
+<a href=#469 id=469 data-nosnippet>469</a>            // `w` carries a write to the end of the block (`None` at `u = 1`,
+<a href=#470 id=470 data-nosnippet>470</a>            // where that product is empty). `α_total` is the whole transition
+<a href=#471 id=471 data-nosnippet>471</a>            // of the token, the one factor on the carried state.
+<a href=#472 id=472 data-nosnippet>472</a>            </span><span class="kw">let </span>w_buh = helpers::tail_decay(da_buh.clone(), u);
+<a href=#473 id=473 data-nosnippet>473</a>            <span class="kw">let </span>alpha_total_bh11 = da_buh
+<a href=#474 id=474 data-nosnippet>474</a>                .clone()
+<a href=#475 id=475 data-nosnippet>475</a>                .sum_dim(<span class="number">1</span>)
+<a href=#476 id=476 data-nosnippet>476</a>                .squeeze_dim::&lt;<span class="number">2</span>&gt;(<span class="number">1</span>)
+<a href=#477 id=477 data-nosnippet>477</a>                .exp()
+<a href=#478 id=478 data-nosnippet>478</a>                .unsqueeze_dims::&lt;<span class="number">4</span>&gt;(<span class="kw-2">&amp;</span>[<span class="number">2</span>, <span class="number">3</span>]);
+<a href=#479 id=479 data-nosnippet>479</a>
+<a href=#480 id=480 data-nosnippet>480</a>            <span class="comment">// One side of the recurrence, transported and fused:
+<a href=#481 id=481 data-nosnippet>481</a>            //
+<a href=#482 id=482 data-nosnippet>482</a>            //   write[b, h, p, r] = Σ_{j,m} massⱼ·wⱼ · v[j, m, h, p] · K[j, m, h, r]
 <a href=#483 id=483 data-nosnippet>483</a>            //
-<a href=#484 id=484 data-nosnippet>484</a>            //   write[b, h, p, r] = Σ_{j,m} massⱼ·wⱼ · v[j, m, h, p] · K[j, m, h, r]
-<a href=#485 id=485 data-nosnippet>485</a>            //
-<a href=#486 id=486 data-nosnippet>486</a>            // that is `einsum('bfhp,bfhr-&gt;bhpr', mass·w·v, K)` over the fused
-<a href=#487 id=487 data-nosnippet>487</a>            // `f = u · mimo_rank` axis: one matmul, for any `u`.
-<a href=#488 id=488 data-nosnippet>488</a>            </span><span class="kw">let </span>write = |mass_buh: Tensor&lt;<span class="number">3</span>&gt;, x_buhp: Tensor&lt;<span class="number">4</span>&gt;, k_bumhr: Tensor&lt;<span class="number">5</span>&gt;| {
-<a href=#489 id=489 data-nosnippet>489</a>                <span class="kw">let </span>mass_buh = <span class="kw">match </span><span class="kw-2">&amp;</span>w_buh {
-<a href=#490 id=490 data-nosnippet>490</a>                    <span class="prelude-val">Some</span>(w_buh) =&gt; mass_buh * w_buh.clone(),
-<a href=#491 id=491 data-nosnippet>491</a>                    <span class="prelude-val">None </span>=&gt; mass_buh,
-<a href=#492 id=492 data-nosnippet>492</a>                };
-<a href=#493 id=493 data-nosnippet>493</a>                <span class="kw">let </span>v_bumhp = helpers::build_v_with_mimo::&lt;<span class="number">4</span>, <span class="number">5</span>&gt;(x_buhp, mimo_x_hmp.as_ref(), <span class="number">2</span>)
-<a href=#494 id=494 data-nosnippet>494</a>                    * mass_buh.unsqueeze_dims::&lt;<span class="number">5</span>&gt;(<span class="kw-2">&amp;</span>[<span class="number">2</span>, <span class="number">4</span>]);
-<a href=#495 id=495 data-nosnippet>495</a>                san(<span class="kw-2">&amp;</span>v_bumhp);
-<a href=#496 id=496 data-nosnippet>496</a>                <span class="kw">let </span>write_bhpr = helpers::mimo_outer_sum(
-<a href=#497 id=497 data-nosnippet>497</a>                    v_bumhp.reshape([batch, u * mimo_rank, nheads, per_head_dim]),
-<a href=#498 id=498 data-nosnippet>498</a>                    k_bumhr.reshape([batch, u * mimo_rank, nheads, state_rank]),
-<a href=#499 id=499 data-nosnippet>499</a>                    siso,
-<a href=#500 id=500 data-nosnippet>500</a>                );
-<a href=#501 id=501 data-nosnippet>501</a>                san(<span class="kw-2">&amp;</span>write_bhpr);
-<a href=#502 id=502 data-nosnippet>502</a>                write_bhpr
-<a href=#503 id=503 data-nosnippet>503</a>            };
-<a href=#504 id=504 data-nosnippet>504</a>
-<a href=#505 id=505 data-nosnippet>505</a>            <span class="comment">// A tapped side at its own lag: the `beta_side` of `forward`, over
-<a href=#506 id=506 data-nosnippet>506</a>            // this block. The prefix is the newest `lag` slots of the FIFO. For
-<a href=#507 id=507 data-nosnippet>507</a>            // the tap at `tap_lag`, it is the whole FIFO. For the lag-1 tap of
-<a href=#508 id=508 data-nosnippet>508</a>            // a two-tap pattern, it is only the newest slot (by the FIFO
-<a href=#509 id=509 data-nosnippet>509</a>            // convention, that slot has the empty decay product). Under
-<a href=#510 id=510 data-nosnippet>510</a>            // [`TapPattern::None`] there is no tapped side: no shifted stream,
-<a href=#511 id=511 data-nosnippet>511</a>            // no second outer product, one term less in the state update.
-<a href=#512 id=512 data-nosnippet>512</a>            </span><span class="kw">let </span>tap_write = |nu_buh: Tensor&lt;<span class="number">3</span>&gt;, lag: usize| {
-<a href=#513 id=513 data-nosnippet>513</a>                <span class="kw">let </span>TapFifo { b_bumhr: b_head_bumhr, x_buhp: x_head_buhp } = cache
-<a href=#514 id=514 data-nosnippet>514</a>                    .frame
-<a href=#515 id=515 data-nosnippet>515</a>                    .tap_fifo
-<a href=#516 id=516 data-nosnippet>516</a>                    .as_ref()
-<a href=#517 id=517 data-nosnippet>517</a>                    .expect(<span class="string">"a β tap keeps its tap FIFO"</span>)
-<a href=#518 id=518 data-nosnippet>518</a>                    .newest(lag);
-<a href=#519 id=519 data-nosnippet>519</a>                <span class="kw">let </span>x_prev_buhp = helpers::shift_stream(x_buhp.clone(), x_head_buhp, lag);
-<a href=#520 id=520 data-nosnippet>520</a>                <span class="kw">let </span>b_prev_bumhr = helpers::shift_stream(b_bumhr.clone(), b_head_bumhr, lag);
-<a href=#521 id=521 data-nosnippet>521</a>                <span class="kw">let </span>beta_buh = nu_buh * alpha_buh.clone();
-<a href=#522 id=522 data-nosnippet>522</a>                <span class="kw">let </span>beta_buh = <span class="kw">match </span>helpers::interior_gap_decay(da_buh.clone(), lag, <span class="prelude-val">None</span>) {
-<a href=#523 id=523 data-nosnippet>523</a>                    <span class="prelude-val">Some</span>(gap_buh) =&gt; beta_buh * gap_buh,
-<a href=#524 id=524 data-nosnippet>524</a>                    <span class="prelude-val">None </span>=&gt; beta_buh,
-<a href=#525 id=525 data-nosnippet>525</a>                };
-<a href=#526 id=526 data-nosnippet>526</a>                write(beta_buh, x_prev_buhp, b_prev_bumhr)
-<a href=#527 id=527 data-nosnippet>527</a>            };
-<a href=#528 id=528 data-nosnippet>528</a>
-<a href=#529 id=529 data-nosnippet>529</a>            <span class="comment">// ── State update ──────────────────────────────────────────────────
-<a href=#530 id=530 data-nosnippet>530</a>            </span><span class="kw">let </span>state_bhpr = alpha_total_bh11 * cache.ssm_bhpr.clone()
-<a href=#531 id=531 data-nosnippet>531</a>                + write(gamma_buh, x_buhp.clone(), b_bumhr.clone());
-<a href=#532 id=532 data-nosnippet>532</a>            <span class="kw">let </span>state_bhpr = [
-<a href=#533 id=533 data-nosnippet>533</a>                nu_buh.map(|nu_buh| tap_write(nu_buh, lag)),
-<a href=#534 id=534 data-nosnippet>534</a>                nu_interior_buh.map(|nu_buh| tap_write(nu_buh, <span class="number">1</span>)),
-<a href=#535 id=535 data-nosnippet>535</a>            ]
-<a href=#536 id=536 data-nosnippet>536</a>            .into_iter()
-<a href=#537 id=537 data-nosnippet>537</a>            .flatten()
-<a href=#538 id=538 data-nosnippet>538</a>            .fold(state_bhpr, |state, write| state + write);
-<a href=#539 id=539 data-nosnippet>539</a>            san(<span class="kw-2">&amp;</span>state_bhpr);
-<a href=#540 id=540 data-nosnippet>540</a>
-<a href=#541 id=541 data-nosnippet>541</a>            <span class="comment">// ── Readout ───────────────────────────────────────────────────────
-<a href=#542 id=542 data-nosnippet>542</a>            // yₘ[b, m, h, p] = sumᵣ C[b, m, h, r] * state[b, h, p, r], with `C`
-<a href=#543 id=543 data-nosnippet>543</a>            // at the one read position of the block.
-<a href=#544 id=544 data-nosnippet>544</a>            </span><span class="kw">let </span>c_bmhr = c_b1mhr.squeeze_dim::&lt;<span class="number">4</span>&gt;(<span class="number">1</span>);
-<a href=#545 id=545 data-nosnippet>545</a>            <span class="kw">let </span>y_bmhp = <span class="self">Self</span>::step_readout(state_bhpr.clone(), c_bmhr, siso);
-<a href=#546 id=546 data-nosnippet>546</a>            san(<span class="kw-2">&amp;</span>y_bmhp);
-<a href=#547 id=547 data-nosnippet>547</a>            cache.ssm_bhpr = state_bhpr;
-<a href=#548 id=548 data-nosnippet>548</a>
-<a href=#549 id=549 data-nosnippet>549</a>            <span class="comment">// ── The tail of the plant frame, on a read axis of length 1 ───────
-<a href=#550 id=550 data-nosnippet>550</a>            // The last micro-step of the block is both the read position and
-<a href=#551 id=551 data-nosnippet>551</a>            // the next carry of the positive systems.
-<a href=#552 id=552 data-nosnippet>552</a>            </span><span class="kw">let </span>(out_b1d, cache) = <span class="self">self</span>.plant_tail(
-<a href=#553 id=553 data-nosnippet>553</a>                PlantTail {
-<a href=#554 id=554 data-nosnippet>554</a>                    y_btmhp: y_bmhp.unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">1</span>),
-<a href=#555 id=555 data-nosnippet>555</a>                    z_bti: z_b1i,
-<a href=#556 id=556 data-nosnippet>556</a>                    x_bshp: x_buhp,
-<a href=#557 id=557 data-nosnippet>557</a>                    log_precision_bsh: log_precision_buh,
-<a href=#558 id=558 data-nosnippet>558</a>                    tropical_ab_bsh: tropical_ab_buh,
-<a href=#559 id=559 data-nosnippet>559</a>                    row_end,
-<a href=#560 id=560 data-nosnippet>560</a>                    packed: <span class="prelude-val">None</span>,
-<a href=#561 id=561 data-nosnippet>561</a>                    new_rotation,
-<a href=#562 id=562 data-nosnippet>562</a>                    new_tap_fifo,
-<a href=#563 id=563 data-nosnippet>563</a>                },
-<a href=#564 id=564 data-nosnippet>564</a>                cache,
-<a href=#565 id=565 data-nosnippet>565</a>            );
-<a href=#566 id=566 data-nosnippet>566</a>            (out_b1d.squeeze_dim::&lt;<span class="number">2</span>&gt;(<span class="number">1</span>), cache)
-<a href=#567 id=567 data-nosnippet>567</a>        }
-<a href=#568 id=568 data-nosnippet>568</a>    }
-<a href=#569 id=569 data-nosnippet>569</a>}
-<a href=#570 id=570 data-nosnippet>570</a>
-<a href=#571 id=571 data-nosnippet>571</a><span class="comment">// ---------------------------------------------------------------------------
-<a href=#572 id=572 data-nosnippet>572</a>// Tests
-<a href=#573 id=573 data-nosnippet>573</a>// ---------------------------------------------------------------------------
-<a href=#574 id=574 data-nosnippet>574</a>
-<a href=#575 id=575 data-nosnippet>575</a></span><span class="attr">#[cfg(all(test, feature = <span class="string">"_dev-test"</span>))]
-<a href=#576 id=576 data-nosnippet>576</a></span><span class="kw">mod </span>tests;
+<a href=#484 id=484 data-nosnippet>484</a>            // that is `einsum('bfhp,bfhr-&gt;bhpr', mass·w·v, K)` over the fused
+<a href=#485 id=485 data-nosnippet>485</a>            // `f = u · mimo_rank` axis: one matmul, for any `u`.
+<a href=#486 id=486 data-nosnippet>486</a>            </span><span class="kw">let </span>write = |mass_buh: Tensor&lt;<span class="number">3</span>&gt;, x_buhp: Tensor&lt;<span class="number">4</span>&gt;, k_bumhr: Tensor&lt;<span class="number">5</span>&gt;| {
+<a href=#487 id=487 data-nosnippet>487</a>                <span class="kw">let </span>mass_buh = <span class="kw">match </span><span class="kw-2">&amp;</span>w_buh {
+<a href=#488 id=488 data-nosnippet>488</a>                    <span class="prelude-val">Some</span>(w_buh) =&gt; mass_buh * w_buh.clone(),
+<a href=#489 id=489 data-nosnippet>489</a>                    <span class="prelude-val">None </span>=&gt; mass_buh,
+<a href=#490 id=490 data-nosnippet>490</a>                };
+<a href=#491 id=491 data-nosnippet>491</a>                <span class="kw">let </span>v_bumhp = helpers::build_v_with_mimo::&lt;<span class="number">4</span>, <span class="number">5</span>&gt;(x_buhp, mimo_x_hmp.as_ref(), <span class="number">2</span>)
+<a href=#492 id=492 data-nosnippet>492</a>                    * mass_buh.unsqueeze_dims::&lt;<span class="number">5</span>&gt;(<span class="kw-2">&amp;</span>[<span class="number">2</span>, <span class="number">4</span>]);
+<a href=#493 id=493 data-nosnippet>493</a>                san(<span class="kw-2">&amp;</span>v_bumhp);
+<a href=#494 id=494 data-nosnippet>494</a>                <span class="kw">let </span>write_bhpr = helpers::mimo_outer_sum(
+<a href=#495 id=495 data-nosnippet>495</a>                    v_bumhp.reshape([batch, u * mimo_rank, nheads, per_head_dim]),
+<a href=#496 id=496 data-nosnippet>496</a>                    k_bumhr.reshape([batch, u * mimo_rank, nheads, state_rank]),
+<a href=#497 id=497 data-nosnippet>497</a>                    siso,
+<a href=#498 id=498 data-nosnippet>498</a>                );
+<a href=#499 id=499 data-nosnippet>499</a>                san(<span class="kw-2">&amp;</span>write_bhpr);
+<a href=#500 id=500 data-nosnippet>500</a>                write_bhpr
+<a href=#501 id=501 data-nosnippet>501</a>            };
+<a href=#502 id=502 data-nosnippet>502</a>
+<a href=#503 id=503 data-nosnippet>503</a>            <span class="comment">// A tapped side at its own lag: the `beta_side` of `forward`, over
+<a href=#504 id=504 data-nosnippet>504</a>            // this block. The prefix is the newest `lag` slots of the FIFO. For
+<a href=#505 id=505 data-nosnippet>505</a>            // the tap at `tap_lag`, it is the whole FIFO. For the lag-1 tap of
+<a href=#506 id=506 data-nosnippet>506</a>            // a two-tap pattern, it is only the newest slot (by the FIFO
+<a href=#507 id=507 data-nosnippet>507</a>            // convention, that slot has the empty decay product). Under
+<a href=#508 id=508 data-nosnippet>508</a>            // [`TapPattern::None`] there is no tapped side: no shifted stream,
+<a href=#509 id=509 data-nosnippet>509</a>            // no second outer product, one term less in the state update.
+<a href=#510 id=510 data-nosnippet>510</a>            </span><span class="kw">let </span>tap_write = |nu_buh: Tensor&lt;<span class="number">3</span>&gt;, lag: usize| {
+<a href=#511 id=511 data-nosnippet>511</a>                <span class="kw">let </span>TapFifo { b_bumhr: b_head_bumhr, x_buhp: x_head_buhp } = cache
+<a href=#512 id=512 data-nosnippet>512</a>                    .frame
+<a href=#513 id=513 data-nosnippet>513</a>                    .tap_fifo
+<a href=#514 id=514 data-nosnippet>514</a>                    .as_ref()
+<a href=#515 id=515 data-nosnippet>515</a>                    .expect(<span class="string">"a β tap keeps its tap FIFO"</span>)
+<a href=#516 id=516 data-nosnippet>516</a>                    .newest(lag);
+<a href=#517 id=517 data-nosnippet>517</a>                <span class="kw">let </span>x_prev_buhp = helpers::shift_stream(x_buhp.clone(), x_head_buhp, lag);
+<a href=#518 id=518 data-nosnippet>518</a>                <span class="kw">let </span>b_prev_bumhr = helpers::shift_stream(b_bumhr.clone(), b_head_bumhr, lag);
+<a href=#519 id=519 data-nosnippet>519</a>                <span class="kw">let </span>beta_buh = nu_buh * alpha_buh.clone();
+<a href=#520 id=520 data-nosnippet>520</a>                <span class="kw">let </span>beta_buh = <span class="kw">match </span>helpers::interior_gap_decay(da_buh.clone(), lag, <span class="prelude-val">None</span>) {
+<a href=#521 id=521 data-nosnippet>521</a>                    <span class="prelude-val">Some</span>(gap_buh) =&gt; beta_buh * gap_buh,
+<a href=#522 id=522 data-nosnippet>522</a>                    <span class="prelude-val">None </span>=&gt; beta_buh,
+<a href=#523 id=523 data-nosnippet>523</a>                };
+<a href=#524 id=524 data-nosnippet>524</a>                write(beta_buh, x_prev_buhp, b_prev_bumhr)
+<a href=#525 id=525 data-nosnippet>525</a>            };
+<a href=#526 id=526 data-nosnippet>526</a>
+<a href=#527 id=527 data-nosnippet>527</a>            <span class="comment">// ── State update ──────────────────────────────────────────────────
+<a href=#528 id=528 data-nosnippet>528</a>            </span><span class="kw">let </span>state_bhpr = alpha_total_bh11 * cache.ssm_bhpr.clone()
+<a href=#529 id=529 data-nosnippet>529</a>                + write(gamma_buh, x_buhp.clone(), b_bumhr.clone());
+<a href=#530 id=530 data-nosnippet>530</a>            <span class="kw">let </span>state_bhpr = [
+<a href=#531 id=531 data-nosnippet>531</a>                nu_buh.map(|nu_buh| tap_write(nu_buh, lag)),
+<a href=#532 id=532 data-nosnippet>532</a>                nu_interior_buh.map(|nu_buh| tap_write(nu_buh, <span class="number">1</span>)),
+<a href=#533 id=533 data-nosnippet>533</a>            ]
+<a href=#534 id=534 data-nosnippet>534</a>            .into_iter()
+<a href=#535 id=535 data-nosnippet>535</a>            .flatten()
+<a href=#536 id=536 data-nosnippet>536</a>            .fold(state_bhpr, |state, write| state + write);
+<a href=#537 id=537 data-nosnippet>537</a>            san(<span class="kw-2">&amp;</span>state_bhpr);
+<a href=#538 id=538 data-nosnippet>538</a>
+<a href=#539 id=539 data-nosnippet>539</a>            <span class="comment">// ── Readout ───────────────────────────────────────────────────────
+<a href=#540 id=540 data-nosnippet>540</a>            // yₘ[b, m, h, p] = sumᵣ C[b, m, h, r] * state[b, h, p, r], with `C`
+<a href=#541 id=541 data-nosnippet>541</a>            // at the one read position of the block.
+<a href=#542 id=542 data-nosnippet>542</a>            </span><span class="kw">let </span>c_bmhr = c_b1mhr.squeeze_dim::&lt;<span class="number">4</span>&gt;(<span class="number">1</span>);
+<a href=#543 id=543 data-nosnippet>543</a>            <span class="kw">let </span>y_bmhp = <span class="self">Self</span>::step_readout(state_bhpr.clone(), c_bmhr, siso);
+<a href=#544 id=544 data-nosnippet>544</a>            san(<span class="kw-2">&amp;</span>y_bmhp);
+<a href=#545 id=545 data-nosnippet>545</a>            cache.ssm_bhpr = state_bhpr;
+<a href=#546 id=546 data-nosnippet>546</a>
+<a href=#547 id=547 data-nosnippet>547</a>            <span class="comment">// ── The tail of the plant frame, on a read axis of length 1 ───────
+<a href=#548 id=548 data-nosnippet>548</a>            // The last micro-step of the block is both the read position and
+<a href=#549 id=549 data-nosnippet>549</a>            // the next carry of the positive systems.
+<a href=#550 id=550 data-nosnippet>550</a>            </span><span class="kw">let </span>(out_b1d, cache) = <span class="self">self</span>.plant_tail(
+<a href=#551 id=551 data-nosnippet>551</a>                PlantTail {
+<a href=#552 id=552 data-nosnippet>552</a>                    y_btmhp: y_bmhp.unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">1</span>),
+<a href=#553 id=553 data-nosnippet>553</a>                    z_bti: z_b1i,
+<a href=#554 id=554 data-nosnippet>554</a>                    x_bshp: x_buhp,
+<a href=#555 id=555 data-nosnippet>555</a>                    log_precision_bsh: log_precision_buh,
+<a href=#556 id=556 data-nosnippet>556</a>                    tropical_ab_bsh: tropical_ab_buh,
+<a href=#557 id=557 data-nosnippet>557</a>                    row_end,
+<a href=#558 id=558 data-nosnippet>558</a>                    packed: <span class="prelude-val">None</span>,
+<a href=#559 id=559 data-nosnippet>559</a>                    new_rotation,
+<a href=#560 id=560 data-nosnippet>560</a>                    new_tap_fifo,
+<a href=#561 id=561 data-nosnippet>561</a>                },
+<a href=#562 id=562 data-nosnippet>562</a>                cache,
+<a href=#563 id=563 data-nosnippet>563</a>            );
+<a href=#564 id=564 data-nosnippet>564</a>            (out_b1d.squeeze_dim::&lt;<span class="number">2</span>&gt;(<span class="number">1</span>), cache)
+<a href=#565 id=565 data-nosnippet>565</a>        }
+<a href=#566 id=566 data-nosnippet>566</a>    }
+<a href=#567 id=567 data-nosnippet>567</a>}
+<a href=#568 id=568 data-nosnippet>568</a>
+<a href=#569 id=569 data-nosnippet>569</a><span class="comment">// ---------------------------------------------------------------------------
+<a href=#570 id=570 data-nosnippet>570</a>// Tests
+<a href=#571 id=571 data-nosnippet>571</a>// ---------------------------------------------------------------------------
+<a href=#572 id=572 data-nosnippet>572</a>
+<a href=#573 id=573 data-nosnippet>573</a></span><span class="attr">#[cfg(all(test, feature = <span class="string">"_dev-test"</span>))]
+<a href=#574 id=574 data-nosnippet>574</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

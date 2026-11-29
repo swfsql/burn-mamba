@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/mamba3/single_ssd/single_ssd/mod.rs`."><title>mod.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../../static.files/rustdoc-1e18a8e7.css"><meta name="rustdoc-vars" data-root-path="../../../../../" data-static-root-path="../../../../../static.files/" data-current-crate="burn_mamba" data-themes="" data-resource-suffix="" data-rustdoc-version="1.102.0-nightly (739adecd4 2026-11-24)" data-channel="nightly" data-search-js="search-085293d4.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../../src-files.js"></script><script defer src="../../../../../static.files/main-419f3a3f.js"></script><noscript><link rel="stylesheet" href="../../../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">burn_mamba/mamba3/single_ssd/single_ssd/</div>mod.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! # Mamba-3 — Single-Pass SSD Forward
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/mamba3/single_ssd/single_ssd/mod.rs`."><title>mod.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../../static.files/rustdoc-1e18a8e7.css"><meta name="rustdoc-vars" data-root-path="../../../../../" data-static-root-path="../../../../../static.files/" data-current-crate="burn_mamba" data-themes="" data-resource-suffix="" data-rustdoc-version="1.102.0-nightly (6181cc4f0 2026-11-28)" data-channel="nightly" data-search-js="search-085293d4.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../../src-files.js"></script><script defer src="../../../../../static.files/main-419f3a3f.js"></script><noscript><link rel="stylesheet" href="../../../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">burn_mamba/mamba3/single_ssd/single_ssd/</div>mod.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! # Mamba-3 — Single-Pass SSD Forward
 <a href=#2 id=2 data-nosnippet>2</a>//!
 <a href=#3 id=3 data-nosnippet>3</a>//! `forward_single_ssd_packed` on
 <a href=#4 id=4 data-nosnippet>4</a>//! [`Mamba3`](crate::mamba3::mamba3::Mamba3): the pathway of the **official
@@ -370,59 +370,58 @@
 <a href=#370 id=370 data-nosnippet>370</a>            gamma_bnth,
 <a href=#371 id=371 data-nosnippet>371</a>            scale_bnlh,
 <a href=#372 id=372 data-nosnippet>372</a>            initial_state_bhpr,
-<a href=#373 id=373 data-nosnippet>373</a>            init_state_hpr: <span class="self">self</span>.init_state_hpr.as_ref().map(|s| s.val()),
-<a href=#374 id=374 data-nosnippet>374</a>            read_stride: u,
-<a href=#375 id=375 data-nosnippet>375</a>            siso_specialization: <span class="self">self</span>.siso_specialization,
-<a href=#376 id=376 data-nosnippet>376</a>            resets: packed.as_ref().map(|p| <span class="kw">crate</span>::packing::SsdResets {
-<a href=#377 id=377 data-nosnippet>377</a>                reset_bn: p.segments.reset_bn.clone(),
-<a href=#378 id=378 data-nosnippet>378</a>                origin_bhpr: p.origin.ssm_bhpr.clone(),
-<a href=#379 id=379 data-nosnippet>379</a>            }),
-<a href=#380 id=380 data-nosnippet>380</a>            seed_bnhpr,
-<a href=#381 id=381 data-nosnippet>381</a>        };
-<a href=#382 id=382 data-nosnippet>382</a>        <span class="kw">let </span>(y_bntmhp, final_state_bhpr) = ssd_input.run(scan_options.ssd_path);
-<a href=#383 id=383 data-nosnippet>383</a>
-<a href=#384 id=384 data-nosnippet>384</a>        san(<span class="kw-2">&amp;</span>y_bntmhp);
-<a href=#385 id=385 data-nosnippet>385</a>        san(<span class="kw-2">&amp;</span>final_state_bhpr);
-<a href=#386 id=386 data-nosnippet>386</a>        cache.ssm_bhpr = final_state_bhpr;
-<a href=#387 id=387 data-nosnippet>387</a>
-<a href=#388 id=388 data-nosnippet>388</a>        <span class="comment">// ── Unpad ─────────────────────────────────────────────────────────────
-<a href=#389 id=389 data-nosnippet>389</a>        // The SSD returns token resolution: the readout is after all `u`
-<a href=#390 id=390 data-nosnippet>390</a>        // writes, and the kernel computed only that position.
-<a href=#391 id=391 data-nosnippet>391</a>        </span><span class="kw">let </span>y_bTmhp = y_bntmhp.reshape([batch, tokens_padded, mimo_rank, nheads, per_head_dim]);
-<a href=#392 id=392 data-nosnippet>392</a>        <span class="kw">let </span>y_btmhp = <span class="kw">if </span>pad == <span class="number">0 </span>{
-<a href=#393 id=393 data-nosnippet>393</a>            y_bTmhp
-<a href=#394 id=394 data-nosnippet>394</a>        } <span class="kw">else </span>{
-<a href=#395 id=395 data-nosnippet>395</a>            y_bTmhp.narrow(<span class="number">1</span>, <span class="number">0</span>, tokens)
-<a href=#396 id=396 data-nosnippet>396</a>        };
-<a href=#397 id=397 data-nosnippet>397</a>
-<a href=#398 id=398 data-nosnippet>398</a>        <span class="kw">let </span>y_btmhp = <span class="kw">match </span>band_correction_btmhp {
-<a href=#399 id=399 data-nosnippet>399</a>            <span class="prelude-val">Some</span>(correction_btmhp) =&gt; y_btmhp - correction_btmhp,
-<a href=#400 id=400 data-nosnippet>400</a>            <span class="prelude-val">None </span>=&gt; y_btmhp,
-<a href=#401 id=401 data-nosnippet>401</a>        };
-<a href=#402 id=402 data-nosnippet>402</a>
-<a href=#403 id=403 data-nosnippet>403</a>        <span class="comment">// ── The tail of the plant frame ───────────────────────────────────────
-<a href=#404 id=404 data-nosnippet>404</a>        </span><span class="kw">let </span>(out_btd, cache) = <span class="self">self</span>.plant_tail(
-<a href=#405 id=405 data-nosnippet>405</a>            PlantTail {
-<a href=#406 id=406 data-nosnippet>406</a>                y_btmhp,
-<a href=#407 id=407 data-nosnippet>407</a>                z_bti,
-<a href=#408 id=408 data-nosnippet>408</a>                x_bshp,
-<a href=#409 id=409 data-nosnippet>409</a>                log_precision_bsh,
-<a href=#410 id=410 data-nosnippet>410</a>                tropical_ab_bsh,
-<a href=#411 id=411 data-nosnippet>411</a>                row_end,
-<a href=#412 id=412 data-nosnippet>412</a>                packed,
-<a href=#413 id=413 data-nosnippet>413</a>                new_rotation,
-<a href=#414 id=414 data-nosnippet>414</a>                new_tap_fifo,
-<a href=#415 id=415 data-nosnippet>415</a>            },
-<a href=#416 id=416 data-nosnippet>416</a>            cache,
-<a href=#417 id=417 data-nosnippet>417</a>        );
-<a href=#418 id=418 data-nosnippet>418</a>        (out_btd, cache)
-<a href=#419 id=419 data-nosnippet>419</a>    }
-<a href=#420 id=420 data-nosnippet>420</a>}
-<a href=#421 id=421 data-nosnippet>421</a>
-<a href=#422 id=422 data-nosnippet>422</a><span class="comment">// ---------------------------------------------------------------------------
-<a href=#423 id=423 data-nosnippet>423</a>// Tests — forward_single_ssd parity with forward_double_ssd, step, and split-prefill
-<a href=#424 id=424 data-nosnippet>424</a>// ---------------------------------------------------------------------------
-<a href=#425 id=425 data-nosnippet>425</a>
-<a href=#426 id=426 data-nosnippet>426</a></span><span class="attr">#[cfg(all(test, feature = <span class="string">"_dev-test"</span>))]
-<a href=#427 id=427 data-nosnippet>427</a></span><span class="kw">mod </span>tests;
+<a href=#373 id=373 data-nosnippet>373</a>            read_stride: u,
+<a href=#374 id=374 data-nosnippet>374</a>            siso_specialization: <span class="self">self</span>.siso_specialization,
+<a href=#375 id=375 data-nosnippet>375</a>            resets: packed.as_ref().map(|p| <span class="kw">crate</span>::packing::SsdResets {
+<a href=#376 id=376 data-nosnippet>376</a>                reset_bn: p.segments.reset_bn.clone(),
+<a href=#377 id=377 data-nosnippet>377</a>                origin_bhpr: p.origin.ssm_bhpr.clone(),
+<a href=#378 id=378 data-nosnippet>378</a>            }),
+<a href=#379 id=379 data-nosnippet>379</a>            seed_bnhpr,
+<a href=#380 id=380 data-nosnippet>380</a>        };
+<a href=#381 id=381 data-nosnippet>381</a>        <span class="kw">let </span>(y_bntmhp, final_state_bhpr) = ssd_input.run(scan_options.ssd_path);
+<a href=#382 id=382 data-nosnippet>382</a>
+<a href=#383 id=383 data-nosnippet>383</a>        san(<span class="kw-2">&amp;</span>y_bntmhp);
+<a href=#384 id=384 data-nosnippet>384</a>        san(<span class="kw-2">&amp;</span>final_state_bhpr);
+<a href=#385 id=385 data-nosnippet>385</a>        cache.ssm_bhpr = final_state_bhpr;
+<a href=#386 id=386 data-nosnippet>386</a>
+<a href=#387 id=387 data-nosnippet>387</a>        <span class="comment">// ── Unpad ─────────────────────────────────────────────────────────────
+<a href=#388 id=388 data-nosnippet>388</a>        // The SSD returns token resolution: the readout is after all `u`
+<a href=#389 id=389 data-nosnippet>389</a>        // writes, and the kernel computed only that position.
+<a href=#390 id=390 data-nosnippet>390</a>        </span><span class="kw">let </span>y_bTmhp = y_bntmhp.reshape([batch, tokens_padded, mimo_rank, nheads, per_head_dim]);
+<a href=#391 id=391 data-nosnippet>391</a>        <span class="kw">let </span>y_btmhp = <span class="kw">if </span>pad == <span class="number">0 </span>{
+<a href=#392 id=392 data-nosnippet>392</a>            y_bTmhp
+<a href=#393 id=393 data-nosnippet>393</a>        } <span class="kw">else </span>{
+<a href=#394 id=394 data-nosnippet>394</a>            y_bTmhp.narrow(<span class="number">1</span>, <span class="number">0</span>, tokens)
+<a href=#395 id=395 data-nosnippet>395</a>        };
+<a href=#396 id=396 data-nosnippet>396</a>
+<a href=#397 id=397 data-nosnippet>397</a>        <span class="kw">let </span>y_btmhp = <span class="kw">match </span>band_correction_btmhp {
+<a href=#398 id=398 data-nosnippet>398</a>            <span class="prelude-val">Some</span>(correction_btmhp) =&gt; y_btmhp - correction_btmhp,
+<a href=#399 id=399 data-nosnippet>399</a>            <span class="prelude-val">None </span>=&gt; y_btmhp,
+<a href=#400 id=400 data-nosnippet>400</a>        };
+<a href=#401 id=401 data-nosnippet>401</a>
+<a href=#402 id=402 data-nosnippet>402</a>        <span class="comment">// ── The tail of the plant frame ───────────────────────────────────────
+<a href=#403 id=403 data-nosnippet>403</a>        </span><span class="kw">let </span>(out_btd, cache) = <span class="self">self</span>.plant_tail(
+<a href=#404 id=404 data-nosnippet>404</a>            PlantTail {
+<a href=#405 id=405 data-nosnippet>405</a>                y_btmhp,
+<a href=#406 id=406 data-nosnippet>406</a>                z_bti,
+<a href=#407 id=407 data-nosnippet>407</a>                x_bshp,
+<a href=#408 id=408 data-nosnippet>408</a>                log_precision_bsh,
+<a href=#409 id=409 data-nosnippet>409</a>                tropical_ab_bsh,
+<a href=#410 id=410 data-nosnippet>410</a>                row_end,
+<a href=#411 id=411 data-nosnippet>411</a>                packed,
+<a href=#412 id=412 data-nosnippet>412</a>                new_rotation,
+<a href=#413 id=413 data-nosnippet>413</a>                new_tap_fifo,
+<a href=#414 id=414 data-nosnippet>414</a>            },
+<a href=#415 id=415 data-nosnippet>415</a>            cache,
+<a href=#416 id=416 data-nosnippet>416</a>        );
+<a href=#417 id=417 data-nosnippet>417</a>        (out_btd, cache)
+<a href=#418 id=418 data-nosnippet>418</a>    }
+<a href=#419 id=419 data-nosnippet>419</a>}
+<a href=#420 id=420 data-nosnippet>420</a>
+<a href=#421 id=421 data-nosnippet>421</a><span class="comment">// ---------------------------------------------------------------------------
+<a href=#422 id=422 data-nosnippet>422</a>// Tests — forward_single_ssd parity with forward_double_ssd, step, and split-prefill
+<a href=#423 id=423 data-nosnippet>423</a>// ---------------------------------------------------------------------------
+<a href=#424 id=424 data-nosnippet>424</a>
+<a href=#425 id=425 data-nosnippet>425</a></span><span class="attr">#[cfg(all(test, feature = <span class="string">"_dev-test"</span>))]
+<a href=#426 id=426 data-nosnippet>426</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

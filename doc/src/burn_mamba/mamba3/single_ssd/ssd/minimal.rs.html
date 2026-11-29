@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/mamba3/single_ssd/ssd/minimal.rs`."><title>minimal.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../../static.files/rustdoc-1e18a8e7.css"><meta name="rustdoc-vars" data-root-path="../../../../../" data-static-root-path="../../../../../static.files/" data-current-crate="burn_mamba" data-themes="" data-resource-suffix="" data-rustdoc-version="1.102.0-nightly (739adecd4 2026-11-24)" data-channel="nightly" data-search-js="search-085293d4.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../../src-files.js"></script><script defer src="../../../../../static.files/main-419f3a3f.js"></script><noscript><link rel="stylesheet" href="../../../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">burn_mamba/mamba3/single_ssd/ssd/</div>minimal.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! # Single-Pass SSD (the `Minimal` SSD path, by segsum)
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/mamba3/single_ssd/ssd/minimal.rs`."><title>minimal.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../../static.files/rustdoc-1e18a8e7.css"><meta name="rustdoc-vars" data-root-path="../../../../../" data-static-root-path="../../../../../static.files/" data-current-crate="burn_mamba" data-themes="" data-resource-suffix="" data-rustdoc-version="1.102.0-nightly (6181cc4f0 2026-11-28)" data-channel="nightly" data-search-js="search-085293d4.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../../src-files.js"></script><script defer src="../../../../../static.files/main-419f3a3f.js"></script><noscript><link rel="stylesheet" href="../../../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">burn_mamba/mamba3/single_ssd/ssd/</div>minimal.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! # Single-Pass SSD (the `Minimal` SSD path, by segsum)
 <a href=#2 id=2 data-nosnippet>2</a>//!
 <a href=#3 id=3 data-nosnippet>3</a>//! The MIMO-first, single-pass SSD of the Mamba-3 trapezoid recurrence. It is
 <a href=#4 id=4 data-nosnippet>4</a>//! the Burn analogue of the official Tilelang MIMO and Triton SISO kernels.
@@ -229,80 +229,68 @@
 <a href=#229 id=229 data-nosnippet>229</a>        // =============================================================
 <a href=#230 id=230 data-nosnippet>230</a>        </span><span class="kw">let </span>(state_bnhpr, final_state_bhpr) = {
 <a href=#231 id=231 data-nosnippet>231</a>            <span class="kw">let </span>initial_state_b1hpr = input.initial_state_bhpr.unsqueeze_dim(<span class="number">1</span>);
-<a href=#232 id=232 data-nosnippet>232</a>            <span class="kw">let </span>initial_state_b1hpr = <span class="kw">if let </span><span class="prelude-val">Some</span>(init_hpr) = input.init_state_hpr {
-<a href=#233 id=233 data-nosnippet>233</a>                <span class="kw">let </span>init_b1hpr = init_hpr.unsqueeze_dim::&lt;<span class="number">4</span>&gt;(<span class="number">0</span>).expand([
-<a href=#234 id=234 data-nosnippet>234</a>                    batch,
-<a href=#235 id=235 data-nosnippet>235</a>                    <span class="number">1</span>,
-<a href=#236 id=236 data-nosnippet>236</a>                    nheads,
-<a href=#237 id=237 data-nosnippet>237</a>                    per_head_dim,
-<a href=#238 id=238 data-nosnippet>238</a>                    state_rank,
-<a href=#239 id=239 data-nosnippet>239</a>                ]);
-<a href=#240 id=240 data-nosnippet>240</a>                initial_state_b1hpr + init_b1hpr
-<a href=#241 id=241 data-nosnippet>241</a>            } <span class="kw">else </span>{
-<a href=#242 id=242 data-nosnippet>242</a>                initial_state_b1hpr
-<a href=#243 id=243 data-nosnippet>243</a>            };
+<a href=#232 id=232 data-nosnippet>232</a>
+<a href=#233 id=233 data-nosnippet>233</a>            <span class="kw">let </span>state_bNhpr = Tensor::cat(<span class="macro">vec!</span>[initial_state_b1hpr, state_bnhpr], <span class="number">1</span>);
+<a href=#234 id=234 data-nosnippet>234</a>
+<a href=#235 id=235 data-nosnippet>235</a>            <span class="kw">let </span>a_cumsum_last_bhn: Tensor&lt;<span class="number">3</span>&gt; = a_cumsum_bhnl
+<a href=#236 id=236 data-nosnippet>236</a>                .clone()
+<a href=#237 id=237 data-nosnippet>237</a>                .slice(<span class="macro">s!</span>[.., .., .., -<span class="number">1</span>])
+<a href=#238 id=238 data-nosnippet>238</a>                .squeeze_dim(<span class="number">3</span>);
+<a href=#239 id=239 data-nosnippet>239</a>            <span class="kw">let </span>a_chunk_pad_bhN = Tensor::cat(
+<a href=#240 id=240 data-nosnippet>240</a>                <span class="macro">vec!</span>[Tensor::zeros([batch, nheads, <span class="number">1</span>], device), a_cumsum_last_bhn],
+<a href=#241 id=241 data-nosnippet>241</a>                <span class="number">2</span>,
+<a href=#242 id=242 data-nosnippet>242</a>            );
+<a href=#243 id=243 data-nosnippet>243</a>            <span class="kw">let </span>decay_chunk_bhNN = segsum::&lt;<span class="number">3</span>, <span class="number">4</span>&gt;(a_chunk_pad_bhN).exp();
 <a href=#244 id=244 data-nosnippet>244</a>
-<a href=#245 id=245 data-nosnippet>245</a>            <span class="kw">let </span>state_bNhpr = Tensor::cat(<span class="macro">vec!</span>[initial_state_b1hpr, state_bnhpr], <span class="number">1</span>);
-<a href=#246 id=246 data-nosnippet>246</a>
-<a href=#247 id=247 data-nosnippet>247</a>            <span class="kw">let </span>a_cumsum_last_bhn: Tensor&lt;<span class="number">3</span>&gt; = a_cumsum_bhnl
-<a href=#248 id=248 data-nosnippet>248</a>                .clone()
-<a href=#249 id=249 data-nosnippet>249</a>                .slice(<span class="macro">s!</span>[.., .., .., -<span class="number">1</span>])
-<a href=#250 id=250 data-nosnippet>250</a>                .squeeze_dim(<span class="number">3</span>);
-<a href=#251 id=251 data-nosnippet>251</a>            <span class="kw">let </span>a_chunk_pad_bhN = Tensor::cat(
-<a href=#252 id=252 data-nosnippet>252</a>                <span class="macro">vec!</span>[Tensor::zeros([batch, nheads, <span class="number">1</span>], device), a_cumsum_last_bhn],
-<a href=#253 id=253 data-nosnippet>253</a>                <span class="number">2</span>,
-<a href=#254 id=254 data-nosnippet>254</a>            );
-<a href=#255 id=255 data-nosnippet>255</a>            <span class="kw">let </span>decay_chunk_bhNN = segsum::&lt;<span class="number">3</span>, <span class="number">4</span>&gt;(a_chunk_pad_bhN).exp();
-<a href=#256 id=256 data-nosnippet>256</a>
-<a href=#257 id=257 data-nosnippet>257</a>            <span class="kw">let </span>flat = per_head_dim * state_rank;
-<a href=#258 id=258 data-nosnippet>258</a>            <span class="kw">let </span>state_bhNPR =
-<a href=#259 id=259 data-nosnippet>259</a>                state_bNhpr
-<a href=#260 id=260 data-nosnippet>260</a>                    .clone()
-<a href=#261 id=261 data-nosnippet>261</a>                    .swap_dims(<span class="number">1</span>, <span class="number">2</span>)
-<a href=#262 id=262 data-nosnippet>262</a>                    .reshape([batch, nheads, <span class="number">1 </span>+ nchunks, flat]);
+<a href=#245 id=245 data-nosnippet>245</a>            <span class="kw">let </span>flat = per_head_dim * state_rank;
+<a href=#246 id=246 data-nosnippet>246</a>            <span class="kw">let </span>state_bhNPR =
+<a href=#247 id=247 data-nosnippet>247</a>                state_bNhpr
+<a href=#248 id=248 data-nosnippet>248</a>                    .clone()
+<a href=#249 id=249 data-nosnippet>249</a>                    .swap_dims(<span class="number">1</span>, <span class="number">2</span>)
+<a href=#250 id=250 data-nosnippet>250</a>                    .reshape([batch, nheads, <span class="number">1 </span>+ nchunks, flat]);
+<a href=#251 id=251 data-nosnippet>251</a>
+<a href=#252 id=252 data-nosnippet>252</a>            <span class="kw">let </span>new_state_bhNPR = decay_chunk_bhNN.matmul(state_bhNPR);
+<a href=#253 id=253 data-nosnippet>253</a>            <span class="kw">let </span>new_state_bhNpr =
+<a href=#254 id=254 data-nosnippet>254</a>                new_state_bhNPR.reshape([batch, nheads, <span class="number">1 </span>+ nchunks, per_head_dim, state_rank]);
+<a href=#255 id=255 data-nosnippet>255</a>
+<a href=#256 id=256 data-nosnippet>256</a>            <span class="kw">let </span>new_state_bnhpr = new_state_bhNpr
+<a href=#257 id=257 data-nosnippet>257</a>                .clone()
+<a href=#258 id=258 data-nosnippet>258</a>                .slice(<span class="macro">s!</span>[.., .., <span class="number">0</span>..nchunks, .., ..])
+<a href=#259 id=259 data-nosnippet>259</a>                .swap_dims(<span class="number">1</span>, <span class="number">2</span>);
+<a href=#260 id=260 data-nosnippet>260</a>            <span class="kw">let </span>last_state_bhpr: Tensor&lt;<span class="number">4</span>&gt; = new_state_bhNpr
+<a href=#261 id=261 data-nosnippet>261</a>                .slice(<span class="macro">s!</span>[.., .., nchunks, .., ..])
+<a href=#262 id=262 data-nosnippet>262</a>                .squeeze_dim(<span class="number">2</span>);
 <a href=#263 id=263 data-nosnippet>263</a>
-<a href=#264 id=264 data-nosnippet>264</a>            <span class="kw">let </span>new_state_bhNPR = decay_chunk_bhNN.matmul(state_bhNPR);
-<a href=#265 id=265 data-nosnippet>265</a>            <span class="kw">let </span>new_state_bhNpr =
-<a href=#266 id=266 data-nosnippet>266</a>                new_state_bhNPR.reshape([batch, nheads, <span class="number">1 </span>+ nchunks, per_head_dim, state_rank]);
-<a href=#267 id=267 data-nosnippet>267</a>
-<a href=#268 id=268 data-nosnippet>268</a>            <span class="kw">let </span>new_state_bnhpr = new_state_bhNpr
-<a href=#269 id=269 data-nosnippet>269</a>                .clone()
-<a href=#270 id=270 data-nosnippet>270</a>                .slice(<span class="macro">s!</span>[.., .., <span class="number">0</span>..nchunks, .., ..])
-<a href=#271 id=271 data-nosnippet>271</a>                .swap_dims(<span class="number">1</span>, <span class="number">2</span>);
-<a href=#272 id=272 data-nosnippet>272</a>            <span class="kw">let </span>last_state_bhpr: Tensor&lt;<span class="number">4</span>&gt; = new_state_bhNpr
-<a href=#273 id=273 data-nosnippet>273</a>                .slice(<span class="macro">s!</span>[.., .., nchunks, .., ..])
-<a href=#274 id=274 data-nosnippet>274</a>                .squeeze_dim(<span class="number">2</span>);
-<a href=#275 id=275 data-nosnippet>275</a>
-<a href=#276 id=276 data-nosnippet>276</a>            (new_state_bnhpr, last_state_bhpr)
-<a href=#277 id=277 data-nosnippet>277</a>        };
+<a href=#264 id=264 data-nosnippet>264</a>            (new_state_bnhpr, last_state_bhpr)
+<a href=#265 id=265 data-nosnippet>265</a>        };
+<a href=#266 id=266 data-nosnippet>266</a>
+<a href=#267 id=267 data-nosnippet>267</a>        <span class="comment">// =============================================================
+<a href=#268 id=268 data-nosnippet>268</a>        // STEP 4: State-to-output (y_off)
+<a href=#269 id=269 data-nosnippet>269</a>        //
+<a href=#270 id=270 data-nosnippet>270</a>        // y_off[n, t*M+m] = C[t*M+m]^T · exp(cumA[t]) · h'[n-1]
+<a href=#271 id=271 data-nosnippet>271</a>        // =============================================================
+<a href=#272 id=272 data-nosnippet>272</a>        </span><span class="kw">let </span>y_off_bnTMhp = {
+<a href=#273 id=273 data-nosnippet>273</a>            <span class="kw">let </span>state_decay_bhnTM = helpers::read_positions::&lt;<span class="number">4</span>, <span class="number">5</span>&gt;(a_cumsum_bhnl, <span class="number">3</span>, read_stride)
+<a href=#274 id=274 data-nosnippet>274</a>                .unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">4</span>)
+<a href=#275 id=275 data-nosnippet>275</a>                .expand([batch, nheads, nchunks, chunk_tokens, mimo_rank])
+<a href=#276 id=276 data-nosnippet>276</a>                .reshape([batch, nheads, nchunks, read])
+<a href=#277 id=277 data-nosnippet>277</a>                .exp();
 <a href=#278 id=278 data-nosnippet>278</a>
-<a href=#279 id=279 data-nosnippet>279</a>        <span class="comment">// =============================================================
-<a href=#280 id=280 data-nosnippet>280</a>        // STEP 4: State-to-output (y_off)
-<a href=#281 id=281 data-nosnippet>281</a>        //
-<a href=#282 id=282 data-nosnippet>282</a>        // y_off[n, t*M+m] = C[t*M+m]^T · exp(cumA[t]) · h'[n-1]
-<a href=#283 id=283 data-nosnippet>283</a>        // =============================================================
-<a href=#284 id=284 data-nosnippet>284</a>        </span><span class="kw">let </span>y_off_bnTMhp = {
-<a href=#285 id=285 data-nosnippet>285</a>            <span class="kw">let </span>state_decay_bhnTM = helpers::read_positions::&lt;<span class="number">4</span>, <span class="number">5</span>&gt;(a_cumsum_bhnl, <span class="number">3</span>, read_stride)
-<a href=#286 id=286 data-nosnippet>286</a>                .unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">4</span>)
-<a href=#287 id=287 data-nosnippet>287</a>                .expand([batch, nheads, nchunks, chunk_tokens, mimo_rank])
-<a href=#288 id=288 data-nosnippet>288</a>                .reshape([batch, nheads, nchunks, read])
-<a href=#289 id=289 data-nosnippet>289</a>                .exp();
-<a href=#290 id=290 data-nosnippet>290</a>
-<a href=#291 id=291 data-nosnippet>291</a>            <span class="kw">let </span>c_bnhTMr = c_bnTMhr.swap_dims(<span class="number">2</span>, <span class="number">3</span>);
-<a href=#292 id=292 data-nosnippet>292</a>            <span class="kw">let </span>state_bnhrp = state_bnhpr.transpose();
-<a href=#293 id=293 data-nosnippet>293</a>            <span class="kw">let </span>ch_bnhTMp = c_bnhTMr.matmul(state_bnhrp);
-<a href=#294 id=294 data-nosnippet>294</a>
-<a href=#295 id=295 data-nosnippet>295</a>            <span class="kw">let </span>decay_bnhTM1 = state_decay_bhnTM.swap_dims(<span class="number">1</span>, <span class="number">2</span>).unsqueeze_dim(<span class="number">4</span>);
-<a href=#296 id=296 data-nosnippet>296</a>            <span class="kw">let </span>y_off_bnhTMp = ch_bnhTMp * decay_bnhTM1;
-<a href=#297 id=297 data-nosnippet>297</a>            y_off_bnhTMp.swap_dims(<span class="number">2</span>, <span class="number">3</span>)
-<a href=#298 id=298 data-nosnippet>298</a>        };
-<a href=#299 id=299 data-nosnippet>299</a>
-<a href=#300 id=300 data-nosnippet>300</a>        <span class="comment">// ── Combine and reshape ───────────────────────────────────────────────
-<a href=#301 id=301 data-nosnippet>301</a>        </span><span class="kw">let </span>y_bnTMhp = y_lower_bnTMhp + y_diag_bnTMhp + y_off_bnTMhp;
-<a href=#302 id=302 data-nosnippet>302</a>        <span class="kw">let </span>y_bntmhp =
-<a href=#303 id=303 data-nosnippet>303</a>            y_bnTMhp.reshape([batch, nchunks, chunk_tokens, mimo_rank, nheads, per_head_dim]);
-<a href=#304 id=304 data-nosnippet>304</a>
-<a href=#305 id=305 data-nosnippet>305</a>        (y_bntmhp, final_state_bhpr)
-<a href=#306 id=306 data-nosnippet>306</a>    }
-<a href=#307 id=307 data-nosnippet>307</a>}
+<a href=#279 id=279 data-nosnippet>279</a>            <span class="kw">let </span>c_bnhTMr = c_bnTMhr.swap_dims(<span class="number">2</span>, <span class="number">3</span>);
+<a href=#280 id=280 data-nosnippet>280</a>            <span class="kw">let </span>state_bnhrp = state_bnhpr.transpose();
+<a href=#281 id=281 data-nosnippet>281</a>            <span class="kw">let </span>ch_bnhTMp = c_bnhTMr.matmul(state_bnhrp);
+<a href=#282 id=282 data-nosnippet>282</a>
+<a href=#283 id=283 data-nosnippet>283</a>            <span class="kw">let </span>decay_bnhTM1 = state_decay_bhnTM.swap_dims(<span class="number">1</span>, <span class="number">2</span>).unsqueeze_dim(<span class="number">4</span>);
+<a href=#284 id=284 data-nosnippet>284</a>            <span class="kw">let </span>y_off_bnhTMp = ch_bnhTMp * decay_bnhTM1;
+<a href=#285 id=285 data-nosnippet>285</a>            y_off_bnhTMp.swap_dims(<span class="number">2</span>, <span class="number">3</span>)
+<a href=#286 id=286 data-nosnippet>286</a>        };
+<a href=#287 id=287 data-nosnippet>287</a>
+<a href=#288 id=288 data-nosnippet>288</a>        <span class="comment">// ── Combine and reshape ───────────────────────────────────────────────
+<a href=#289 id=289 data-nosnippet>289</a>        </span><span class="kw">let </span>y_bnTMhp = y_lower_bnTMhp + y_diag_bnTMhp + y_off_bnTMhp;
+<a href=#290 id=290 data-nosnippet>290</a>        <span class="kw">let </span>y_bntmhp =
+<a href=#291 id=291 data-nosnippet>291</a>            y_bnTMhp.reshape([batch, nchunks, chunk_tokens, mimo_rank, nheads, per_head_dim]);
+<a href=#292 id=292 data-nosnippet>292</a>
+<a href=#293 id=293 data-nosnippet>293</a>        (y_bntmhp, final_state_bhpr)
+<a href=#294 id=294 data-nosnippet>294</a>    }
+<a href=#295 id=295 data-nosnippet>295</a>}
 </code></pre></div></section></main></body></html>
