@@ -142,11 +142,10 @@ fn mamba2_each_untie_choice_names_its_tensors() {
             ALog => (m2(), &[("a_log_h", 0)]),
             D => (m2(), &[("d_h", 0)]),
             Norm => (m2(), &[("norm.gamma", 0)]),
-            InitState => (m2().with_has_learnable_init_state(true), &[("init_state_hpr", 0)]),
         }
     }
     let device = test_device();
-    check_table(&[InProjTail, Conv1d, DtBias, ALog, D, Norm, InitState], |part| {
+    check_table(&[InProjTail, Conv1d, DtBias, ALog, D, Norm], |part| {
         let (config, want) = case(part);
         (config.with_untied(vec![part]).init(&device), want)
     });
@@ -173,7 +172,6 @@ fn mamba3_each_untie_choice_names_its_tensors() {
             MimoZ => (m3().with_mimo_rank(2), &[("mimo_z_hmp", 0)]),
             MimoO => (m3().with_mimo_rank(2), &[("mimo_o_hmp", 0)]),
             OutNorm => (m3().with_has_outproj_norm(true), &[("out_norm.gamma", 0)]),
-            InitState => (m3().with_has_learnable_init_state(true), &[("init_state_hpr", 0)]),
             KalmanKappa => (m3().with_gain(Gain::Kalman), &[("kalman_log_kappa_h", 0)]),
             KalmanRead => (m3().with_gain(Gain::Kalman), &[("kalman_read_h", 0)]),
             TropicalReadout => (m3().with_tropical(Tropical::MaxPlus), &[("tropical_readout_hp", 0)]),
@@ -181,8 +179,8 @@ fn mamba3_each_untie_choice_names_its_tensors() {
     }
     let device = test_device();
     let parts = [
-        InProjTail, DtBias, D, BNorm, CNorm, BBias, CBias, MimoX, MimoZ, MimoO, OutNorm, InitState, KalmanKappa,
-        KalmanRead, TropicalReadout,
+        InProjTail, DtBias, D, BNorm, CNorm, BBias, CBias, MimoX, MimoZ, MimoO, OutNorm, KalmanKappa, KalmanRead,
+        TropicalReadout,
     ];
     check_table(&parts, |part| {
         let (config, want) = case(part);

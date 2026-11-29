@@ -54,11 +54,6 @@ impl Mamba2SsdInput {
         san(&input.d_h);
         san(&input.initial_state_bhpr);
 
-        assert!(
-            input.init_state_hpr.is_none(),
-            "init_state_hpr not yet implemented"
-        );
-
         // ── Permutes ──────────────────────────────────────────────────────────────────
         // The reference computes Δ in Kernel 1. Here `Mamba2::forward` computes
         // it (step 4), before the chunk padding.
@@ -310,9 +305,7 @@ pub fn k4_ssd_state_passing(
 
     // - 3: serial-loop: (0..nchunks)
     for i_chunk in 0..nchunks {
-        // A chunk that starts a segment starts from the origin state. (A
-        // learnable `init_state_hpr` would join it, but only `Minimal` takes
-        // one.)
+        // A chunk that starts a segment starts from the origin state.
         if let Some(resets) = &resets {
             let reset_bhpr = resets
                 .reset_bn

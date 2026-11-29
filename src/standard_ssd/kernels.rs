@@ -387,8 +387,7 @@ pub(crate) fn k4_ssd_state_passing<B: Backend>(
 
     for i_chunk in 0..nchunks {
         // A chunk that starts a segment takes its start state
-        // (`origin + seedᶜ`, or `origin`) in place of the carry. (A learnable
-        // `init_state_hpr` would join it, but only `Minimal` takes one.)
+        // (`origin + seedᶜ`, or `origin`) in place of the carry.
         if let Some((keep_bn, start_weight_bn, origin_bhpr)) = &resets {
             running_state_bhpr = running_state_bhpr * keep_at(keep_bn, i_chunk, state)
                 + start_state(origin_bhpr, i_chunk) * keep_at(start_weight_bn, i_chunk, state);

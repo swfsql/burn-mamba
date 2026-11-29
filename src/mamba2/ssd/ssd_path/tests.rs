@@ -114,9 +114,6 @@ impl Inputs {
             c_bnlhr: self.c.val(),
             d_h: self.d.val(),
             initial_state_bhpr: self.initial_state.val(),
-            // The serial paths assert that this is None. See ssd_serial /
-            // ssd_serial_recalculated.
-            init_state_hpr: None,
             resets: None,
         }
     }

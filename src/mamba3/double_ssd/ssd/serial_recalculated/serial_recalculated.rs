@@ -31,11 +31,6 @@ impl Mamba3DoubleSsdInput {
     /// - `final_state_bhpr`: `[batch, nheads, per_head_dim, state_rank]`
     pub fn double_ssd_serial_recalculated(self) -> (Tensor<6>, Tensor<4>) {
         let input = self;
-        assert!(
-            input.init_state_hpr.is_none(),
-            "init_state_hpr not yet implemented for ssd_serial_recalculated"
-        );
-
         let resets = crate::packing::SsdResets::op_inputs(input.resets, &input.v_bnlmhp);
         let (y_bntmhp, final_state_bhpr) =
             <Dispatch as Mamba3DoubleSsdBackendExt>::double_ssd_serial_recalculated(

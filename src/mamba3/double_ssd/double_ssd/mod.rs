@@ -263,7 +263,6 @@ impl Mamba3 {
             b_bnlmhr: b_bnlmhr.clone(),
             c_bntmhr: c_bntmhr.clone(),
             initial_state_bhpr: cache.ssm_bhpr,
-            init_state_hpr: self.init_state_hpr.as_ref().map(|s| s.val()),
             read_stride: u,
             resets: packed.as_ref().map(|p| crate::packing::SsdResets {
                 reset_bn: p.segments.reset_bn.clone(),
@@ -288,7 +287,6 @@ impl Mamba3 {
                     b_bnlmhr: b_prev_bnlmhr,
                     c_bntmhr: c_bntmhr.clone(),
                     initial_state_bhpr: zero_bhpr.clone(),
-                    init_state_hpr: None,
                     read_stride: u,
                     resets: reset_bn.clone().map(|reset_bn| crate::packing::SsdResets {
                         reset_bn,

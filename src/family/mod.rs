@@ -50,9 +50,8 @@
 //!
 //! The part of MIMO that really is an R-fold matrix expansion is B/C
 //! (`DN → DNR`), which is in `in_proj` and already belongs to Muon. The other
-//! 3-D tensors are a bias (`b_bias_hmr`/`c_bias_hmr`), an initial condition
-//! (`init_state_hpr`), or a depthwise filter (the Mamba-1/2 conv): again
-//! diagonal or embedding-like.
+//! 3-D tensors are a bias (`b_bias_hmr`/`c_bias_hmr`) or a depthwise filter
+//! (the Mamba-1/2 conv): again diagonal or embedding-like.
 //!
 
 use burn::config::Config;

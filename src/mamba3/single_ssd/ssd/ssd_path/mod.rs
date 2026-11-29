@@ -97,13 +97,6 @@ pub struct Mamba3SingleSsdInput {
     /// - `[batch, nheads, per_head_dim, state_rank]`
     pub initial_state_bhpr: Tensor<4>,
 
-    /// Optional learnable initial state (broadcast over batch). Only the
-    /// `Minimal` path supports it: the serial paths panic when it is `Some`.
-    ///
-    /// # Shape
-    /// - `[nheads, per_head_dim, state_rank]`
-    pub init_state_hpr: Option<Tensor<3>>,
-
     /// The read stride of the chunk: `micro_steps`, the number of write
     /// positions in a token. `1` for stock Mamba-3, where the read
     /// axis *is* the chunk and every shape below reduces to `chunk_len`.
@@ -154,9 +147,6 @@ impl Mamba3SingleSsdInput {
         san(&self.gamma_bnth);
         san(&self.scale_bnlh);
         san(&self.initial_state_bhpr);
-        if let Some(ref init_state_hpr) = self.init_state_hpr {
-            san(init_state_hpr);
-        }
     }
 }
 

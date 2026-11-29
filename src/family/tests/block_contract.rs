@@ -27,15 +27,12 @@
 //! - One untied setting of each family, and of [`MambaBlock`] over
 //!   Mamba-3:
 //!   - Mamba-1 unties each tensor of [`Mamba1Untied`].
-//!   - Mamba-2 unties each tensor of [`Mamba2Untied`] except `InitState`.
-//!     Only the `Minimal` path reads the learnable initial state, and the
-//!     step does not read it.
-//!   - Mamba-3 unties each tensor of [`Mamba3Untied`] except `InitState`, as
-//!     for Mamba-2. It has `mimo_rank` 2, the output norm,
-//!     [`Gain::KalmanProjectedNoise`] and [`Tropical::MaxPlus`], so that each
-//!     of these tensors exists. Its untied `in_proj` tail then also holds
-//!     three more channel groups. One is the noise of the Kalman gain, and two
-//!     are of the tropical register.
+//!   - Mamba-2 unties each tensor of [`Mamba2Untied`].
+//!   - Mamba-3 unties each tensor of [`Mamba3Untied`]. It has `mimo_rank` 2,
+//!     the output norm, [`Gain::KalmanProjectedNoise`] and
+//!     [`Tropical::MaxPlus`], so that each of these tensors exists. Its untied
+//!     `in_proj` tail then also holds three more channel groups. One is the
+//!     noise of the Kalman gain, and two are of the tropical register.
 //!   - [`MambaBlock`] unties `DtBias` and `D` of Mamba-3.
 //!
 //! A window of a contract has 7 tokens. So each Mamba-2 and Mamba-3 setting

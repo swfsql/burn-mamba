@@ -49,10 +49,6 @@ impl Mamba3SingleSsdInput {
     pub fn single_ssd_serial_recalculated(self) -> (Tensor<6>, Tensor<4>) {
         let input = self;
         input.sanity();
-        assert!(
-            input.init_state_hpr.is_none(),
-            "init_state_hpr not yet implemented for single_ssd_serial_recalculated"
-        );
 
         let resets = crate::packing::SsdResets::op_inputs(input.resets, &input.v_bnlmhp);
         let seeds = match input.seed_bnhpr {

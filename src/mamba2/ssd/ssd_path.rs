@@ -41,13 +41,6 @@ pub struct Mamba2SsdInput {
     /// # Shape
     /// - `[batch, nheads, per_head_dim, state_rank]`
     pub initial_state_bhpr: Tensor<4>,
-    /// The learnable initial state, added to `initial_state_bhpr`. Only
-    /// [`SsdPath::Minimal`] supports it. The two serial paths panic when
-    /// it is `Some`.
-    ///
-    /// # Shape
-    /// - `[nheads, per_head_dim, state_rank]`
-    pub init_state_hpr: Option<Tensor<3>>,
     /// The chunks that start a new segment of a packed row, and the origin
     /// state. The start state of each of these chunks is the origin state
     /// (see [`crate::packing`]). The call itself starts from
@@ -68,9 +61,6 @@ impl Mamba2SsdInput {
         san(&self.c_bnlhr);
         san(&self.d_h);
         san(&self.initial_state_bhpr);
-        if let Some(ref init_state_hpr) = self.init_state_hpr {
-            san(init_state_hpr);
-        }
     }
 }
 

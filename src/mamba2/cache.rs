@@ -82,9 +82,8 @@ impl Mamba2 {
     /// Zeros are correct:
     /// - A zero convolution cache means "no previous tokens" (the causal zero
     ///   padding).
-    /// - A zero state is the standard initial condition `h₀ = 0`. If the
-    ///   block has a learnable initial state, [`Mamba2::forward`] adds it to
-    ///   this state.
+    /// - A zero state is the standard initial condition `h₀ = 0`.
+    ///   [`Self::cache_with_state`] gives another `h₀`.
     pub fn zero_cache(&self, batch: usize, device: &Device) -> Mamba2Cache {
         let [conv_dim, _, conv_kernel] = self.conv1d.weight.dims();
         let conv_bvk = Tensor::zeros(Shape::new([batch, conv_dim, conv_kernel]), device);

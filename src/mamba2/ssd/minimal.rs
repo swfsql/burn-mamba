@@ -311,20 +311,6 @@ impl Mamba2SsdInput {
                 [batch, 1, nheads, per_head_dim, state_rank],
                 initial_state_b1hpr.dims()
             );
-
-            // Add the learnable initial state, if any (broadcast over batch).
-            let initial_state_b1hpr = if let Some(init_hpr) = input.init_state_hpr {
-                let init_b1hpr = init_hpr.unsqueeze_dim::<4>(0).expand([
-                    batch,
-                    1,
-                    nheads,
-                    per_head_dim,
-                    state_rank,
-                ]);
-                initial_state_b1hpr + init_b1hpr
-            } else {
-                initial_state_b1hpr
-            };
             san(&initial_state_b1hpr);
 
             let state_bNhpr = Tensor::cat(vec![initial_state_b1hpr, state_bnhpr], 1);

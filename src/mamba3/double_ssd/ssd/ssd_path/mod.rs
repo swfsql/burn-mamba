@@ -59,13 +59,6 @@ pub struct Mamba3DoubleSsdInput {
     /// - `[batch, nheads, per_head_dim, state_rank]`
     pub initial_state_bhpr: Tensor<4>,
 
-    /// Optional learnable initial state (broadcast over batch). Only the
-    /// `Minimal` path supports it: the serial paths panic when it is `Some`.
-    ///
-    /// # Shape
-    /// - `[nheads, per_head_dim, state_rank]`
-    pub init_state_hpr: Option<Tensor<3>>,
-
     /// The chunks that start a new segment of a packed row, and the origin
     /// state. The start state of each of these chunks is the origin state
     /// (see [`crate::packing`]). The call itself starts from
@@ -84,9 +77,6 @@ impl Mamba3DoubleSsdInput {
         san(&self.b_bnlmhr);
         san(&self.c_bntmhr);
         san(&self.initial_state_bhpr);
-        if let Some(ref init_state_hpr) = self.init_state_hpr {
-            san(init_state_hpr);
-        }
     }
 }
 

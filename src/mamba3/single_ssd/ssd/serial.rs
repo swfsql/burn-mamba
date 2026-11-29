@@ -61,10 +61,6 @@ impl Mamba3SingleSsdInput {
         let [.., state_rank] = input.b_bnlmhr.dims();
         let chunk_tokens = standard_ssd::chunk_tokens(chunk_len, input.read_stride);
 
-        assert!(
-            input.init_state_hpr.is_none(),
-            "single_ssd_serial does not support init_state_hpr yet. Use single_ssd_minimal instead."
-        );
         assert!(nchunks > 0, "sequence length must be at least 1");
         assert_eq!(
             [batch, nchunks, chunk_tokens, nheads],

@@ -30,6 +30,9 @@ const CHUNK_TOKENS: usize = 4;
 /// The fp32 tolerances of the form-agreement tests.
 const VAL_TOL: f32 = 1e-4;
 const GRAD_TOL: f32 = 1e-3;
+/// The fp32 tolerance of a constant start against a trainable one. The two
+/// runs read the same values with the same ops.
+const CONSTANT_TOL: f32 = 1e-6;
 const PATHS: [SsdPath; 3] = [SsdPath::Minimal, SsdPath::Serial, SsdPath::SerialRecalculated];
 
 /// `(input, cache, origin, ssd_path, pad, reset)` → `(output, cache)`.
@@ -144,8 +147,8 @@ fn leaf(h0_hpr: &Tensor<3>) -> Tensor<3> {
     h0_hpr.clone().detach().require_grad()
 }
 
-fn grad_of(leaf: &Tensor<3>, grads: &Gradients) -> Tensor<3> {
-    Tensor::from_inner(leaf.grad(grads).expect("a gradient of h0"))
+fn grad_of(leaf_hpr: &Tensor<3>, grads: &Gradients) -> Tensor<3> {
+    Tensor::from_inner(leaf_hpr.grad(grads).expect("a gradient of h0"))
 }
 
 fn assert_close<const D: usize>(got: Tensor<D>, want: Tensor<D>, f32_tol: f32, what: &str) {
@@ -168,22 +171,22 @@ fn check_cache_start<C>(case: &Case<C>) {
     let runs: Vec<_> = PATHS
         .iter()
         .map(|&ssd_path| {
-            let h0_leaf = leaf(&h0_hpr);
-            let start = (case.with_state)(h0_leaf.clone(), BATCH);
+            let leaf_hpr = leaf(&h0_hpr);
+            let start = (case.with_state)(leaf_hpr.clone(), BATCH);
             let (y_bsd, cache) = (case.forward)(x_bsd.clone(), Some(start), None, ssd_path, None, None);
             let state_bhpr = (case.state)(&cache);
             let loss = (y_bsd.clone() * w_y_bsd.clone()).sum() + (state_bhpr.clone() * w_state_bhpr.clone()).sum();
-            let grad_hpr = grad_of(&h0_leaf, &loss.backward());
+            let grad_hpr = grad_of(&leaf_hpr, &loss.backward());
             (ssd_path, y_bsd, state_bhpr, grad_hpr)
         })
         .collect();
-    let (_, y_min, state_min, grad_min) = &runs[0];
-    assert_not_zero(grad_min.clone(), &case.name);
+    let (_, y_min_bsd, state_min_bhpr, grad_min_hpr) = &runs[0];
+    assert_not_zero(grad_min_hpr.clone(), &case.name);
     for (ssd_path, y_bsd, state_bhpr, grad_hpr) in &runs[1..] {
         let what = |part: &str| format!("{}, Minimal vs {ssd_path:?}: {part}", case.name);
-        assert_close(y_bsd.clone(), y_min.clone(), VAL_TOL, &what("outputs"));
-        assert_close(state_bhpr.clone(), state_min.clone(), VAL_TOL, &what("final state"));
-        assert_close(grad_hpr.clone(), grad_min.clone(), GRAD_TOL, &what("gradient of h0"));
+        assert_close(y_bsd.clone(), y_min_bsd.clone(), VAL_TOL, &what("outputs"));
+        assert_close(state_bhpr.clone(), state_min_bhpr.clone(), VAL_TOL, &what("final state"));
+        assert_close(grad_hpr.clone(), grad_min_hpr.clone(), GRAD_TOL, &what("gradient of h0"));
     }
 }
 
@@ -226,11 +229,11 @@ fn check_origin_start<C>(case: &Case<C>) {
     let segment_x = |&(row, start, len): &(usize, usize, usize)| x_bsd.clone().narrow(0, row, 1).narrow(1, start, len);
     let weights: Vec<_> = segments.iter().map(|&(_, _, len)| normal([1, len, D_MODEL], 1.0, &test_device())).collect();
 
-    let mut packed_grads = Vec::new();
+    let mut packed_grads_hpr = Vec::new();
     for ssd_path in [SsdPath::Serial, SsdPath::SerialRecalculated] {
         let what = |part: String| format!("{}, {ssd_path:?}: {part}", case.name);
-        let packed_leaf = leaf(&h0_hpr);
-        let origin = (case.with_state)(packed_leaf.clone(), rows);
+        let packed_leaf_hpr = leaf(&h0_hpr);
+        let origin = (case.with_state)(packed_leaf_hpr.clone(), rows);
         let (y_bsd, _) = (case.forward)(
             x_bsd.clone(),
             None,
@@ -239,27 +242,30 @@ fn check_origin_start<C>(case: &Case<C>) {
             Some(mask(pad.clone())),
             Some(mask(reset.clone())),
         );
-        let alone_leaf = leaf(&h0_hpr);
+        let alone_leaf_hpr = leaf(&h0_hpr);
         let mut loss_packed = Tensor::<1>::zeros([1], &device);
         let mut loss_alone = Tensor::<1>::zeros([1], &device);
         for (k, (segment, w_bsd)) in segments.iter().zip(&weights).enumerate() {
             let &(row, start, len) = segment;
-            let start_cache = (case.with_state)(alone_leaf.clone(), 1);
-            let (y_alone, _) = (case.forward)(segment_x(segment), Some(start_cache), None, ssd_path, None, None);
-            let y_packed = y_bsd.clone().narrow(0, row, 1).narrow(1, start, len);
-            assert_close(y_packed.clone(), y_alone.clone(), VAL_TOL, &what(format!("segment {k}'s outputs")));
-            loss_packed = loss_packed + (y_packed * w_bsd.clone()).sum();
-            loss_alone = loss_alone + (y_alone * w_bsd.clone()).sum();
+            let start_cache = (case.with_state)(alone_leaf_hpr.clone(), 1);
+            let (y_alone_bsd, _) =
+                (case.forward)(segment_x(segment), Some(start_cache), None, ssd_path, None, None);
+            let y_packed_bsd = y_bsd.clone().narrow(0, row, 1).narrow(1, start, len);
+            let outputs = what(format!("segment {k}'s outputs"));
+            assert_close(y_packed_bsd.clone(), y_alone_bsd.clone(), VAL_TOL, &outputs);
+            loss_packed = loss_packed + (y_packed_bsd * w_bsd.clone()).sum();
+            loss_alone = loss_alone + (y_alone_bsd * w_bsd.clone()).sum();
         }
-        let grad_packed = grad_of(&packed_leaf, &loss_packed.backward());
-        let grad_alone = grad_of(&alone_leaf, &loss_alone.backward());
-        assert_not_zero(grad_packed.clone(), &what("packed".to_string()));
-        assert_close(grad_packed.clone(), grad_alone, GRAD_TOL, &what("gradient of h0, packed vs alone".to_string()));
-        packed_grads.push(grad_packed);
+        let grad_packed_hpr = grad_of(&packed_leaf_hpr, &loss_packed.backward());
+        let grad_alone_hpr = grad_of(&alone_leaf_hpr, &loss_alone.backward());
+        assert_not_zero(grad_packed_hpr.clone(), &what("packed".to_string()));
+        let gradient = what("gradient of h0, packed vs alone".to_string());
+        assert_close(grad_packed_hpr.clone(), grad_alone_hpr, GRAD_TOL, &gradient);
+        packed_grads_hpr.push(grad_packed_hpr);
     }
     assert_close(
-        packed_grads[1].clone(),
-        packed_grads[0].clone(),
+        packed_grads_hpr[1].clone(),
+        packed_grads_hpr[0].clone(),
         GRAD_TOL,
         &format!("{}: gradient of h0, Serial vs SerialRecalculated", case.name),
     );
@@ -277,22 +283,23 @@ fn a_trainable_initial_state_in_the_origin_starts_each_segment() {
 
 fn check_constant_start<C>(case: &Case<C>) {
     let device = test_device().autodiff();
-    let h0_hpr = normal(case.state_dims, 0.5, &test_device());
+    let h0_hpr = normal(case.state_dims, 0.5, &device);
     let x_bsd = normal([BATCH, SEQ, D_MODEL], 1.0, &device);
     let w_bsd = normal([BATCH, SEQ, D_MODEL], 1.0, &test_device());
     for ssd_path in PATHS {
         let what = format!("{}, {ssd_path:?}", case.name);
-        let constant = (case.with_state)(h0_hpr.clone(), BATCH);
+        let constant = (case.with_state)(h0_hpr.clone().without_autodiff(), BATCH);
         assert!(!(case.state)(&constant).is_autodiff(), "{what}: the constant start has autodiff");
-        let (y_constant, _) = (case.forward)(x_bsd.clone(), Some(constant), None, ssd_path, None, None);
-        assert!(y_constant.is_tracked(), "{what}: the outputs have no graph");
-        let grads = (y_constant.clone() * w_bsd.clone()).sum().backward();
+        let (y_constant_bsd, _) = (case.forward)(x_bsd.clone(), Some(constant), None, ssd_path, None, None);
+        assert!(y_constant_bsd.is_tracked(), "{what}: the outputs have no graph");
+        let grads = (y_constant_bsd.clone() * w_bsd.clone()).sum().backward();
         let present = (case.has_grads)(&grads);
         assert!(present.iter().all(|&p| p), "{what}: a parameter has no gradient: {present:?}");
 
-        let trainable = (case.with_state)(leaf(&Tensor::from_inner(h0_hpr.clone())), BATCH);
-        let (y_trainable, _) = (case.forward)(x_bsd.clone(), Some(trainable), None, ssd_path, None, None);
-        assert_close(y_constant, y_trainable, 1e-6, &format!("{what}: constant vs trainable outputs"));
+        let trainable = (case.with_state)(leaf(&h0_hpr), BATCH);
+        let (y_trainable_bsd, _) = (case.forward)(x_bsd.clone(), Some(trainable), None, ssd_path, None, None);
+        let outputs = format!("{what}: constant vs trainable outputs");
+        assert_close(y_constant_bsd, y_trainable_bsd, CONSTANT_TOL, &outputs);
     }
 }
 

@@ -120,8 +120,6 @@ impl Inputs {
             gamma_bnth: self.gamma.val(),
             scale_bnlh: self.scale.val(),
             initial_state_bhpr: self.initial_state.val(),
-            // Serial asserts that this is None. See single_ssd_serial.
-            init_state_hpr: None,
             read_stride: self.read_stride,
             siso_specialization,
             resets: None,

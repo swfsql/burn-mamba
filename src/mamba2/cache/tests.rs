@@ -32,6 +32,15 @@ impl TensorZip for AssertEqual {
     }
 }
 
+/// Each field has autodiff, or each field is plain (`.0`).
+struct AssertAutodiff(bool);
+impl TensorZip for AssertAutodiff {
+    fn zip<const D: usize>(&mut self, a: Tensor<D>, _clone: Tensor<D>) -> Tensor<D> {
+        assert_eq!(a.is_autodiff(), self.0);
+        a
+    }
+}
+
 /// Each row of the state is `h₀`. Each other field is that of the zero cache.
 #[test]
 fn cache_with_state_puts_the_state_in_each_row() {
@@ -59,15 +68,14 @@ fn cache_with_state_keeps_the_graph_of_the_state() {
     let block = block(&device);
     let h0_hpr = random_state(&block, &device).detach().require_grad();
     let cache = block.cache_with_state(h0_hpr.clone(), BATCH);
-    assert!(cache.conv_bvk.is_autodiff());
+    let cache = cache.clone().zip_tensors(cache, &mut AssertAutodiff(true));
     let grads = cache.ssm_bhpr.sum().backward();
     let d_h0_hpr = Tensor::<3>::from_inner(h0_hpr.grad(&grads).expect("a gradient of h0"));
     let want_hpr = Tensor::<3>::full(h0_hpr.dims(), BATCH as f32, &device);
     assert_eq!(max_abs_diff(d_h0_hpr, want_hpr), 0.0);
 
     let plain = block.cache_with_state(random_state(&block, &test_device()), BATCH);
-    assert!(!plain.conv_bvk.is_autodiff());
-    assert!(!plain.ssm_bhpr.is_autodiff());
+    plain.clone().zip_tensors(plain, &mut AssertAutodiff(false));
 }
 
 #[test]

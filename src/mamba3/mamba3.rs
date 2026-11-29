@@ -343,14 +343,6 @@ pub struct Mamba3 {
     /// Output projection: maps `d_inner → d_model`.
     pub out_proj: Linear,
 
-    /// Optional learnable initial state `h₀`.
-    /// Shape: `[nheads, per_head_dim, state_rank]`
-    ///
-    /// Each `forward` adds it to the incoming cache state. Only the `Minimal`
-    /// SSD path supports it: the two serial paths panic. `step` does not read
-    /// it.
-    pub init_state_hpr: Option<Param<Tensor<3>>>,
-
     /// `ln κₕ`, the per-head noise scale of the Kalman gain (`qₜ = κₕ·Δₜ`, see
     /// [`crate::mamba3::positive`]). `−∞` is the stock block.
     /// Shape: `[nheads]`. `None` under [`Gain::Projected`].
@@ -764,7 +756,6 @@ impl Mamba3 {
                     Mamba3Untied::MimoZ => self.mimo_z_hmp.iter().map(axis0_hmx).collect(),
                     Mamba3Untied::MimoO => self.mimo_o_hmp.iter().map(axis0_hmx).collect(),
                     Mamba3Untied::OutNorm => self.out_norm.iter().map(|n| axis0(&n.gamma)).collect(),
-                    Mamba3Untied::InitState => self.init_state_hpr.iter().map(axis0_hmx).collect(),
                     Mamba3Untied::KalmanKappa => self.kalman_log_kappa_h.iter().map(axis0).collect(),
                     Mamba3Untied::KalmanRead => self.kalman_read_h.iter().map(axis0).collect(),
                     Mamba3Untied::TropicalReadout => self
@@ -812,9 +803,6 @@ pub enum Mamba3Untied {
     MimoO,
     /// The gain of the output norm ([`Mamba3::out_norm`], `has_outproj_norm`).
     OutNorm,
-    /// The learnable initial state [`Mamba3::init_state_hpr`]
-    /// (`has_learnable_init_state`).
-    InitState,
     /// The `ln κ` of the Kalman gain, [`Mamba3::kalman_log_kappa_h`] (a
     /// Kalman [`Gain`]).
     KalmanKappa,
@@ -967,11 +955,6 @@ pub struct Mamba3Config {
     /// Whether to add a bias term to the `in_proj` and `out_proj`.
     #[config(default = false)]
     pub has_proj_bias: bool,
-
-    /// Whether to allocate a learnable initial state `h₀`. Only the
-    /// `Minimal` SSD path supports it (see [`Mamba3::init_state_hpr`]).
-    #[config(default = false)]
-    pub has_learnable_init_state: bool,
 
     /// Fraction of `state_rank` that the transition rotation turns (must be
     /// `0.5` or `1.0`).
@@ -1333,10 +1316,6 @@ impl Mamba3Config {
             "Mamba3Untied::OutNorm unties the output norm, and has_outproj_norm is off"
         );
         assert!(
-            self.has_learnable_init_state || !unties(Mamba3Untied::InitState),
-            "Mamba3Untied::InitState unties the initial state, and has_learnable_init_state is off"
-        );
-        assert!(
             self.gain.is_kalman() || !unties(Mamba3Untied::KalmanKappa),
             "Mamba3Untied::KalmanKappa unties the κ of the Kalman gain, and the gain is Gain::Projected"
         );
@@ -1426,10 +1405,6 @@ impl Mamba3Config {
             .with_initializer(uniform_init(d_inner))
             .init(device);
 
-        let init_state_hpr = self
-            .has_learnable_init_state
-            .then(|| Initializer::Zeros.init::<3, _>([nheads, self.per_head_dim, state_rank], device));
-
         let kalman_log_kappa_h = self
             .gain
             .is_kalman()
@@ -1459,7 +1434,6 @@ impl Mamba3Config {
             mimo_o_hmp,
             out_norm,
             out_proj,
-            init_state_hpr,
             kalman_log_kappa_h,
             kalman_read_h,
             tropical_readout_hp,
@@ -1543,7 +1517,9 @@ impl Mamba3 {
     ///
     /// The result for each sequence is that of its own `forward` calls from
     /// `origin`. The returned cache is that of the last segment of each row.
-    /// `origin` has no effect without resets. See [`crate::packing`].
+    /// `origin` has no effect without resets. See [`crate::packing`]. A cache
+    /// from [`Self::cache_with_state`] gives a learnable initial state, as
+    /// `cache`, as `origin`, or as both.
     ///
     /// At a reset, every carried quantity starts again from `origin`:
     ///

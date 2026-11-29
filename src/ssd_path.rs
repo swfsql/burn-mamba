@@ -20,8 +20,7 @@ pub enum SsdPath {
     /// Minimal SSD: mostly batched matmuls and a `segsum` mask, with the
     /// autodiff backward.
     ///
-    /// For training, prefer [`Self::SerialRecalculated`]. This is the only path
-    /// that supports a learnable initial state.
+    /// For training, prefer [`Self::SerialRecalculated`].
     ///
     /// See these functions:
     ///

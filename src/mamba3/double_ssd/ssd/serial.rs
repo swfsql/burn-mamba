@@ -47,10 +47,6 @@ impl Mamba3DoubleSsdInput {
         let [.., state_rank] = input.b_bnlmhr.dims();
         let chunk_tokens = standard_ssd::chunk_tokens(chunk_len, input.read_stride);
 
-        assert!(
-            input.init_state_hpr.is_none(),
-            "double_ssd_serial does not support init_state_hpr yet. Use double_ssd_minimal instead."
-        );
         assert!(nchunks > 0, "sequence length must be at least 1");
 
         // ── K1: da_cumsum from da_bnlh ────────────────────────────────────────
@@ -290,8 +286,7 @@ pub fn k4_ssd_state_passing(
 
     for i_chunk in 0..nchunks {
         // A chunk that starts a segment takes its start state
-        // (`origin + seedᶜ`, or `origin`) in place of the carry. (A learnable
-        // `init_state_hpr` would join it, but only `Minimal` takes one.)
+        // (`origin + seedᶜ`, or `origin`) in place of the carry.
         if let Some(resets) = &resets {
             let reset_bhpr = resets
                 .reset_bn

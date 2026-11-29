@@ -39,11 +39,6 @@ impl Mamba2SsdInput {
         let [batch, nchunks, chunk_len, nheads, _per_head_dim] = input.x_bnlhp.dims();
         assert!(nchunks > 0, "sequence length must be at least 1");
 
-        assert!(
-            input.init_state_hpr.is_none(),
-            "init_state_hpr not yet implemented"
-        );
-
         // ── Permutes ──────────────────────────────────────────────────────────────────
         // The reference computes Δ in Kernel 1. Here `Mamba2::forward` computes
         // it (step 4), before the chunk padding.

@@ -370,7 +370,6 @@ impl Mamba3 {
             gamma_bnth,
             scale_bnlh,
             initial_state_bhpr,
-            init_state_hpr: self.init_state_hpr.as_ref().map(|s| s.val()),
             read_stride: u,
             siso_specialization: self.siso_specialization,
             resets: packed.as_ref().map(|p| crate::packing::SsdResets {

@@ -68,8 +68,10 @@ One named part of the output of the in-projection. A per-micro-step group holds
 `u` sub-projections. A per-token group holds one.
 
 **Learnable initial state**:
-A trained state that each forward adds to the state of its cache. Mamba-2 and
-Mamba-3 have it. Only the `Minimal` SSD path supports it.
+A state `h₀` that the caller trains. The caller gives it as the state of a
+cache. The cache of a call gives the start of each row, and the origin gives the
+start of each segment. The block holds no parameter for it. Every SSD path of
+Mamba-2 and Mamba-3 takes it.
 _Avoid_: origin
 
 **Gate**:
@@ -249,11 +251,6 @@ samples of a row reads them before this position.
 _Avoid_: real end, window (for the read at the row end)
 
 ### Packing
-
-**Origin**:
-The cache that each segment of a packed call starts from. With no origin, a
-segment starts fresh. It is not the learnable initial state.
-_Avoid_: initial cache, initial state (for an origin)
 
 **Start state**:
 The state that a segment starts from at its reset. It is the state at the start

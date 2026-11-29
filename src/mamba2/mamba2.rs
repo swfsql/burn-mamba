@@ -183,16 +183,6 @@ pub struct Mamba2 {
     /// Output projection: maps `d_inner → d_model`.
     pub out_proj: Linear,
 
-    /// Optional learnable initial state `h₀`.
-    ///
-    /// Shape: `[nheads, per_head_dim, state_rank]`.
-    ///
-    /// `None` ⇒ the initial state is zero (the standard default). `Some` ⇒
-    /// each `forward` call adds this tensor, broadcast over the batch, to the
-    /// incoming cache state. Only [`SsdPath::Minimal`] supports it: the
-    /// two serial paths panic. [`Self::step`] does not read it.
-    pub init_state_hpr: Option<Param<Tensor<3>>>,
-
     /// `state_rank` — the size of the `r` axis of the state
     /// `h ∈ ℝ^{state_rank×per_head_dim}` per head.
     ///
@@ -270,11 +260,6 @@ impl Mamba2 {
                     Mamba2Untied::ALog => vec![UntiedParam::new(&self.a_log_h, 0)],
                     Mamba2Untied::D => vec![UntiedParam::new(&self.d_h, 0)],
                     Mamba2Untied::Norm => vec![UntiedParam::new(&self.norm.gamma, 0)],
-                    Mamba2Untied::InitState => self
-                        .init_state_hpr
-                        .iter()
-                        .map(|p| UntiedParam::new(p, 0))
-                        .collect(),
                 }
             })
             .collect()
@@ -303,9 +288,6 @@ pub enum Mamba2Untied {
     D,
     /// The gated output norm's gain ([`Mamba2::norm`]).
     Norm,
-    /// The learnable initial state [`Mamba2::init_state_hpr`]
-    /// (`has_learnable_init_state`).
-    InitState,
 }
 
 /// Hyperparameters for the Mamba-2 SSM block.
@@ -403,15 +385,6 @@ pub struct Mamba2Config {
     #[config(default = true)]
     pub has_conv_bias: bool,
 
-    /// Whether to allocate a learnable initial state `h₀`.
-    ///
-    /// `false` (default) ⇒ the state starts at zero for every sequence.
-    /// `true` ⇒ the block has a trainable `init_state_hpr` of shape
-    /// `[nheads, per_head_dim, state_rank]`. Only
-    /// [`SsdPath::Minimal`] supports it (see [`Mamba2::init_state_hpr`]).
-    #[config(default = false)]
-    pub has_learnable_init_state: bool,
-
     /// The parameters held once per application of the block's real layer
     /// instead of tied across them ([`Mamba2Untied`]). Only virtual layers
     /// apply a real layer more than once. Each listed parameter must exist in
@@ -505,10 +478,6 @@ impl Mamba2Config {
         );
 
         let unties = |part| self.untied.contains(&part);
-        assert!(
-            self.has_learnable_init_state || !unties(Mamba2Untied::InitState),
-            "Mamba2Untied::InitState unties the initial state, and has_learnable_init_state is off"
-        );
 
         // Uniform initialiser matching PyTorch's default: U(-1/√fan_in, 1/√fan_in).
         let uniform_init = |fan_in: usize| {
@@ -597,11 +566,6 @@ impl Mamba2Config {
             .with_initializer(uniform_init(d_inner))
             .init(device);
 
-        // ── learnable initial state (optional) ────────────────────────────────
-        let init_state_hpr = self
-            .has_learnable_init_state
-            .then(|| Initializer::Zeros.init::<3, _>([nheads, self.per_head_dim, self.state_rank], device));
-
         Mamba2 {
             in_proj,
             in_proj_tail,
@@ -612,7 +576,6 @@ impl Mamba2Config {
             d_h,
             norm,
             out_proj,
-            init_state_hpr,
             state_rank: self.state_rank,
             ngroups: self.ngroups,
             untied: self.untied.clone(),
@@ -690,7 +653,9 @@ impl Mamba2 {
     ///
     /// The result for each sequence is that of its own `forward` calls from
     /// `origin`. The returned cache is that of the last segment of each row.
-    /// `origin` has no effect without resets. See [`crate::packing`].
+    /// `origin` has no effect without resets. See [`crate::packing`]. A cache
+    /// from [`Self::cache_with_state`] gives a learnable initial state, as
+    /// `cache`, as `origin`, or as both.
     ///
     /// At a start, the conv reads the window of `origin` in place of the
     /// positions before it. The SSD carry between chunks starts again from the
@@ -933,7 +898,6 @@ impl Mamba2 {
             c_bnlhr,
             d_h: self.d_h.val(),
             initial_state_bhpr: cache.ssm_bhpr,
-            init_state_hpr: self.init_state_hpr.as_ref().map(|s| s.val()),
             resets: reset_bn.zip(origin).map(|(reset_bn, origin)| crate::packing::SsdResets {
                 reset_bn,
                 origin_bhpr: origin.ssm_bhpr,
@@ -1065,8 +1029,8 @@ mod step {
         /// oldest input column and appends the projection of the new token.
         /// The returned cache holds the new `ssm_bhpr`.
         ///
-        /// `step` does not read [`Self::init_state_hpr`]. A missing cache
-        /// starts from zeros.
+        /// A missing cache starts from [`Self::zero_cache`]. A cache from
+        /// [`Self::cache_with_state`] starts from a learnable initial state.
         ///
         /// # Shapes
         /// - `input_bm` : `[batch, d_model]`
