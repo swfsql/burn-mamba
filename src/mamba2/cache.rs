@@ -26,6 +26,7 @@
 //!    the state is always O(per_head_dim·state_rank).
 //!
 //! [`Mamba2::zero_cache`] builds the cache of a fresh sequence.
+//! [`Mamba2::cache_with_state`] builds it with a learnable initial state.
 
 use crate::mamba2::prelude::*;
 use burn_stack::modules::sanity as san;
@@ -93,4 +94,76 @@ impl Mamba2 {
         );
         Mamba2Cache { conv_bvk, ssm_bhpr }
     }
+
+    /// The zero cache of `batch` rows, with the state `state_hpr` in each row.
+    /// It is the cache of a fresh sequence that starts from a learnable
+    /// initial state `h₀`. The conv window is that of [`Self::zero_cache`].
+    ///
+    /// `ssm_bhpr` is `state_hpr` broadcast over the rows. So the cache keeps
+    /// the graph of `state_hpr`, and a gradient reaches it. The conv window
+    /// goes on `state_hpr.device()`. That device reports the autodiff context
+    /// of `state_hpr`, so the window takes that context
+    /// (`../burn-stack/docs/burn/autodiff-semantics.md`, rule 1 and §2).
+    ///
+    /// # The recipe
+    ///
+    /// The block holds no initial state. The caller holds `h₀`, and gives it
+    /// in a cache:
+    ///
+    /// 1. Hold `h₀` as a `Param<Tensor<3>>` of the module of the caller.
+    /// 2. Build a cache with `cache_with_state(h0.val(), batch)`.
+    /// 3. Give that cache as the `cache` of a call, for the start of each row.
+    ///    Or give it as the `origin` of [`Self::forward_packed`], for the
+    ///    start of each segment. Or give it as both.
+    ///
+    /// ```text
+    /// let start = model.block.cache_with_state(model.h0.val(), batch);
+    /// let (y, cache) = model.block.forward(x, Some(start), scan_options, None);
+    /// ```
+    ///
+    /// The tensor decides whether `h₀` trains. A trainable tensor gets a
+    /// gradient on every SSD path. A constant tensor gives a fixed start. No
+    /// call adds `h₀` to a cache. So a cache that a call returns continues
+    /// its sequence, in a `forward` and in a `step`.
+    ///
+    /// The rules of Burn for this tensor
+    /// (`../burn-stack/docs/burn/autodiff-semantics.md`):
+    ///
+    /// - Hold `h₀` as a `Param<Tensor<3>>`, not as a plain `Tensor` field. A
+    ///   plain field is a constant: no mapper, optimizer or record sees it
+    ///   (§9.3, trap 4).
+    /// - In training, build the cache from `h0.val()` in each step. Burn runs
+    ///   one backward for each graph (rule 7, trap 11).
+    /// - For a decode or an evaluation, use a plain device or `model.valid()`.
+    ///   If not, each step depends on a trainable leaf, and the graph grows
+    ///   with no limit (rule 6, trap 13).
+    /// - A constant start is a plain tensor, or `x.without_autodiff()` (§10,
+    ///   "A constant inside a tracked op"). A plain input of an op acts as a
+    ///   constant (rule 2).
+    /// - A trainable `h₀` has the checkpointing strategy of the block. If not,
+    ///   the first op that mixes them panics (rule 2, trap 2). A `Param` of
+    ///   the same model module gets the same `train`, `valid` and `fork` as
+    ///   the block.
+    ///
+    /// # Shapes
+    /// - `state_hpr` : `[nheads, per_head_dim, state_rank]`
+    ///
+    /// # Panics
+    /// If `state_hpr` has another shape.
+    pub fn cache_with_state(&self, state_hpr: Tensor<3>, batch: usize) -> Mamba2Cache {
+        let [nheads, per_head_dim, state_rank] = [self.nheads(), self.per_head_dim(), self.state_rank];
+        assert_eq!(
+            [nheads, per_head_dim, state_rank],
+            state_hpr.dims(),
+            "state_hpr must have the shape [nheads, per_head_dim, state_rank]"
+        );
+        let zero = self.zero_cache(batch, &state_hpr.device());
+        let ssm_bhpr = state_hpr
+            .unsqueeze_dim::<4>(0)
+            .expand([batch, nheads, per_head_dim, state_rank]);
+        Mamba2Cache { ssm_bhpr, ..zero }
+    }
 }
+
+#[cfg(all(test, feature = "_dev-test"))]
+mod tests;

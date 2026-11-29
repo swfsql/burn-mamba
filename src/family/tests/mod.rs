@@ -7,6 +7,8 @@
 //!
 //! - `block.rs`: the family enum [`MambaBlock`](crate::family::MambaBlock),
 //! - `config.rs`: the `{ shape, block }` configs,
+//! - `initial_state.rs`: a learnable initial state in the cache or in the
+//!   origin of a call, on each SSD path,
 //! - `reset_align.rs`: the reset alignment of each family,
 //! - `capture.rs`: the cache write-back of Mamba-3,
 //! - `untied.rs`: the tensors of each untie choice, the untied `in_proj` tail
@@ -20,6 +22,8 @@ mod block_contract;
 #[cfg(feature = "mamba3")]
 mod capture;
 mod config;
+#[cfg(any(feature = "mamba2", feature = "mamba3"))]
+mod initial_state;
 #[cfg(feature = "optim")]
 mod optim;
 mod reset_align;
