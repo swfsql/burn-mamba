@@ -100,7 +100,7 @@ no lost condition.
 **Out of scope:**
 
 - A change to a test, or a new test.
-- Ticket 21 (`21-block-geometry.md`), which also touches `tap_pattern_spec`.
+- Ticket 21 (`21-block-spec.md`), which also touches `tap_pattern_spec`.
 - A change to `../burn-stack/scripts/coverage.py`, for example to skip an inline test
   module.
 

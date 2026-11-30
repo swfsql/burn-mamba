@@ -83,6 +83,12 @@ The work of a Mamba-3 block around the plant. The entry ends at the rotated `B`
 and `C`, the masses and the tap FIFO. The tail starts after the readout and
 ends at `out_proj`.
 
+**Block spec**:
+The sizes and the settings of one block, apart from its parameters. The config
+of the block computes it, and the block keeps it. The shape of each parameter
+agrees with it.
+_Avoid_: geometry, shape (for the block spec)
+
 ### SSD evaluation
 
 **SSD**:
