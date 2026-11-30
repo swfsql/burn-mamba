@@ -241,7 +241,7 @@ BEHAVIOR OVERVIEW
 - Only plain SGD (--sgd alone) has a training step that the program can capture and replay.
 - An example that supports it captures its fixed-shape calls (training steps under plain SGD, validation, decoding), and then replays them. The replay needs a backend that can record the calls (for example, CUDA). --eager runs every call eagerly.
 - The program saves the optimizer state together with the progress of the run: the training step, the epoch, and the batch within the epoch. A run that loads this state starts again at training step 0 of epoch 1. With --resume, the run continues from the saved progress. The interrupted epoch then trains only its remaining batches, drawn from a new shuffle (the batch order of the dataloader workers cannot be replayed).
-- Training makes a checkpoint at every epoch end and when it stops. --checkpoint-every adds a checkpoint every N training steps. --valid-every adds a validation every N training steps. --valid-batches caps the batches that a validation reads. Each example has its own defaults for these three flags.
+- Training makes a checkpoint at every epoch end and when it stops. --checkpoint-every adds a checkpoint every N training steps. --valid-every adds a validation every N training steps. --valid-batches caps the batches that a validation reads. Some examples also run a full validation at each epoch end, which reads the whole split. Each example has its own defaults for these three flags.
 - Every training step and every validation appends one JSON line to metrics.jsonl in the artifacts directory. Each run starts with a "start" line.
 - With both --training and --inference, training runs first. Inference then uses the trained model.
 - With --max-batches, training stops after that many mini-batches in total (counted across epochs), and makes a checkpoint as usual before it returns. One mini-batch is one training step. For the character LM, this is one window of a run, not one dataloader item. --max-seconds stops training in the same way, when that much wall-clock time has passed since its first training step.
@@ -273,7 +273,7 @@ OPTIONS:
                                 batch), not from training step 0 (no effect on a new optimizer)
         --checkpoint-every <N>  Also make a checkpoint every N training steps (0: only at epoch ends)
         --valid-every <N>       Validate every N training steps (0: no periodic validation)
-        --valid-batches <N>     The batches that a periodic validation reads
+        --valid-batches <N>     The batches that a validation reads (not a full validation)
     -a, --artifacts-path <PATH>
                                 Directory to save and load the configs, the model weights and the optimizer state.
                                 The program creates it if it does not exist.
