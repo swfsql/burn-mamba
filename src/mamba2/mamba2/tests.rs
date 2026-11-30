@@ -43,7 +43,7 @@ struct Heads {
 /// arbitrary initial state (conv window + state).
 fn build_init_cache(cfg: &Mamba2Config, batch: usize, random: bool) -> Mamba2Cache {
     let device = test_device();
-    let conv_dim = cfg.conv_dim();
+    let conv_dim = cfg.spec().conv_dim();
     let conv_kernel = cfg.conv_kernel;
     let nheads = cfg.nheads();
     let per_head_dim = cfg.per_head_dim;
@@ -213,7 +213,7 @@ fn run_step_matches_forward(cfg: Mamba2Config, scan_options: Mamba2ScanOptions, 
     let input = Tensor::<3>::random([batch, seq_len, d_model], normal, &device);
     let heads = Heads {
         out: Tensor::<3>::random([batch, seq_len, d_model], normal, &device),
-        conv: Tensor::<3>::random([batch, cfg.conv_dim(), cfg.conv_kernel], normal, &device),
+        conv: Tensor::<3>::random([batch, cfg.spec().conv_dim(), cfg.conv_kernel], normal, &device),
         ssm: Tensor::<4>::random(
             [batch, cfg.nheads(), cfg.per_head_dim, cfg.state_rank],
             normal,
@@ -353,7 +353,7 @@ fn run_split_matches_full(cfg: Mamba2Config) {
     let input = Tensor::<3>::random([batch, seq_len, d_model], normal, &device);
     let heads = Heads {
         out: Tensor::<3>::random([batch, seq_len, d_model], normal, &device),
-        conv: Tensor::<3>::random([batch, cfg.conv_dim(), cfg.conv_kernel], normal, &device),
+        conv: Tensor::<3>::random([batch, cfg.spec().conv_dim(), cfg.conv_kernel], normal, &device),
         ssm: Tensor::<4>::random(
             [batch, cfg.nheads(), cfg.per_head_dim, cfg.state_rank],
             normal,

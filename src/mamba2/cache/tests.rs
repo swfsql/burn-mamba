@@ -16,7 +16,7 @@ fn block(device: &Device) -> Mamba2 {
 
 fn random_state(block: &Mamba2, device: &Device) -> Tensor<3> {
     Tensor::random(
-        [block.nheads(), block.per_head_dim(), block.state_rank],
+        [block.nheads(), block.per_head_dim(), block.spec.state_rank],
         Distribution::Normal(0.0, 1.0),
         device,
     )

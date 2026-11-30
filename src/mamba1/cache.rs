@@ -57,15 +57,21 @@ impl Mamba1Cache {
 
 impl Mamba1 {
     /// The cache of a fresh sequence, for `batch` rows. A `forward` or a
-    /// `step` without a cache starts from it. The shapes come from the
-    /// weights of the block.
+    /// `step` without a cache starts from it. The shapes come from the block
+    /// spec ([`Mamba1::spec`]).
     ///
     /// Zeros are correct: a zero convolution window means "no previous tokens"
     /// (the causal zero padding), and a zero state is the standard initial
     /// condition `h₀ = 0`.
+    ///
+    /// # Panics
+    /// If the shape of `a_log` or of `conv1d.weight` differs from the spec,
+    /// for example on a stored tiled block.
     pub fn zero_cache(&self, batch: usize, device: &Device) -> Mamba1Cache {
-        let [d_inner, state_rank] = self.a_log.dims();
-        let [_, _, conv_kernel] = self.conv1d.weight.dims();
+        self.check_a_log();
+        self.check_conv1d();
+        let spec = &self.spec;
+        let (d_inner, state_rank, conv_kernel) = (spec.d_inner, spec.state_rank, spec.conv_kernel);
         let conv_bik = Tensor::zeros([batch, d_inner, conv_kernel], device);
         let ssm_bir = Tensor::zeros([batch, d_inner, state_rank], device);
         Mamba1Cache { conv_bik, ssm_bir }

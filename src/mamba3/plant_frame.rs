@@ -148,11 +148,11 @@ impl Mamba3 {
     ) -> PlantEntry {
         let [batch, tokens, _d_model] = input_btd.dims();
         let nheads = self.nheads();
-        let ngroups = self.ngroups;
+        let ngroups = self.spec.ngroups;
         let per_head_dim = self.per_head_dim();
-        let state_rank = self.state_rank;
-        let mimo_rank = self.mimo_rank;
-        let u = self.micro_steps;
+        let state_rank = self.spec.state_rank;
+        let mimo_rank = self.spec.mimo_rank;
+        let u = self.spec.micro_steps;
         let device = input_btd.device();
 
         // MambaProduct: from the split down to the readout, one sequence
@@ -225,7 +225,7 @@ impl Mamba3 {
             lambda_raw_bsh,
             mu_raw_bsh,
             self.dt_bias_h.val(),
-            self.tap_pattern_spec(),
+            self.spec.tap_pattern_spec(),
             self.gain_input(noise_bsh, cache.frame.log_precision_bh.clone(), packed.as_ref()),
         )
         .padded(pad_bs.as_ref());
@@ -274,7 +274,7 @@ impl Mamba3 {
             b_bsmhr,
             c_btmhr,
             u,
-            self.rotation_spec(),
+            self.spec.rotation_spec(),
             packed.as_ref().map(|p| (&p.segments.start_bs, p.origin.frame.rotation.clone())),
         );
         san(&b_bsmhr);
@@ -358,7 +358,7 @@ impl Mamba3 {
         // ── D skip ────────────────────────────────────────────────────────────
         // It reads the raw `x ⊙ mimo_x` (not scaled by `γ`), at the micro-step
         // of the readout.
-        let x_bthp = last_micro4(x_bshp, self.micro_steps);
+        let x_bthp = last_micro4(x_bshp, self.spec.micro_steps);
         let mimo_x_hmp = self.mimo_x_hmp.as_ref().map(|p| p.val());
         let v_raw_btmhp = helpers::build_v_with_mimo::<4, 5>(x_bthp, mimo_x_hmp.as_ref(), 2);
         let d_111h1 = self.d_h.val().unsqueeze_dims::<5>(&[0, 1, 2, 4]);
@@ -432,7 +432,7 @@ impl Mamba3 {
     /// - `proj_btd` : `[batch, tokens, d_in_proj]`
     pub(crate) fn split_in_proj(&self, proj_btd: Tensor<3>) -> InProjStreams {
         use GroupKey::*;
-        let mut parts = self.in_proj_layout().split(proj_btd);
+        let mut parts = self.spec.in_proj_layout().split(proj_btd);
         InProjStreams {
             z_bti: parts.take_fixed(Z),
             x_bsi: parts.take_fixed(X),

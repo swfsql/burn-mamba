@@ -66,7 +66,7 @@ fn build_cross_caches(
     let per_head_dim = cfg.per_head_dim;
     let state_rank = cfg.state_rank;
     let mimo_rank = cfg.mimo_rank;
-    let num_rotation_angles = cfg.num_rotation_angles();
+    let num_rotation_angles = cfg.spec().num_rotation_angles();
     let dist = Distribution::Normal(0.0, 1.0);
     let ssm = if random {
         Tensor::<4>::random([batch, nheads, per_head_dim, state_rank], dist, &device)
@@ -115,7 +115,7 @@ fn build_single_ssd_cache(cfg: &Mamba3Config, batch: usize, random: bool) -> Mam
     let per_head_dim = cfg.per_head_dim;
     let state_rank = cfg.state_rank;
     let mimo_rank = cfg.mimo_rank;
-    let num_rotation_angles = cfg.num_rotation_angles();
+    let num_rotation_angles = cfg.spec().num_rotation_angles();
     let dist = Distribution::Normal(0.0, 1.0);
     let mk4 = |shape: [usize; 4]| {
         let t = if random {
@@ -771,7 +771,7 @@ fn run_forward_single_ssd_split_matches_full(cfg: Mamba3Config, single_ssd_scan_
     let per_head_dim = cfg.per_head_dim;
     let state_rank = cfg.state_rank;
     let mimo_rank = cfg.mimo_rank;
-    let num_rotation_angles = cfg.num_rotation_angles();
+    let num_rotation_angles = cfg.spec().num_rotation_angles();
     let normal = Distribution::Normal(0.0, 1.0);
 
     let input = Tensor::<3>::random([batch, seq_len, d_model], normal, &device);
@@ -961,7 +961,7 @@ fn run_cross_pathway_continuation_parity(cfg: Mamba3Config, scan_options: Mamba3
     let per_head_dim = cfg.per_head_dim;
     let state_rank = cfg.state_rank;
     let mimo_rank = cfg.mimo_rank;
-    let num_rotation_angles = cfg.num_rotation_angles();
+    let num_rotation_angles = cfg.spec().num_rotation_angles();
     let normal = Distribution::Normal(0.0, 1.0);
 
     let input = Tensor::<3>::random([batch, seq_len, d_model], normal, &device);
@@ -1246,8 +1246,11 @@ fn run_siso_specialization_forward_parity(cfg: Mamba3Config, scan_options: Mamba
         .with_siso_specialization_decode(true)
         .init(&device.clone().autodiff());
     let general = Mamba3 {
-        siso_specialization: false,
-        siso_specialization_decode: false,
+        spec: Mamba3Spec {
+            siso_specialization: false,
+            siso_specialization_decode: false,
+            ..specialized.spec.clone()
+        },
         ..specialized.clone()
     };
 
@@ -1258,7 +1261,7 @@ fn run_siso_specialization_forward_parity(cfg: Mamba3Config, scan_options: Mamba
     let per_head_dim = cfg.per_head_dim;
     let state_rank = cfg.state_rank;
     let mimo_rank = cfg.mimo_rank;
-    let num_rotation_angles = cfg.num_rotation_angles();
+    let num_rotation_angles = cfg.spec().num_rotation_angles();
     let normal = Distribution::Normal(0.0, 1.0);
 
     let input = Tensor::<3>::random([batch, seq_len, d_model], normal, &device);

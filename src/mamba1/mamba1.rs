@@ -42,6 +42,7 @@
 //! `dt_rank` axis has an explicit shape comment.
 
 use crate::mamba1::prelude::*;
+use crate::spec_check::check_shape;
 use burn_stack::modules::Silu;
 use burn_stack::modules::sanity as san;
 use burn_stack::modules::split_into;
@@ -82,10 +83,13 @@ pub struct Mamba1 {
     /// Output channel: d_model.
     pub out_proj: Linear,
 
-    /// The parameters held once per application instead of tied
-    /// ([`Mamba1Config::untied`]).
+    /// The block spec: the sizes and the settings of this block, apart from
+    /// its parameters ([`Mamba1Config::spec`]). The block reads each size from
+    /// it. A non-parameter constant: the `skip` attribute of the `Module`
+    /// derive excludes it from the record and keeps it unchanged through
+    /// `load_record`/`to_device`/….
     #[module(skip)]
-    pub untied: Vec<Mamba1Untied>,
+    pub spec: Mamba1Spec,
 }
 
 /// A [`Mamba1`] parameter that the block can hold once per application of its
@@ -167,14 +171,29 @@ pub struct Mamba1Config {
 }
 
 impl Mamba1Config {
-    /// Returns the initialized model. The block holds one copy of each
-    /// parameter. A layer built for several applications tiles each parameter
-    /// of [`Mamba1::untied_params`] (see [`burn_stack::utils::untied`]).
-    pub fn init(&self, device: &Device) -> Mamba1 {
+    /// The block spec of this config: the sizes and the settings of the block,
+    /// apart from its parameters. It runs each check of [`Self::init`], in the
+    /// same order.
+    pub fn spec(&self) -> Mamba1Spec {
         let d_inner = self.d_inner();
         assert_ne!(self.state_rank, 0);
         assert!(self.d_model + self.state_rank > 0);
         let dt_rank = self.dt_rank();
+        Mamba1Spec {
+            d_inner,
+            dt_rank,
+            state_rank: self.state_rank,
+            conv_kernel: self.conv_kernel,
+            untied: self.untied.clone(),
+        }
+    }
+
+    /// Returns the initialized model. The block holds one copy of each
+    /// parameter. A layer built for several applications tiles each parameter
+    /// of [`Mamba1::untied_params`] (see [`burn_stack::utils::untied`]).
+    pub fn init(&self, device: &Device) -> Mamba1 {
+        let spec = self.spec();
+        let (d_inner, dt_rank) = (spec.d_inner, spec.dt_rank);
 
         // Helper function for PyTorch-style uniform initialization
         let uniform_init = |d_input: usize| {
@@ -243,8 +262,8 @@ impl Mamba1Config {
             .with_initializer(uniform_init(d_inner))
             .init(device);
 
-        Mamba1 {
-            in_proj: LinearConfig::new(self.d_model, 2 * d_inner)
+        let block = Mamba1 {
+            in_proj: LinearConfig::new(self.d_model, spec.d_in_proj())
                 .with_bias(self.has_proj_bias)
                 // follows PyTorch's default initializer
                 .with_initializer(uniform_init(self.d_model))
@@ -259,8 +278,10 @@ impl Mamba1Config {
                 // follows PyTorch's default initializer
                 .with_initializer(uniform_init(d_inner))
                 .init(device),
-            untied: self.untied.clone(),
-        }
+            spec,
+        };
+        block.check_spec();
+        block
     }
     /// Inner (expanded) channel width: the `d_inner` override if set, else
     /// `expand · d_model`.
@@ -284,7 +305,8 @@ impl Mamba1Config {
     #[cfg(feature = "optim")]
     pub fn muon_projections(&self) -> Vec<burn_stack::optim::ProjSpec> {
         use burn_stack::optim::{ProjSpec, SubProjection as Sub};
-        let d_inner = self.d_inner();
+        let spec = self.spec();
+        let d_inner = spec.d_inner;
         vec![
             ProjSpec::block(
                 "in_proj.weight",
@@ -294,13 +316,13 @@ impl Mamba1Config {
                 let x_proj = ProjSpec::block(
                     "x_proj.weight",
                     vec![
-                        Sub::adamw("dt", self.dt_rank()),
-                        Sub::muon("b", self.state_rank),
-                        Sub::muon("c", self.state_rank),
+                        Sub::adamw("dt", spec.dt_rank),
+                        Sub::muon("b", spec.state_rank),
+                        Sub::muon("c", spec.state_rank),
                     ],
                 );
                 // Untied, it holds one copy per application.
-                match self.untied.contains(&Mamba1Untied::XProj) {
+                match spec.untied.contains(&Mamba1Untied::XProj) {
                     true => x_proj.tiled(),
                     false => x_proj,
                 }
@@ -311,8 +333,9 @@ impl Mamba1Config {
 }
 
 impl Mamba1 {
-    /// The parameters held once per application ([`Self::untied`]), each with
-    /// the axis its copies lie along. See [`burn_stack::utils::untied`].
+    /// The parameters held once per application ([`Mamba1Spec::untied`]),
+    /// each with the axis its copies lie along. See
+    /// [`burn_stack::utils::untied`].
     pub fn untied_params(&self) -> Vec<UntiedParam> {
         fn weight_and_bias<const D: usize>(
             weight: &Param<Tensor<D>>,
@@ -323,7 +346,8 @@ impl Mamba1 {
                 .chain(bias.map(|b| UntiedParam::new(b, 0)))
                 .collect()
         }
-        self.untied
+        self.spec
+            .untied
             .iter()
             .flat_map(|part| match part {
                 Mamba1Untied::Conv1d => {
@@ -337,6 +361,43 @@ impl Mamba1 {
                 Mamba1Untied::D => vec![UntiedParam::new(&self.d, 0)],
             })
             .collect()
+    }
+
+    /// Check the shape of `d`, `[d_inner]`, against the spec.
+    fn check_d(&self) {
+        check_shape("d", &self.d.dims(), &[(0, "d_inner", self.spec.d_inner)]);
+    }
+
+    /// Check the shape of `a_log`, `[d_inner, state_rank]`, against the spec.
+    pub(crate) fn check_a_log(&self) {
+        let spec = &self.spec;
+        check_shape(
+            "a_log",
+            &self.a_log.dims(),
+            &[(0, "d_inner", spec.d_inner), (1, "state_rank", spec.state_rank)],
+        );
+    }
+
+    /// Check the shape of `conv1d.weight`, `[d_inner, 1, conv_kernel]`,
+    /// against the spec.
+    pub(crate) fn check_conv1d(&self) {
+        let spec = &self.spec;
+        check_shape(
+            "conv1d.weight",
+            &self.conv1d.weight.dims(),
+            &[(0, "d_inner", spec.d_inner), (2, "conv_kernel", spec.conv_kernel)],
+        );
+    }
+
+    /// Check the shape of `dt_proj.weight`, `[dt_rank, d_inner]`, against the
+    /// spec.
+    fn check_dt_proj(&self) {
+        let spec = &self.spec;
+        check_shape(
+            "dt_proj.weight",
+            &self.dt_proj.weight.dims(),
+            &[(0, "dt_rank", spec.dt_rank), (1, "d_inner", spec.d_inner)],
+        );
     }
 }
 
@@ -363,9 +424,11 @@ impl Mamba1 {
         cache: Option<Mamba1Cache>,
         pad_bs: Option<Tensor<2, Bool>>,
     ) -> (Tensor<3>, Mamba1Cache) {
+        self.check_spec();
         let [batch, sequence, d_model] = x.dims();
-        let [d_inner] = self.d.dims();
-        let [_, _, conv_kernel] = self.conv1d.weight.dims();
+        self.check_d();
+        self.check_conv1d();
+        let (d_inner, conv_kernel) = (self.spec.d_inner, self.spec.conv_kernel);
         let device = x.device();
         assert!(sequence > 0, "sequence length must be at least 1");
 
@@ -462,8 +525,9 @@ impl Mamba1 {
         pad_bs: Option<&Tensor<2, Bool>>,
     ) -> (Tensor<3>, Tensor<3>) {
         let [batch, sequence, d_inner] = u.dims();
-        let [_d_inner, state_rank] = self.a_log.dims();
-        let [dt_rank, _d_inner] = self.dt_proj.weight.dims();
+        self.check_a_log();
+        self.check_dt_proj();
+        let (state_rank, dt_rank) = (self.spec.state_rank, self.spec.dt_rank);
 
         // Compute ∆ A B C D, the state space parameters.
 
@@ -631,9 +695,11 @@ mod step {
         ///   - Input `[batch, d_model]`
         ///   - Output `[batch, d_model]`
         pub fn step(&self, x: Tensor<2>, cache: Option<Mamba1Cache>) -> (Tensor<2>, Mamba1Cache) {
+            self.check_spec();
             let [batch, d_model] = x.dims();
-            let [d_inner] = self.d.dims();
-            let [_, _, conv_kernel] = self.conv1d.weight.dims();
+            self.check_d();
+            self.check_conv1d();
+            let (d_inner, conv_kernel) = (self.spec.d_inner, self.spec.conv_kernel);
             let device = x.device();
 
             let mut cache = cache.unwrap_or_else(|| self.zero_cache(batch, &device));
@@ -717,7 +783,8 @@ mod step {
         ///   - Output `[batch, d_inner]`
         pub fn ssm_step(&self, u: Tensor<2>, cache: Mamba1Cache) -> (Tensor<2>, Mamba1Cache) {
             let [batch, d_inner, state_rank] = cache.ssm_bir.dims();
-            let [dt_rank, _d_inner] = self.dt_proj.weight.dims();
+            self.check_dt_proj();
+            let dt_rank = self.spec.dt_rank;
 
             // Compute ∆ A B C D, the state space parameters.
 

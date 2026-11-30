@@ -13,7 +13,10 @@
 //! - `capture.rs`: the cache write-back of Mamba-3,
 //! - `untied.rs`: the tensors of each untie choice, the untied `in_proj` tail
 //!   of Mamba-3, and the untie checks of its Kalman gain and tropical register,
-//! - `optim.rs`: the Muon specs of each family.
+//! - `optim.rs`: the Muon specs of each family,
+//! - `spec.rs`: the block spec of each family. A read of a size on a stored
+//!   tiled block panics, and the full check finds an `in_proj` of the wrong
+//!   width.
 
 use crate::prelude::*;
 
@@ -27,6 +30,7 @@ mod initial_state;
 #[cfg(feature = "optim")]
 mod optim;
 mod reset_align;
+mod spec;
 mod untied;
 
 /// The width of the shared configs below.

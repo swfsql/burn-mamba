@@ -105,7 +105,7 @@ impl Mamba3 {
         pad_bt: Option<Tensor<2, Bool>>,
         reset_bt: Option<Tensor<2, Bool>>,
     ) -> (Tensor<3>, Mamba3Cache) {
-        if !self.tap_pattern.has_beta_tap() {
+        if !self.spec.tap_pattern.has_beta_tap() {
             return self.forward_double_ssd_packed(
                 input_bsm,
                 cache,
@@ -118,9 +118,9 @@ impl Mamba3 {
         let [batch, tokens, _d_model] = input_bsm.dims();
         let nheads = self.nheads();
         let per_head_dim = self.per_head_dim();
-        let state_rank = self.state_rank;
-        let mimo_rank = self.mimo_rank;
-        let u = self.micro_steps;
+        let state_rank = self.spec.state_rank;
+        let mimo_rank = self.spec.mimo_rank;
+        let u = self.spec.micro_steps;
         let device = input_bsm.device();
         let sequence = tokens * u;
 
@@ -235,7 +235,7 @@ impl Mamba3 {
         };
         let nu_heads_bnuh = heads_of(nu_bsh.clone(), lag);
         let nu_heads_bnuh = match nu_interior_bsh
-            .filter(|_| self.tap_pattern.two_tap_lag1_crosses_tokens())
+            .filter(|_| self.spec.tap_pattern.two_tap_lag1_crosses_tokens())
         {
             // `lag ≥ 2` here: a two-tap pattern folds at `u = 1`, so the lag-1
             // tap of a two-tap pattern and a one-slot FIFO never coexist.
@@ -267,7 +267,7 @@ impl Mamba3 {
         let boundary_seed_bhpr = helpers::mimo_outer_sum(
             v_prev_mimo_bumhp.reshape([batch, lag * mimo_rank, nheads, per_head_dim]),
             k_prev_bumhr.reshape([batch, lag * mimo_rank, nheads, state_rank]),
-            self.use_siso_decode_kernels(),
+            self.spec.use_siso_decode_kernels(),
         );
         let initial_state_bhpr = cache.ssm_bhpr.clone() + boundary_seed_bhpr;
         san(&initial_state_bhpr);
@@ -279,7 +279,7 @@ impl Mamba3 {
             let slot_writes_bhuP = helpers::mimo_outer_sum(
                 v_origin_mimo_bumhp.reshape([batch * lag, mimo_rank, nheads, per_head_dim]),
                 k_origin_bumhr.reshape([batch * lag, mimo_rank, nheads, state_rank]),
-                self.use_siso_decode_kernels(),
+                self.spec.use_siso_decode_kernels(),
             )
             .reshape([batch, lag, nheads, per_head_dim * state_rank])
             .swap_dims(1, 2);
@@ -371,7 +371,7 @@ impl Mamba3 {
             scale_bnlh,
             initial_state_bhpr,
             read_stride: u,
-            siso_specialization: self.siso_specialization,
+            siso_specialization: self.spec.siso_specialization,
             resets: packed.as_ref().map(|p| crate::packing::SsdResets {
                 reset_bn: p.segments.reset_bn.clone(),
                 origin_bhpr: p.origin.ssm_bhpr.clone(),

@@ -97,7 +97,7 @@ mod impl_mamba2 {
             if options.ssd_path == SsdPath::Minimal {
                 None
             } else {
-                Some(options.chunk_len_or_optimal(self.state_rank, self.per_head_dim()))
+                Some(options.chunk_len_or_optimal(self.spec.state_rank, self.per_head_dim()))
             }
         }
         fn block_step(&self, x: Tensor<2>, cache: Mamba2Cache) -> (Tensor<2>, Mamba2Cache) {
@@ -163,7 +163,7 @@ mod impl_mamba3 {
             if options.ssd_path == SsdPath::Minimal {
                 None
             } else {
-                Some(crate::standard_ssd::chunk_tokens(options.chunk_len_or_optimal(self), self.micro_steps))
+                Some(crate::standard_ssd::chunk_tokens(options.chunk_len_or_optimal(self), self.spec.micro_steps))
             }
         }
         fn block_step(&self, x: Tensor<2>, cache: Mamba3Cache) -> (Tensor<2>, Mamba3Cache) {

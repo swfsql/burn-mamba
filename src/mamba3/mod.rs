@@ -83,6 +83,7 @@ pub mod product;
 pub mod quat_scan;
 pub mod rotation;
 pub mod scan_options;
+pub mod spec;
 pub mod tap_pattern;
 
 /// Public re-exports for Mamba-3.
@@ -92,6 +93,7 @@ pub mod prelude {
     pub use crate::ssd_path::SsdPath;
     pub use cache::{Mamba3Cache, Mamba3FrameCache, TapFifo};
     pub use mamba3::{Mamba3, Mamba3Config, Mamba3Untied};
+    pub use spec::Mamba3Spec;
     pub use positive::{Gain, Tropical};
     pub use quat_scan::Mamba3QuatScanBackendExt;
     pub use rotation::{RotationKind, RotationState};

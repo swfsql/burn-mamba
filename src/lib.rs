@@ -94,6 +94,8 @@ pub mod family;
 pub mod packing;
 mod padding;
 mod row_end;
+#[cfg(any(feature = "mamba1", feature = "mamba2", feature = "mamba3"))]
+mod spec_check;
 /// The SSD path: the method that computes the chunkwise SSD scan of Mamba-2
 /// and Mamba-3.
 #[cfg(any(feature = "mamba2", feature = "mamba3"))]

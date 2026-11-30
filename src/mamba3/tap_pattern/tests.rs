@@ -91,7 +91,7 @@ fn every_pattern_builds_and_pays_for_its_own_masses() {
                 config.d_in_proj(),
                 "{label}: in-projection width"
             );
-            let layout = block.in_proj_layout();
+            let layout = block.spec.in_proj_layout();
             assert_eq!(
                 layout.channels_of(GroupKey::LambdaRaw) + layout.channels_of(GroupKey::MuRaw),
                 (scalars - 2) * micro_steps * config.nheads(),
@@ -133,7 +133,7 @@ fn none_drops_the_lambda_channels() {
     );
     let device = test_device();
     let block = without.init(&device);
-    assert_eq!(block.in_proj_layout().channels_of(GroupKey::LambdaRaw), 0);
+    assert_eq!(block.spec.in_proj_layout().channels_of(GroupKey::LambdaRaw), 0);
     assert_eq!(block.in_proj.weight.dims()[1], without.d_in_proj());
     #[cfg(feature = "optim")]
     {

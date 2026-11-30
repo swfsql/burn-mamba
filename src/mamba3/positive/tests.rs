@@ -31,6 +31,7 @@ use crate::mamba3::in_proj_layout::GroupKey;
 use crate::mamba3::mamba3::{Mamba3, Mamba3Config};
 use crate::mamba3::rotation::RotationKind;
 use crate::mamba3::scan_options::Mamba3ScanOptions;
+use crate::mamba3::spec::Mamba3Spec;
 use crate::mamba3::tap_pattern::TapPattern;
 use crate::ssd_path::SsdPath;
 use burn::module::Param;
@@ -707,9 +708,10 @@ fn forward_and_step_gradients_agree() {
 }
 
 /// The same block with its positive systems removed: the in-projection's
-/// trailing (noise, register) rows dropped and the structural fields reset.
+/// trailing (noise, register) rows dropped, and the gain and the register of
+/// the spec reset.
 fn as_stock(model: &Mamba3) -> Mamba3 {
-    let layout = model.in_proj_layout();
+    let layout = model.spec.in_proj_layout();
     let extra = layout.channels_of(GroupKey::KalmanNoise)
         + layout.channels_of(GroupKey::TropicalA)
         + layout.channels_of(GroupKey::TropicalB);
@@ -722,8 +724,11 @@ fn as_stock(model: &Mamba3) -> Mamba3 {
     let _ = d_model;
     Mamba3 {
         in_proj,
-        gain: Gain::Projected,
-        tropical: Tropical::None,
+        spec: Mamba3Spec {
+            gain: Gain::Projected,
+            tropical: Tropical::None,
+            ..model.spec.clone()
+        },
         kalman_log_kappa_h: None,
         kalman_read_h: None,
         tropical_readout_hp: None,
@@ -818,7 +823,7 @@ fn the_join_has_live_gradients_at_init() {
         live("e", norm2(model.tropical_readout_hp.as_ref().unwrap().val().grad(&grads)));
         // The noise rows are rows of the in-projection. They see the gradient
         // of `κ`.
-        let layout = model.in_proj_layout();
+        let layout = model.spec.in_proj_layout();
         let noise = layout.channels_of(GroupKey::KalmanNoise);
         let tropical =
             layout.channels_of(GroupKey::TropicalA) + layout.channels_of(GroupKey::TropicalB);

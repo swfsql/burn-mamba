@@ -344,9 +344,10 @@ impl TapPattern {
 
 /// Everything that the discretisation needs from the block: the tap pattern,
 /// the micro-steps and the two clamps on the coefficients. The micro-steps are
-/// the period of the token boundaries, where a tap can close.
+/// the period of the token boundaries, where a tap can close. It is a part of
+/// the block spec.
 ///
-/// [`Mamba3::tap_pattern_spec`](crate::mamba3::mamba3::Mamba3::tap_pattern_spec)
+/// [`Mamba3Spec::tap_pattern_spec`](crate::mamba3::spec::Mamba3Spec::tap_pattern_spec)
 /// makes it, and `helpers::trapezoidal_coefficients` takes it. So `forward`
 /// and `step` compute the masses from **one** definition. The same reason
 /// makes [`RotationSpec`](crate::mamba3::rotation::RotationSpec) exist.

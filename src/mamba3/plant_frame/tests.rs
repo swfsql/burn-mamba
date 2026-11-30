@@ -32,7 +32,7 @@ struct Group {
 fn documented_layout(model: &Mamba3, on: Optional) -> Vec<Group> {
     let d_inner = model.d_inner();
     let nheads = model.nheads();
-    let bc = model.mimo_rank * model.ngroups * model.state_rank;
+    let bc = model.spec.mimo_rank * model.spec.ngroups * model.spec.state_rank;
     let group = |name, width, per_micro_step| Group { name, width, per_micro_step };
     let mut layout = vec![
         group("z", d_inner, false),
@@ -49,7 +49,7 @@ fn documented_layout(model: &Mamba3, on: Optional) -> Vec<Group> {
         layout.push(group("mu_raw", nheads, true));
     }
     if on.rotation {
-        layout.push(group("rotation", model.num_rotation_channels, true));
+        layout.push(group("rotation", model.spec.num_rotation_channels(), true));
     }
     if on.noise {
         layout.push(group("kalman_noise", nheads, true));
@@ -113,7 +113,7 @@ fn assert_split(label: &str, cfg: Mamba3Config, on: Optional) {
     let device = test_device();
     let tokens = 3;
     let model = cfg.init(&device);
-    let u = model.micro_steps;
+    let u = model.spec.micro_steps;
     let layout = documented_layout(&model, on);
     let proj_btd = marked_projection(&layout, tokens, u, &device);
     assert_eq!(cfg.d_in_proj(), proj_btd.dims()[2], "{label}: the doc and the config disagree");
@@ -247,7 +247,7 @@ fn in_proj_specs(cfg: &Mamba3Config) -> Vec<(String, bool, Vec<burn_stack::optim
 #[cfg(feature = "optim")]
 fn assert_muon_plan(label: &str, cfg: Mamba3Config, on: Optional) {
     let model = cfg.init(&test_device());
-    let u = model.micro_steps;
+    let u = model.spec.micro_steps;
     let layout = documented_layout(&model, on);
 
     let tied = vec![("in_proj.weight".to_string(), false, expected_sub_projections(&layout, u))];
@@ -350,7 +350,7 @@ fn assert_tail(mimo_rank: usize, out_norm: bool, u: usize) {
     let z_bti = random([batch, tokens, d_inner], &device);
     let b_last_bumhr = random([batch, 1, mimo_rank, nheads, 4], &device);
     let x_last_buhp = random([batch, 1, nheads, per_head], &device);
-    let angle_bha = random([batch, nheads, model.num_rotation_angles], &device);
+    let angle_bha = random([batch, nheads, model.spec.num_rotation_angles()], &device);
     let ssm_bhpr = random([batch, nheads, per_head, 4], &device);
 
     let (out_btd, cache) = model.plant_tail(

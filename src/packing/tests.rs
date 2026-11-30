@@ -570,7 +570,7 @@ fn packed_mamba3_streams_are_the_batch_of_their_sequences() {
     ];
     for config in &configs {
         let block = config.init(&device);
-        let u = block.micro_steps;
+        let u = block.spec.micro_steps;
         for ssd_path in [SsdPath::Serial, SsdPath::SerialRecalculated] {
             // A chunk of `chunk` tokens is `chunk · u` positions.
             let scan_options = |chunk: usize| Mamba3ScanOptions::new(ssd_path).with_chunk_len(Some(chunk * u));

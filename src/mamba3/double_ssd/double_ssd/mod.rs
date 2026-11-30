@@ -79,9 +79,9 @@ impl Mamba3 {
         let [batch, tokens, _d_model] = input_bsm.dims();
         let nheads = self.nheads();
         let per_head_dim = self.per_head_dim();
-        let state_rank = self.state_rank;
-        let mimo_rank = self.mimo_rank;
-        let u = self.micro_steps;
+        let state_rank = self.spec.state_rank;
+        let mimo_rank = self.spec.mimo_rank;
+        let u = self.spec.micro_steps;
         let device = input_bsm.device();
         let sequence = tokens * u;
 
@@ -400,9 +400,9 @@ mod step {
             let [batch, _d_model] = input_bd.dims();
             let nheads = self.nheads();
             let per_head_dim = self.per_head_dim();
-            let state_rank = self.state_rank;
-            let mimo_rank = self.mimo_rank;
-            let u = self.micro_steps;
+            let state_rank = self.spec.state_rank;
+            let mimo_rank = self.spec.mimo_rank;
+            let u = self.spec.micro_steps;
 
             // ── The entry of the plant frame, at `tokens = 1` ─────────────────
             // `step` adds a read axis of length 1 to its input, and removes it
@@ -429,7 +429,7 @@ mod step {
                 new_tap_fifo,
             } = self.plant_entry(input_bd.unsqueeze_dim::<3>(1), cache, None, None);
             let mimo_x_hmp = self.mimo_x_hmp.as_ref().map(|p| p.val());
-            let siso = self.use_siso_decode_kernels();
+            let siso = self.spec.use_siso_decode_kernels();
 
             // ── The `u` micro-steps of the token at once, then one readout ──────
             // MambaProduct evaluates a token as `u` consecutive positions of the

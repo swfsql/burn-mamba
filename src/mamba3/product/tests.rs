@@ -83,14 +83,14 @@ fn in_proj_repeats_only_the_per_micro_step_sub_projections() {
         let stock = 2 * one.d_inner()
             + 2 * one.ngroups * one.state_rank * one.mimo_rank
             + 3 * one.nheads()
-            + one.num_rotation_channels();
+            + one.spec().num_rotation_channels();
         assert_eq!(stock, one.d_in_proj(), "{kind:?}: u = 1 is stock Mamba-3");
 
         let u = cfg(kind, MICRO);
         let per_micro = one.d_inner()
             + one.ngroups * one.state_rank * one.mimo_rank
             + 3 * one.nheads()
-            + one.num_rotation_channels();
+            + one.spec().num_rotation_channels();
         assert_eq!(
             stock + (MICRO - 1) * per_micro,
             u.d_in_proj(),
@@ -364,7 +364,7 @@ fn every_micro_step_receives_gradient() {
     let d_inner = config.d_inner();
     let nheads = config.nheads();
     let bc = config.ngroups * config.state_rank * config.mimo_rank;
-    let rot = config.num_rotation_channels();
+    let rot = config.spec().num_rotation_channels();
     // The layout of `Mamba3::in_proj`, without the groups that this config omits.
     let mut at = d_inner;
     for (name, width) in [

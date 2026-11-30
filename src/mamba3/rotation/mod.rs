@@ -217,9 +217,10 @@ impl RotationKind {
 }
 
 /// Everything the rotation needs from the block: which algebra, how much of
-/// `state_rank` it turns, and how far one micro-step can turn it.
+/// `state_rank` it turns, and how far one micro-step can turn it. It is a part
+/// of the block spec.
 ///
-/// [`Mamba3::rotation_spec`](crate::mamba3::mamba3::Mamba3::rotation_spec)
+/// [`Mamba3Spec::rotation_spec`](crate::mamba3::spec::Mamba3Spec::rotation_spec)
 /// makes it, and [`rotate_bc_forward`], the one site that computes the
 /// per-micro-step rotation, takes it. `step` calls it too (its token is a sequence of
 /// `micro_steps` positions), so `forward` and `step` cannot drift apart here.

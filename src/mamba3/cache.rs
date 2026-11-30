@@ -238,10 +238,14 @@ impl Mamba3 {
     /// a zero tap FIFO, the identity rotation and the fresh registers of the
     /// positive systems. A `forward` or a `step` without a cache starts from it, and
     /// so does each segment of a packed call without an origin. The shapes come
-    /// from the block.
+    /// from the block spec ([`Mamba3::spec`]).
+    ///
+    /// # Panics
+    /// If the shape of a parameter that it reads differs from the spec, for
+    /// example on a stored tiled block.
     pub fn zero_cache(&self, batch: usize, device: &Device) -> Mamba3Cache {
         let ssm_bhpr = Tensor::zeros(
-            [batch, self.nheads(), self.per_head_dim(), self.state_rank],
+            [batch, self.nheads(), self.per_head_dim(), self.spec.state_rank],
             device,
         );
         let tap_fifo = self.zero_tap_fifo(batch, device);
@@ -308,7 +312,7 @@ impl Mamba3 {
     /// # Panics
     /// If `state_hpr` has another shape.
     pub fn cache_with_state(&self, state_hpr: Tensor<3>, batch: usize) -> Mamba3Cache {
-        let [nheads, per_head_dim, state_rank] = [self.nheads(), self.per_head_dim(), self.state_rank];
+        let [nheads, per_head_dim, state_rank] = [self.nheads(), self.per_head_dim(), self.spec.state_rank];
         assert_eq!(
             [nheads, per_head_dim, state_rank],
             state_hpr.dims(),

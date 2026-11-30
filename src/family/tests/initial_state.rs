@@ -83,7 +83,7 @@ fn mamba2_case() -> Case<Mamba2Cache> {
     let (for_state, for_forward, for_grads) = (block.clone(), block.clone(), block.clone());
     Case {
         name: "Mamba-2".to_string(),
-        state_dims: [block.nheads(), block.per_head_dim(), block.state_rank],
+        state_dims: [block.nheads(), block.per_head_dim(), block.spec.state_rank],
         with_state: Box::new(move |h0_hpr, batch| for_state.cache_with_state(h0_hpr, batch)),
         forward: Box::new(move |x, cache, origin, ssd_path, pad, reset| {
             let scan_options = Mamba2ScanOptions::new(ssd_path).with_chunk_len(Some(CHUNK_TOKENS));
@@ -110,11 +110,11 @@ fn mamba3_cases() -> Vec<Case<Mamba3Cache>> {
             let (for_state, for_forward, for_grads) = (block.clone(), block.clone(), block.clone());
             cases.push(Case {
                 name: format!("Mamba-3, {setting}, {pathway:?}"),
-                state_dims: [block.nheads(), block.per_head_dim(), block.state_rank],
+                state_dims: [block.nheads(), block.per_head_dim(), block.spec.state_rank],
                 with_state: Box::new(move |h0_hpr, batch| for_state.cache_with_state(h0_hpr, batch)),
                 forward: Box::new(move |x, cache, origin, ssd_path, pad, reset| {
                     let scan_options = Mamba3ScanOptions::new(ssd_path)
-                        .with_chunk_len(Some(CHUNK_TOKENS * for_forward.micro_steps))
+                        .with_chunk_len(Some(CHUNK_TOKENS * for_forward.spec.micro_steps))
                         .with_pathway(pathway);
                     for_forward.forward_packed(x, cache, origin, scan_options, pad, reset)
                 }),

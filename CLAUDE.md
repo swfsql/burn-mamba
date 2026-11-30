@@ -237,14 +237,17 @@ src/
 ├─ padding.rs            right padding inside a block
 ├─ packing.rs            packed segments (`forward_packed`)
 ├─ row_end.rs            `RowEnd`: the read of each "last samples" cache field at the row end
+├─ spec_check.rs         the check of a block spec against the shapes of the parameters (ADR-0012)
 ├─ ssd_path.rs           `SsdPath`: the SSD path of Mamba-2 and Mamba-3
 ├─ standard_ssd/         the standard SSD scan on primitives (ADR-0010)
 │  ├─ kernels.rs         the forward K1–K5, the backward of each kernel
 │  ├─ combined_backward.rs  the assembly of the backward of one SSD call
 │  └─ read_axis.rs       the read-axis helpers on primitives
 ├─ mamba1/               Mamba-1 block (sequential selective scan) + cache
+│  └─ spec.rs            `Mamba1Spec`: the block spec, and the full check `check_spec`
 ├─ mamba2/               Mamba-2 block (`mamba2.rs`: the SSD math) + `cache.rs` (`zero_cache`, `cache_with_state`)
 │  ├─ scan_options.rs    `Mamba2ScanOptions`: the SSD path and the chunk length
+│  ├─ spec.rs            `Mamba2Spec`: the block spec, and the full check `check_spec`
 │  └─ ssd/               the three SSD paths, run by `Mamba2SsdInput` (`ssd_path.rs`)
 │     └─ serial_recalculated/  the chain rule and `D` skip around the standard scan
 ├─ mamba3/               Mamba-3 block (`mamba3.rs`: the math) + `cache.rs` (the cache of both pathways, the frame cache, the tap FIFO, `zero_cache`, `cache_with_state`)
@@ -252,6 +255,7 @@ src/
 │  ├─ in_proj_layout.rs  the table of the channel groups of the in-projection
 │  ├─ plant_frame.rs     the entry and the tail around each scan
 │  ├─ scan_options.rs    `Mamba3ScanOptions`: the SSD path, the chunk length and the `Pathway`
+│  ├─ spec.rs            `Mamba3Spec`: the block spec, its counts and the layout, and the full check `check_spec`
 │  ├─ tap_pattern.rs     the tap pattern (`TapPattern`)
 │  ├─ double_ssd/        double-SSD pathway
 │  │  ├─ double_ssd/     its forward, and `step`
@@ -275,6 +279,7 @@ src/
    ├─ config.rs          `MambaBlockConfig`, the `{ shape, block }` configs
    ├─ cache_traversal.rs  the cache traversal (`CacheTensors`) of each family: the one list of the tensors (backend hop, captured steps)
    └─ tests/             the block contracts on each block setting (`block_contract.rs`), the tests that only Mamba needs
+      └─ spec.rs         the block spec of each family: a read on a stored tiled block, the full check of `in_proj`
 build.rs                 the `cube_backend` cfg (the cubecl `backend-*` features)
 benches/layer.rs         single-block benches, run by `bench.sh`/`kernels.sh`
 info/                    derivation notes

@@ -903,48 +903,48 @@ fn config_rotation_channels_and_d_in_proj() {
     // has one channel for each angle
     // (num_rotation_channels == num_rotation_angles).
     assert_eq!(base.rotation, RotationKind::Complex2D);
-    assert_eq!(base.num_rotation_channels(), base.num_rotation_angles());
+    assert_eq!(base.spec().num_rotation_channels(), base.spec().num_rotation_angles());
     let complex2d_d_in_proj = 2 * base.d_inner()
         + 2 * base.ngroups * base.state_rank * base.mimo_rank
         + 3 * base.nheads()
-        + base.num_rotation_angles();
+        + base.spec().num_rotation_angles();
     assert_eq!(base.d_in_proj(), complex2d_d_in_proj);
 
     // Quaternion4D: rotation channels = nheads · 3 · num_quat_blocks (an
     // axis·angle generator per head and block), reflected in d_in_proj.
     let q = base.clone().with_rotation(RotationKind::Quaternion4D);
-    assert_eq!(q.num_quat_blocks(), 4); // 16 / 4, the default full rotation
-    assert_eq!(q.num_rotation_channels(), q.nheads() * 3 * 4);
+    assert_eq!(q.spec().num_quat_blocks(), 4); // 16 / 4, the default full rotation
+    assert_eq!(q.spec().num_rotation_channels(), q.nheads() * 3 * 4);
     // an explicit half is still honoured (and still whole 4-blocks)
     let q_half = q.clone().with_rotation_fraction(0.5);
-    assert_eq!(q_half.num_quat_blocks(), 2);
+    assert_eq!(q_half.spec().num_quat_blocks(), 2);
     assert_eq!(q_half.rotation_dim(), 8);
     let q_expected = 2 * q.d_inner()
         + 2 * q.ngroups * q.state_rank * q.mimo_rank
         + 3 * q.nheads()
-        + q.nheads() * 3 * q.num_quat_blocks();
+        + q.nheads() * 3 * q.spec().num_quat_blocks();
     assert_eq!(q.rotation_dim(), q.state_rank);
     assert_eq!(q.d_in_proj(), q_expected);
     // The two pathways differ only in the rotation-channel count.
     assert_eq!(
         q.d_in_proj() as i64 - base.d_in_proj() as i64,
-        q.num_rotation_channels() as i64 - base.num_rotation_channels() as i64
+        q.spec().num_rotation_channels() as i64 - base.spec().num_rotation_channels() as i64
     );
 
     // Rotor4D: the same blocks, but a generator per *factor*. So it has twice
     // the channels of Quaternion4D, and twice the block axis of the scan.
     let r = base.with_rotation(RotationKind::Rotor4D);
-    assert_eq!(r.num_quat_blocks(), q.num_quat_blocks());
-    assert_eq!(r.num_rotation_blocks(), 2 * q.num_quat_blocks());
-    assert_eq!(r.num_rotation_channels(), 2 * q.num_rotation_channels());
+    assert_eq!(r.spec().num_quat_blocks(), q.spec().num_quat_blocks());
+    assert_eq!(r.spec().num_rotation_blocks(), 2 * q.spec().num_quat_blocks());
+    assert_eq!(r.spec().num_rotation_channels(), 2 * q.spec().num_rotation_channels());
     assert_eq!(
         r.d_in_proj(),
-        q.d_in_proj() + q.num_rotation_channels(),
+        q.d_in_proj() + q.spec().num_rotation_channels(),
         "the extra right-factor generators are the only size difference"
     );
     assert_eq!(
-        r.init(&Default::default()).num_rotation_blocks(),
-        r.num_rotation_blocks()
+        r.init(&Default::default()).spec.num_rotation_blocks(),
+        r.spec().num_rotation_blocks()
     );
 }
 
@@ -1023,9 +1023,9 @@ fn rotor_generator_channels_are_left_then_right() {
     }
 }
 
-/// The block stores its [`RotationKind`] as a `#[module(skip)]` field (a
-/// non-parameter constant). So the record must not hold it. But the field must
-/// survive a `into_record` → `load_record` round-trip. Its value comes from the
+/// The block stores its [`RotationKind`] in its spec, a `#[module(skip)]`
+/// field (a non-parameter constant). So the record must not hold it. But the
+/// field must survive a `into_record` → `load_record` round-trip. Its value comes from the
 /// module that loads the record. The loaded block must still run the quaternion
 /// path.
 #[test]
@@ -1041,12 +1041,12 @@ fn quaternion_rotation_field_survives_record_roundtrip() {
         .with_rotation(RotationKind::Quaternion4D);
 
     let block = cfg.init(&device);
-    assert_eq!(block.rotation_kind(), RotationKind::Quaternion4D);
+    assert_eq!(block.spec.rotation, RotationKind::Quaternion4D);
 
     // Round-trip the record into a freshly-initialised (same-config) block.
     let record = block.clone().into_record();
     let block2 = cfg.init(&device).load_record(record);
-    assert_eq!(block2.rotation_kind(), RotationKind::Quaternion4D);
+    assert_eq!(block2.spec.rotation, RotationKind::Quaternion4D);
 
     // The loaded block still runs the quaternion forward.
     let x = Tensor::<3>::random([2, 4, 32], Distribution::Normal(0.0, 1.0), &device);
@@ -1492,12 +1492,12 @@ fn rotor_right_factor_channels_receive_gradient() {
 
     // Columns: [… | rotation], and inside it [head][2·blocks][3].
     let [d_model, d_in_proj] = g.dims();
-    let (nheads, blocks) = (cfg.nheads(), cfg.num_quat_blocks());
+    let (nheads, blocks) = (cfg.nheads(), cfg.spec().num_quat_blocks());
     let rot = g
         .narrow(
             1,
-            d_in_proj - cfg.num_rotation_channels(),
-            cfg.num_rotation_channels(),
+            d_in_proj - cfg.spec().num_rotation_channels(),
+            cfg.spec().num_rotation_channels(),
         )
         .reshape([d_model, nheads, 2 * blocks, 3]);
     for (half, name) in [(0, "left"), (blocks, "right")] {
@@ -1720,13 +1720,13 @@ fn without_rotation_channels(
     use burn::module::Param;
     let mut block = block;
     let [d_model, d_in_proj] = block.in_proj.weight.dims();
-    let keep = d_in_proj - block.num_rotation_channels;
+    let keep = d_in_proj - block.spec.num_rotation_channels();
     let w = block.in_proj.weight.val();
     let device = w.device();
     block.in_proj.weight = Param::from_tensor(Tensor::cat(
         vec![
             w.narrow(1, 0, keep),
-            Tensor::zeros([d_model, block.num_rotation_channels], &device),
+            Tensor::zeros([d_model, block.spec.num_rotation_channels()], &device),
         ],
         1,
     ));
@@ -1735,7 +1735,7 @@ fn without_rotation_channels(
         Param::from_tensor(Tensor::cat(
             vec![
                 b.narrow(0, 0, keep),
-                Tensor::zeros([block.num_rotation_channels], &device),
+                Tensor::zeros([block.spec.num_rotation_channels()], &device),
             ],
             0,
         ))
@@ -1744,26 +1744,23 @@ fn without_rotation_channels(
 }
 
 /// The same block re-labelled as [`RotationKind::Real1D`]. The function
-/// **drops** the trailing rotation columns of `in_proj` (it does not zero them),
-/// and every derived rotation count goes to zero. The two blocks share every
-/// other weight, so they differ in exactly one thing: whether the rotation
-/// exists.
+/// **drops** the trailing rotation columns of `in_proj` (it does not zero them).
+/// It sets `rotation` and `rotation_dim` of the spec, so every rotation count
+/// of the spec goes to zero. The two blocks share every other weight, so they
+/// differ in exactly one thing: whether the rotation exists.
 fn as_real1d(block: crate::mamba3::mamba3::Mamba3) -> crate::mamba3::mamba3::Mamba3 {
     use burn::module::Param;
     let mut block = block;
     let [_d_model, d_in_proj] = block.in_proj.weight.dims();
-    let keep = d_in_proj - block.num_rotation_channels;
+    let keep = d_in_proj - block.spec.num_rotation_channels();
     let w = block.in_proj.weight.val();
     block.in_proj.weight = Param::from_tensor(w.narrow(1, 0, keep));
     block.in_proj.bias = block
         .in_proj
         .bias
         .map(|b| Param::from_tensor(b.val().narrow(0, 0, keep)));
-    block.rotation = RotationKind::Real1D;
-    block.rotation_dim = 0;
-    block.num_rotation_angles = 0;
-    block.num_quat_blocks = 0;
-    block.num_rotation_channels = 0;
+    block.spec.rotation = RotationKind::Real1D;
+    block.spec.rotation_dim = 0;
     block
 }
 
@@ -1823,10 +1820,10 @@ fn real1d_projects_no_rotation_channels() {
         .with_per_head_dim(8);
     let complex = base.clone();
     let real = base.with_rotation(RotationKind::Real1D);
-    assert_eq!(0, real.num_rotation_channels());
+    assert_eq!(0, real.spec().num_rotation_channels());
     assert_eq!(0, real.rotation_dim());
     assert_eq!(
-        complex.d_in_proj() - complex.num_rotation_angles(),
+        complex.d_in_proj() - complex.spec().num_rotation_angles(),
         real.d_in_proj()
     );
 

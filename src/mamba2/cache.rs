@@ -77,18 +77,23 @@ impl Mamba2Cache {
 impl Mamba2 {
     /// The cache of a fresh sequence, for `batch` rows. A `forward` or a
     /// `step` without a cache starts from it, and so does each segment of a
-    /// packed call without an origin. The shapes come from the block.
+    /// packed call without an origin. The shapes come from the block spec
+    /// ([`Mamba2::spec`]).
     ///
     /// Zeros are correct:
     /// - A zero convolution cache means "no previous tokens" (the causal zero
     ///   padding).
     /// - A zero state is the standard initial condition `h₀ = 0`.
     ///   [`Self::cache_with_state`] gives another `h₀`.
+    ///
+    /// # Panics
+    /// If the shape of a parameter that it reads differs from the spec, for
+    /// example on a stored tiled block.
     pub fn zero_cache(&self, batch: usize, device: &Device) -> Mamba2Cache {
-        let [conv_dim, _, conv_kernel] = self.conv1d.weight.dims();
+        let (conv_dim, conv_kernel) = self.read_conv1d();
         let conv_bvk = Tensor::zeros(Shape::new([batch, conv_dim, conv_kernel]), device);
         let ssm_bhpr = Tensor::zeros(
-            Shape::new([batch, self.nheads(), self.per_head_dim(), self.state_rank]),
+            Shape::new([batch, self.nheads(), self.per_head_dim(), self.spec.state_rank]),
             device,
         );
         Mamba2Cache { conv_bvk, ssm_bhpr }
@@ -150,7 +155,7 @@ impl Mamba2 {
     /// # Panics
     /// If `state_hpr` has another shape.
     pub fn cache_with_state(&self, state_hpr: Tensor<3>, batch: usize) -> Mamba2Cache {
-        let [nheads, per_head_dim, state_rank] = [self.nheads(), self.per_head_dim(), self.state_rank];
+        let [nheads, per_head_dim, state_rank] = [self.nheads(), self.per_head_dim(), self.spec.state_rank];
         assert_eq!(
             [nheads, per_head_dim, state_rank],
             state_hpr.dims(),

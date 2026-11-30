@@ -134,12 +134,12 @@ impl Mamba3ScanOptions {
     /// contiguous run of them. At `micro_steps = 1` the rounding does nothing.
     pub fn chunk_len_or_optimal(&self, block: &Mamba3) -> usize {
         match self.chunk_len {
-            Some(chunk_len) => chunk_len.next_multiple_of(block.micro_steps.max(1)),
+            Some(chunk_len) => chunk_len.next_multiple_of(block.spec.micro_steps.max(1)),
             None => Self::optimal_chunk_len(
-                block.state_rank,
+                block.spec.state_rank,
                 block.per_head_dim(),
-                block.mimo_rank,
-                block.micro_steps,
+                block.spec.mimo_rank,
+                block.spec.micro_steps,
             ),
         }
     }

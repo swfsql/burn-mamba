@@ -71,7 +71,7 @@ fn build_init_cache(cfg: &Mamba3Config, batch: usize, random: bool) -> Mamba3Cac
     let per_head_dim = cfg.per_head_dim;
     let state_rank = cfg.state_rank;
     let mimo_rank = cfg.mimo_rank;
-    let num_rotation_angles = cfg.num_rotation_angles();
+    let num_rotation_angles = cfg.spec().num_rotation_angles();
     let dist = Distribution::Normal(0.0, 1.0);
     let mk4 = |shape: [usize; 4]| {
         let t = if random {
@@ -329,7 +329,7 @@ fn run_step_matches_forward_tol(cfg: Mamba3Config, random_init: bool, grad_tol: 
     let per_head_dim = cfg.per_head_dim;
     let state_rank = cfg.state_rank;
     let mimo_rank = cfg.mimo_rank;
-    let num_rotation_angles = cfg.num_rotation_angles();
+    let num_rotation_angles = cfg.spec().num_rotation_angles();
     let slots = cfg.tap_pattern.tap_slots(cfg.micro_steps);
     let normal = Distribution::Normal(0.0, 1.0);
 
@@ -608,7 +608,7 @@ fn run_split_matches_full(cfg: Mamba3Config) {
     let per_head_dim = cfg.per_head_dim;
     let state_rank = cfg.state_rank;
     let mimo_rank = cfg.mimo_rank;
-    let num_rotation_angles = cfg.num_rotation_angles();
+    let num_rotation_angles = cfg.spec().num_rotation_angles();
     let slots = cfg.tap_pattern.tap_slots(cfg.micro_steps);
     let normal = Distribution::Normal(0.0, 1.0);
 
@@ -683,8 +683,11 @@ fn run_siso_specialization_step_parity(cfg: Mamba3Config, random_init: bool) {
         .with_siso_specialization_decode(true)
         .init(&device.clone().autodiff());
     let general = Mamba3 {
-        siso_specialization: false,
-        siso_specialization_decode: false,
+        spec: Mamba3Spec {
+            siso_specialization: false,
+            siso_specialization_decode: false,
+            ..specialized.spec.clone()
+        },
         ..specialized.clone()
     };
 
@@ -695,7 +698,7 @@ fn run_siso_specialization_step_parity(cfg: Mamba3Config, random_init: bool) {
     let per_head_dim = cfg.per_head_dim;
     let state_rank = cfg.state_rank;
     let mimo_rank = cfg.mimo_rank;
-    let num_rotation_angles = cfg.num_rotation_angles();
+    let num_rotation_angles = cfg.spec().num_rotation_angles();
     let slots = cfg.tap_pattern.tap_slots(cfg.micro_steps);
     let normal = Distribution::Normal(0.0, 1.0);
 

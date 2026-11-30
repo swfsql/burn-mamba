@@ -1,6 +1,6 @@
 # 21: Each Mamba block holds one spec of its sizes and settings
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: None
 
@@ -398,3 +398,175 @@ block in each step.
 - **The benches:** no gate.
 - **The docs:** the triage wrote ADR-0012, the **Block spec** entry of `GLOSSARY.md`,
   and the rename of this ticket from `21-block-geometry.md`.
+
+### Implementation notes
+
+- `src/spec_check.rs` is a new file, outside the file list of the brief. It holds
+  `check_shape` and `check_in_proj`, so the three families give one form of message.
+  The File Map has its line.
+- `check_spec` is a `pub` method of each block. A caller that edits a block by hand
+  can run it.
+- `per_head_dim()` of `Mamba2` and `Mamba3` stays `self.d_inner() / self.nheads()`.
+  The two calls read the spec and run their checks, so the value equals
+  `spec.per_head_dim`. The division keeps the panic of BASE at `nheads = 0`. The two
+  calls also keep the draw order. At BASE, `per_head_dim()` is the first read of
+  `out_proj.weight` in each entry of Mamba-3 (`plant_entry`, `step_double_ssd`,
+  `zero_cache`). So `out_proj.weight` gets its draw before `project_in` draws
+  `in_proj.weight`.
+- At BASE, `Mamba3::in_proj_layout()` called `d_inner()`. Its caller `split_in_proj`
+  runs after `per_head_dim()` in `plant_entry`. So the layout of the spec changes no
+  draw.
+- `Mamba3Config::spec()` builds the spec value first, and then it runs the checks of
+  `init` in their order. The value has no check, so the order of the panics stays.
+  The check "rotates nothing" reads `spec.num_rotation_angles()`. At the end,
+  `spec()` builds the layout once, for the zero-width panic of `InProjLayout::new`.
+- `Mamba2Config::spec()` runs the two checks of `a_init_range`. At BASE, `init` ran
+  them after the draw of `dt_bias_h`. Now they run before each draw. A valid config
+  draws the same values.
+- The `conv1d.weight` check of `Mamba2::read_conv1d` replaces
+  `assert_eq!(conv_dim, _conv_dim)` of `forward_packed` and `step`. It has the same
+  condition at the same read, with the message of a spec check. No test matches the
+  old message.
+- `check_in_proj` also panics when the block has `in_proj_tail` and the spec does not
+  untie `InProjTail`, or the reverse. Each such message names `in_proj_tail.weight`
+  and the fact of the spec. It has no hint about the tiling, because a tiling
+  changes no presence. No test reaches these two arms.
+- `Mamba1Config::muon_projections` reads `d_inner`, `dt_rank` and `state_rank` of
+  `self.spec()`. So an invalid config fails there, as at `init`.
+  `Mamba2Config::muon_projections` reads `spec.d_inner()` and `spec.d_in_proj_tail()`.
+- The public header of `src/mamba3/spec.rs` names `Mamba3Spec::in_proj_layout` as a
+  code span. The item is private, and rustdoc gives a warning for a public link to
+  it.
+
+### Tests that set a block field by hand
+
+The brief says that `as_real1d` is the only such code. Three more test helpers set a
+field of the block. Each one now sets the same field of the spec, with the same value:
+
+- `run_siso_specialization_step_parity` (`src/mamba3/double_ssd/double_ssd/tests.rs`):
+  `siso_specialization` and `siso_specialization_decode`.
+- `run_siso_specialization_forward_parity`
+  (`src/mamba3/single_ssd/single_ssd/tests.rs`): the same two fields.
+- `as_stock` (`src/mamba3/positive/tests.rs`): `gain` and `tropical`.
+
+`as_real1d` sets `spec.rotation` and `spec.rotation_dim`, and no other field of the
+spec.
+
+### The reads and their checks
+
+Each read keeps its `.dims()` read of the same parameter. It takes the size from the
+spec, and it checks each dimension that it reads and that the spec holds.
+
+| Family | Function | Parameter | Checked axes |
+|---|---|---|---|
+| Mamba-1 | `forward`, `step` (`check_d`) | `d` | 0: `d_inner` |
+| Mamba-1 | `forward`, `step`, `zero_cache` (`check_conv1d`) | `conv1d.weight` | 0: `d_inner`, 2: `conv_kernel` |
+| Mamba-1 | `ssm`, `zero_cache` (`check_a_log`) | `a_log` | 0: `d_inner`, 1: `state_rank` |
+| Mamba-1 | `ssm`, `ssm_step` (`check_dt_proj`) | `dt_proj.weight` | 0: `dt_rank`, 1: `d_inner` |
+| Mamba-2 | `d_inner()` | `norm.gamma` | 0: `d_inner()` |
+| Mamba-2 | `nheads()` | `a_log_h` | 0: `nheads` |
+| Mamba-2 | `forward_packed`, `conv_packed`, `step`, `zero_cache` (`read_conv1d`) | `conv1d.weight` | 0: `conv_dim()`, 2: `conv_kernel` |
+| Mamba-3 | `d_inner()` | `out_proj.weight` | 0: `d_inner()` |
+| Mamba-3 | `nheads()` | `d_h` | 0: `nheads` |
+
+The spec does not hold the axis 1 of `conv1d.weight` (the channels of one group) or
+the axis 1 of `out_proj.weight` (`d_model`). So these axes get no check.
+
+### Red at BASE
+
+The six tests ran on BASE `8f2fed51`, with only `src/family/tests/spec.rs` added
+(`tmp/t21/red.log`). All six failed:
+
+| Test | Failure |
+|---|---|
+| `mamba1_zero_cache_of_a_tiled_block_panics` | No panic. |
+| `mamba2_nheads_of_a_tiled_block_panics` | No panic. |
+| `mamba3_nheads_of_a_tiled_block_panics` | No panic. |
+| `mamba1_forward_checks_the_width_of_in_proj` | A panic with another message: the `assert_eq!` of the output of `in_proj` (`[1, 4, 64]` against `[1, 4, 65]`). |
+| `mamba2_forward_checks_the_width_of_in_proj` | The same `assert_eq!` of Mamba-2 (`[1, 4, 88]` against `[1, 4, 89]`). |
+| `mamba3_forward_checks_the_width_of_in_proj` | The panic of `split_with_sizes` in burn-tensor: "Sum of split_sizes: '106', tensor size along dim '2': '107'". |
+
+### Mutation result
+
+The six breaks went in together, for one run (`tmp/t21/mutation.log`). Each test
+reaches only its own break: a tiled test calls no forward, and a mismatch test tiles
+nothing.
+
+| Break | Test | Result |
+|---|---|---|
+| 1. `Mamba1::zero_cache` reads `a_log` with no check. | `mamba1_zero_cache_of_a_tiled_block_panics` | Fails: no panic. |
+| 2. `Mamba2::nheads` reads `a_log_h` with no check. | `mamba2_nheads_of_a_tiled_block_panics` | Fails: no panic. |
+| 3. `Mamba3::nheads` reads `d_h` with no check. | `mamba3_nheads_of_a_tiled_block_panics` | Fails: no panic. |
+| 4. `Mamba1::forward` has no `check_spec`. | `mamba1_forward_checks_the_width_of_in_proj` | Fails: the `assert_eq!` of the output of `in_proj` panics first. |
+| 5. `Mamba2::forward_packed` has no `check_spec`. | `mamba2_forward_checks_the_width_of_in_proj` | Fails: the same `assert_eq!` of Mamba-2. |
+| 6. `Mamba3::forward_packed` has no `check_spec`. | `mamba3_forward_checks_the_width_of_in_proj` | Fails: the panic of `split_with_sizes`. |
+
+The code is back to its state before the breaks.
+
+### The checks
+
+- `cargo test --lib -- --list` lists 327 tests. BASE lists 321.
+- `cargo test --lib -- --test-threads=1`: 324 passed and 3 ignored. BASE: 318
+  passed and 3 ignored. No test calls a block method on a stored tiled block, and no
+  test reads a count from a config that `init` refuses.
+- `cargo test --examples -j 1 -- --test-threads=1` passes.
+- `cargo check --benches` and the two `cargo doc` runs of `scripts/check.sh` give no
+  warning.
+- `./scripts/check.sh --coverage-base tmp/t21/coverage-base.json` passes, before and
+  after the fixes of the review (`tmp/t21/check.log`, `tmp/t21/check2.log`). The
+  numbers below are those of the second run.
+
+### Coverage result
+
+0 lost lines, 0 lost branches and 0 lost conditions. The lost-items list of the
+compare is "None.". The base report comes from a run at `8f2fed51` in the worktree
+`target/coverage-base` (`tmp/t21/coverage-base.json`).
+
+| measure | base `8f2fed51` | working tree |
+|---|---|---|
+| lines | 6787 of 6852 | 6965 of 7032 |
+| branches | 181 of 194 | 181 of 194 |
+| conditions | 84 of 97 | 84 of 97 |
+
+The working tree has 2 more lines with no cover: `src/spec_check.rs:73-74`, the two
+presence arms of `check_in_proj`. 224 covered lines of the base are on changed lines.
+They are the reads, the moved checks of `init` and the moved fields.
+
+### Review
+
+`/mattpocock-skills:code-review` ran its two agents one after the other, on
+`git diff 8f2fed51` of the working tree. The Spec agent found three gaps and one
+issue of message form. The fixes:
+
+- The doc of each `spec` field held the literal `#[module(skip)]`, so the acceptance
+  grep gave 2 for each file. The doc now names "the `skip` attribute of the `Module`
+  derive", and the grep gives 1.
+- `per_head_dim()` returned `spec.per_head_dim`, and so it lost the panic of BASE at
+  `nheads = 0`. It is `self.d_inner() / self.nheads()` again.
+- `Mamba1Config::muon_projections` reads `self.spec()`.
+- The two presence messages of `check_in_proj` name the parameter and the fact.
+
+The Standards agent found no hard breach. The fixes:
+
+- The inputs of the new tests are `x_bsd`.
+- The header of `src/mamba3/spec.rs` and its File Map line said that each formula of
+  a count is in the spec. The config keeps three formulas, and the header says so.
+- Mamba-1 had two copies of the checks of `a_log` and `conv1d.weight`. One helper
+  for each parameter (`check_d`, `check_a_log`, `check_conv1d`, `check_dt_proj`)
+  replaces them and `read_d_and_conv`. The draw order stays.
+- The three `spec.rs` headers cite ADR-0012, in place of a copy of its text.
+- The doc of `as_stock` names the gain and the register of the spec.
+
+The other judgement calls of the Standards agent stay as they are:
+
+- A struct for the `(axis, fact, value)` items of `check_shape`.
+- One argument for the five arguments of `check_in_proj`.
+- A `spec.unties(part)` method for the five reads of the untie list.
+- `Mamba3::tap_lag` as a method of `Mamba3Spec`.
+
+Each one adds a type or a public method that the brief does not ask for.
+
+The new shape of the Mamba-1 checks changes break 1 of the mutation result: now
+`zero_cache` reads `a_log` with no call of `check_a_log`. The break ran again
+(`tmp/t21/mutation-1b.log`), and `mamba1_zero_cache_of_a_tiled_block_panics` fails
+with no panic.

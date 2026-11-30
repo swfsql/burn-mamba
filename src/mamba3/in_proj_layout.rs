@@ -7,6 +7,9 @@
 //! and one field of [`InProjStreams`](crate::mamba3::plant_frame::InProjStreams)
 //! with its `take` line.
 //!
+//! [`InProjLayout::new`] reads the sizes and the settings from the block spec
+//! ([`Mamba3Spec::in_proj_layout`]).
+//!
 //! The doc of [`Mamba3::in_proj`](crate::mamba3::mamba3::Mamba3::in_proj) gives
 //! the layout in full.
 //!
@@ -14,9 +17,8 @@
 //! length. So the table lists only the groups that the block projects, and each
 //! row has a width above zero. Each row then has exactly one part of the split.
 
-use crate::mamba3::positive::{Gain, Tropical};
 use crate::mamba3::product::unfold_micro_bs;
-use crate::mamba3::tap_pattern::TapPattern;
+use crate::mamba3::spec::Mamba3Spec;
 use burn::prelude::*;
 
 /// The key of a channel group. There is one variant for each group, in layout
@@ -89,20 +91,6 @@ pub(crate) struct ChannelGroup {
     pub place: GroupPlace,
 }
 
-/// The settings of a block that set the table. `Mamba3Config` and `Mamba3` both
-/// hold them.
-pub(crate) struct InProjSettings {
-    pub d_inner: usize,
-    pub nheads: usize,
-    /// `ngroups · state_rank · mimo_rank`.
-    pub bc_width: usize,
-    pub num_rotation_channels: usize,
-    pub micro_steps: usize,
-    pub tap_pattern: TapPattern,
-    pub gain: Gain,
-    pub tropical: Tropical,
-}
-
 /// The channel groups that a block projects, in layout order.
 pub(crate) struct InProjLayout {
     groups: Vec<ChannelGroup>,
@@ -110,25 +98,20 @@ pub(crate) struct InProjLayout {
 }
 
 impl InProjLayout {
-    /// The table of a block with these settings.
+    /// The table of the block of `spec`.
     ///
     /// # Panics
     /// If a group that the block projects has a width of zero.
-    pub(crate) fn new(settings: InProjSettings) -> Self {
+    pub(crate) fn new(spec: &Mamba3Spec) -> Self {
         use GroupAxis::{MicroStep, Token};
         use GroupKey::*;
         use GroupOptimizer::{Fallback, Muon};
         use GroupPlace::{InProj, InProjTail};
-        let InProjSettings {
-            d_inner,
-            nheads,
-            bc_width,
-            num_rotation_channels,
-            micro_steps,
-            tap_pattern,
-            gain,
-            tropical,
-        } = settings;
+        let d_inner = spec.d_inner();
+        let nheads = spec.nheads;
+        let bc_width = spec.bc_width();
+        let num_rotation_channels = spec.num_rotation_channels();
+        let (micro_steps, tap_pattern, gain, tropical) = (spec.micro_steps, spec.tap_pattern, spec.gain, spec.tropical);
 
         // The first column is the presence condition of the group.
         #[rustfmt::skip]

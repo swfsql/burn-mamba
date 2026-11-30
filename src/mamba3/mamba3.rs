@@ -227,12 +227,12 @@
 
 #[cfg(feature = "optim")]
 use crate::mamba3::in_proj_layout::GroupPlace;
-use crate::mamba3::in_proj_layout::{InProjLayout, InProjSettings};
 use crate::mamba3::positive::{Gain, Tropical};
 use crate::mamba3::prelude::*;
 use crate::mamba3::rotation::RotationKind;
 use crate::mamba3::tap_pattern::TapPattern;
 use crate::row_end::RowEnd;
+use crate::spec_check::check_shape;
 use burn_stack::modules::sanity as san;
 use burn_stack::modules::{RmsNorm, RmsNormConfig, RmsNormGated, RmsNormGatedConfig};
 use burn::prelude::*;
@@ -257,9 +257,9 @@ use burn_stack::utils::UntiedParam;
 /// - [`Self::step`]    — recurrent form for token-by-token decoding
 #[derive(Module, Debug)]
 pub struct Mamba3 {
-    /// Input projection, of width [`Mamba3Config::d_in_proj`].
+    /// Input projection, of width [`Mamba3Spec::d_in_proj`].
     ///
-    /// Output splits, with `u` = [`Self::micro_steps`]:
+    /// Output splits, with `u` = [`Mamba3Spec::micro_steps`]:
     /// `[z | x·u | b_raw·u | c_raw | dd_dt·u | dd_a_raw·u | lambda_raw·u |
     /// mu_raw·u | rotation·u | kalman_noise·u | tropical_a·u | tropical_b·u]`
     ///
@@ -291,12 +291,6 @@ pub struct Mamba3 {
     /// Per-head bias for the discretisation step size Δ.
     /// Shape: `[nheads]`
     pub dt_bias_h: Param<Tensor<1>>,
-
-    /// Hard clamp applied to Δ after softplus.
-    pub dt_limit: (f64, f64),
-
-    /// Minimum absolute value of A: `A ∈ (−∞, −a_floor]`.
-    pub a_floor: f64,
 
     /// Per-head skip (D) coefficient.
     /// Shape: `[nheads]`. The init sets it to ones.
@@ -373,141 +367,44 @@ pub struct Mamba3 {
     /// [`Tropical::None`].
     pub tropical_readout_hp: Option<Param<Tensor<2>>>,
 
-    /// State rank — the size of the `r` axis of the state.
-    ///
-    /// Paper: `N`. Python: `d_state`.
-    pub state_rank: usize,
-
-    /// Number of B/C groups. Must divide `nheads`.
-    ///
-    /// Paper: `G`. Python: `num_bc_heads`.
-    pub ngroups: usize,
-
-    /// Number of rotation angles, one for each pair of entries
-    /// (`rotation_dim / 2`).
-    ///
-    /// Python: `num_rope_angles`.
-    pub num_rotation_angles: usize,
-
-    /// Effective rotation dimension (= `2 · num_rotation_angles`). Always even
-    /// and `≤ state_rank`. The rotation turns only the first `rotation_dim`
-    /// entries of B/C. `0` for [`RotationKind::Real1D`], which rotates nothing
-    /// (like every other rotation count here).
-    pub rotation_dim: usize,
-
-    /// MIMO rank. 1 = SISO (standard Mamba-3).
-    ///
-    /// Paper: `R`. Python: `mimo_rank`.
-    pub mimo_rank: usize,
-
-    /// Micro-steps per token: the `u` of MambaProduct, the dial that
-    /// DeltaProduct turns (see [`Mamba3Config::micro_steps`] and
-    /// [`crate::mamba3::product`]).
-    /// `1` is stock Mamba-3.
-    pub micro_steps: usize,
-
-    /// Which transition rotation the block applies to `B`/`C` ([`RotationKind`]).
-    /// A non-parameter constant: `#[module(skip)]` excludes it from the record
-    /// and keeps it unchanged through `load_record`/`to_device`/….
+    /// The block spec: the sizes and the settings of this block, apart from
+    /// its parameters ([`Mamba3Config::spec`]). The block reads each size and
+    /// each setting from it. A non-parameter constant: the `skip` attribute of
+    /// the `Module` derive excludes it from the record and keeps it unchanged
+    /// through `load_record`/`to_device`/….
     #[module(skip)]
-    pub rotation: RotationKind,
-
-    /// Which earlier sample(s) the trapezoid's `β` tap reads ([`TapPattern`]).
-    /// A non-parameter constant, like [`Self::rotation`].
-    #[module(skip)]
-    pub tap_pattern: TapPattern,
-
-    /// How the block forms the decay ([`Gain`]). A non-parameter constant, like
-    /// [`Self::rotation`].
-    #[module(skip)]
-    pub gain: Gain,
-
-    /// Whether each head carries a tropical register ([`Tropical`]). A
-    /// non-parameter constant, like [`Self::rotation`].
-    #[module(skip)]
-    pub tropical: Tropical,
-
-    /// How far one micro-step may rotate, in half-turns per unit `Δ`
-    /// (see [`Mamba3Config::rotation_range`]).
-    pub rotation_range: f64,
-
-    /// Number of in-projection channels for the rotation parameters, per
-    /// micro-step: `num_rotation_angles` for `Complex2D`,
-    /// `nheads·3·num_rotation_blocks` for the quaternion kinds, `0` for
-    /// `Real1D`. At `0`, `in_proj` has no rotation sub-projection.
-    pub num_rotation_channels: usize,
-
-    /// Number of quaternion blocks (`rotation_dim / 4`). Only
-    /// [`RotationKind::Quaternion4D`] / [`RotationKind::Rotor4D`] use it.
-    pub num_quat_blocks: usize,
-
-    /// Whether the `mimo_rank == 1` specialized *chunkwise* kernel is enabled
-    /// (see [`Mamba3Config::siso_specialization`]).
-    ///
-    /// A performance knob, not a semantic one: both branches compute the same
-    /// values and gradients. A non-parameter constant (`#[module(skip)]`
-    /// excludes it from the record).
-    #[module(skip)]
-    pub siso_specialization: bool,
-
-    /// Whether the `mimo_rank == 1` specialized *per-token* kernels are enabled
-    /// (see [`Mamba3Config::siso_specialization_decode`]). Same performance-only
-    /// nature, opposite backend preference.
-    #[module(skip)]
-    pub siso_specialization_decode: bool,
-
-    /// The parameters held once per application instead of tied
-    /// ([`Mamba3Config::untied`]). A non-parameter constant, like
-    /// [`Self::rotation`].
-    #[module(skip)]
-    pub untied: Vec<Mamba3Untied>,
+    pub spec: Mamba3Spec,
 }
 
 impl Mamba3 {
-    /// `d_inner = expand · d_model`.
+    /// [`Mamba3Spec::d_inner`]. It also checks the shape of `out_proj.weight`,
+    /// `[d_inner, d_model]`, against the spec.
+    ///
+    /// # Panics
+    /// If that shape differs from the spec.
     pub fn d_inner(&self) -> usize {
-        // Inferred from `out_proj`
-        let [d_inner, _d_model] = self.out_proj.weight.dims();
+        let d_inner = self.spec.d_inner();
+        check_shape("out_proj.weight", &self.out_proj.weight.dims(), &[(0, "d_inner()", d_inner)]);
         d_inner
     }
 
-    /// `nheads = d_inner / per_head_dim`.
+    /// [`Mamba3Spec::nheads`]. It also checks the shape of `d_h`, `[nheads]`,
+    /// against the spec.
+    ///
+    /// # Panics
+    /// If that shape differs from the spec, for example on a stored tiled
+    /// block.
     pub fn nheads(&self) -> usize {
-        //  Inferred from `d_h`
-        let [nheads] = self.d_h.dims();
+        let nheads = self.spec.nheads;
+        check_shape("d_h", &self.d_h.dims(), &[(0, "nheads", nheads)]);
         nheads
     }
 
-    /// `per_head_dim = d_inner / nheads`.
+    /// `per_head_dim = d_inner / nheads`, from [`Self::d_inner`] and
+    /// [`Self::nheads`]. It equals [`Mamba3Spec::per_head_dim`]. The two calls
+    /// run their checks and keep the draw order of the lazy parameters.
     pub fn per_head_dim(&self) -> usize {
         self.d_inner() / self.nheads()
-    }
-
-    /// The block's rotation kind ([`RotationKind`]).
-    pub fn rotation_kind(&self) -> RotationKind {
-        self.rotation
-    }
-
-    /// Number of quaternion blocks of the rotation projection and of its
-    /// cumulative scan: `num_quat_blocks · quat_factors`. For
-    /// [`RotationKind::Rotor4D`] this is twice the 4-block count of the state,
-    /// because its left and right factors share one stacked block axis.
-    pub fn num_rotation_blocks(&self) -> usize {
-        self.num_quat_blocks * self.rotation.quat_factors()
-    }
-
-    /// The table of the channel groups that this block projects.
-    pub(crate) fn in_proj_layout(&self) -> InProjLayout {
-        InProjLayout::new(InProjSettings {
-            d_inner: self.d_inner(),
-            nheads: self.nheads(),
-            bc_width: self.ngroups * self.state_rank * self.mimo_rank,
-            num_rotation_channels: self.num_rotation_channels,
-            micro_steps: self.micro_steps,
-            tap_pattern: self.tap_pattern,
-            gain: self.gain,
-            tropical: self.tropical,
-        })
     }
 
     /// What the Kalman gain reads in addition to the discretisation. `None`
@@ -547,7 +444,7 @@ impl Mamba3 {
         batch: usize,
         device: &Device,
     ) -> (Option<Tensor<2>>, Option<Tensor<2>>) {
-        crate::mamba3::positive::fresh_fields(self.gain, self.tropical, batch, self.nheads(), device)
+        crate::mamba3::positive::fresh_fields(self.spec.gain, self.spec.tropical, batch, self.nheads(), device)
     }
 
     /// The tail of the positive systems. The `forward` of both pathways and
@@ -587,7 +484,7 @@ impl Mamba3 {
         row_end: &RowEnd,
         packed: Option<&PackedCall>,
     ) -> (Tensor<5>, Option<Tensor<2>>, Option<Tensor<2>>) {
-        let u = self.micro_steps;
+        let u = self.spec.micro_steps;
         let field = "a tropical register keeps its cache field";
         let tropical_bsh = tropical_ab_bsh.map(|(a_bsh, b_bsh)| {
             let carry_bh = tropical_carry_bh.clone().expect(field);
@@ -679,46 +576,6 @@ impl Mamba3 {
         }
     }
 
-    /// Everything that the discretisation needs, in one place: the tap pattern,
-    /// the micro-steps and the two clamps. The micro-steps are the period of
-    /// the token boundaries, where a tap can close. Every site that computes
-    /// the masses of the trapezoid ([`forward`](Self::forward),
-    /// [`step`](Self::step)) uses this.
-    pub fn tap_pattern_spec(&self) -> crate::mamba3::tap_pattern::TapPatternSpec {
-        crate::mamba3::tap_pattern::TapPatternSpec {
-            pattern: self.tap_pattern,
-            micro_steps: self.micro_steps,
-            dt_limit: self.dt_limit,
-            a_floor: self.a_floor,
-        }
-    }
-
-    /// Everything the rotation needs, in one place: the algebra,
-    /// `rotation_dim`, and the per-micro-step bound. Every site that computes a
-    /// per-micro-step rotation ([`forward`](Self::forward),
-    /// [`step`](Self::step)) uses this.
-    pub fn rotation_spec(&self) -> crate::mamba3::rotation::RotationSpec {
-        crate::mamba3::rotation::RotationSpec {
-            kind: self.rotation,
-            rotation_dim: self.rotation_dim,
-            range: self.rotation_range,
-        }
-    }
-
-    /// Whether the specialized `mimo_rank == 1` **per-token** kernels run: the
-    /// block is SISO **and** [`Mamba3Config::siso_specialization_decode`] is
-    /// `true`.
-    ///
-    /// The chunkwise counterpart is [`Mamba3Config::siso_specialization`]. It
-    /// goes to its kernel as a field of the SSD input bundle, not through a
-    /// method.
-    ///
-    /// Only a performance choice (see
-    /// [`Mamba3Config::siso_specialization_decode`]).
-    pub fn use_siso_decode_kernels(&self) -> bool {
-        self.mimo_rank == 1 && self.siso_specialization_decode
-    }
-
     /// The output of the in-projection, in the layout of [`Self::in_proj`]:
     /// `in_proj` alone, or `in_proj` then [`Self::in_proj_tail`] under
     /// [`Mamba3Untied::InProjTail`].
@@ -729,12 +586,14 @@ impl Mamba3 {
         }
     }
 
-    /// The parameters held once per application ([`Self::untied`]), each with
-    /// the axis its copies lie along. See [`burn_stack::utils::untied`].
+    /// The parameters held once per application ([`Mamba3Spec::untied`]),
+    /// each with the axis its copies lie along. See
+    /// [`burn_stack::utils::untied`].
     pub fn untied_params(&self) -> Vec<UntiedParam> {
         let axis0 = |p: &Param<Tensor<1>>| UntiedParam::new(p, 0);
         let axis0_hmx = |p: &Param<Tensor<3>>| UntiedParam::new(p, 0);
-        self.untied
+        self.spec
+            .untied
             .iter()
             .flat_map(|part| -> Vec<UntiedParam> {
                 match part {
@@ -997,7 +856,7 @@ pub struct Mamba3Config {
     /// quaternion rotation. Its in-projection uses
     /// `nheads · 3 · num_quat_blocks` channels for per-head quaternion
     /// generators, in place of the shared `num_rotation_angles` angle channels
-    /// (see [`Self::num_rotation_channels`]).
+    /// (see [`Mamba3Spec::num_rotation_channels`]).
     /// [`Rotor4D`](RotationKind::Rotor4D) selects the full `SO(4)` rotation of
     /// each 4-block and doubles that channel count (a left and a right
     /// generator per head and block).
@@ -1116,137 +975,35 @@ impl Mamba3Config {
         d
     }
 
-    /// Number of rotation angles projected per head: `rotation_dim / 2` (`0`
-    /// for [`RotationKind::Real1D`]). `init` asserts that every rotating kind
-    /// turns at least one pair, so this is `> 0` wherever the block reads it.
-    pub fn num_rotation_angles(&self) -> usize {
-        self.rotation_dim() / 2
-    }
-
-    /// Number of **state** quaternion blocks for the quaternion kinds:
-    /// `rotation_dim / 4`. For them, `init` asserts that it is a whole non-zero
-    /// number. `0` for [`RotationKind::Real1D`]. Meaningless (and not read) for
-    /// [`RotationKind::Complex2D`].
-    pub fn num_quat_blocks(&self) -> usize {
-        self.rotation_dim() / 4
-    }
-
-    /// Number of in-projection channels for the rotation parameters, per
-    /// [`RotationKind`]:
-    ///
-    /// - [`Real1D`](RotationKind::Real1D): none. The rotation sub-projections
-    ///   of `in_proj` are absent, not zero-width (Burn has no zero-width
-    ///   tensors).
-    /// - [`Complex2D`](RotationKind::Complex2D): `num_rotation_angles` angle
-    ///   channels, shared across heads and scaled per head by `Δ`, as in the
-    ///   reference.
-    /// - [`Quaternion4D`](RotationKind::Quaternion4D) /
-    ///   [`Rotor4D`](RotationKind::Rotor4D):
-    ///   `nheads · 3 · num_rotation_blocks` quaternion-generator channels. This
-    ///   is one axis·angle generator **per head** and block, sent through
-    ///   [`quat_from_scaled_axis`](crate::mamba3::rotation::quat_from_scaled_axis).
-    ///   For `Rotor4D`, it is also one generator per *factor*: one for the left
-    ///   quaternion and one for the right. For a non-abelian transition, the
-    ///   axis holds the expressiveness. Heads that share one axis and differ
-    ///   only in `Δ` track one word at different speeds, not different words.
-    ///   See
-    ///   [`generator_increment`](crate::mamba3::rotation::generator_increment).
-    pub fn num_rotation_channels(&self) -> usize {
-        match self.rotation {
-            // A real transition has no rotation to parameterise.
-            RotationKind::Real1D => 0,
-            RotationKind::Complex2D => self.num_rotation_angles(),
-            // Three generator channels per (head, block) and **per factor**:
-            // one factor for Quaternion4D, two for Rotor4D.
-            RotationKind::Quaternion4D | RotationKind::Rotor4D => {
-                self.nheads() * 3 * self.num_rotation_blocks()
-            }
-        }
-    }
-
-    /// Number of quaternion blocks of the *rotation projection and scan*:
-    /// [`Self::num_quat_blocks`] times [`RotationKind::quat_factors`]. That is
-    /// `2 · blocks` for [`RotationKind::Rotor4D`], whose left and right factors
-    /// share one stacked block axis.
-    pub fn num_rotation_blocks(&self) -> usize {
-        self.num_quat_blocks() * self.rotation.quat_factors()
-    }
-
-    /// The table of the channel groups that this config projects.
-    pub(crate) fn in_proj_layout(&self) -> InProjLayout {
-        InProjLayout::new(InProjSettings {
-            d_inner: self.d_inner(),
-            nheads: self.nheads(),
-            bc_width: self.ngroups * self.state_rank * self.mimo_rank,
-            num_rotation_channels: self.num_rotation_channels(),
-            micro_steps: self.micro_steps,
-            tap_pattern: self.tap_pattern,
-            gain: self.gain,
-            tropical: self.tropical,
-        })
-    }
-
-    /// Total output width of the in-projection: the sum of the channel groups
-    /// in the layout of [`Mamba3::in_proj`].
-    pub fn d_in_proj(&self) -> usize {
-        self.in_proj_layout().d_in_proj()
-    }
-
-    /// Width of the channel groups from `dd_dt` on, in the layout of
-    /// [`Mamba3::in_proj`]. [`Mamba3Untied::InProjTail`] moves them into
-    /// `in_proj_tail`.
-    pub fn d_in_proj_tail(&self) -> usize {
-        self.in_proj_layout().d_in_proj_tail()
-    }
-
-    /// The block's 2-D weights Muon may own, and their sub-projections.
-    ///
-    /// The sub-projections of `in_proj` follow the layout of
-    /// [`Mamba3::in_proj`]. The per-head *scalar* channels stay on the fallback
-    /// optimizer. See [`burn_stack::optim`].
-    ///
-    /// Each micro-step gets its **own** sub-projection, not a share of one
-    /// `u`-wide slab: they are `u` independent `d_model → width` maps, and
-    /// Muon must orthogonalise each one alone. They share a name, so
-    /// [`MuonPlan::without_sub_projection`] still removes all the micro-steps
-    /// of a stream at once.
-    ///
-    /// Under [`Mamba3Untied::InProjTail`], the sub-projections from `dd_dt` on
-    /// belong to `in_proj_tail`, one copy per application
-    /// ([`ProjSpec::tiled`]).
-    ///
-    /// [`MuonPlan::without_sub_projection`]: burn_stack::optim::MuonPlan::without_sub_projection
-    /// [`ProjSpec::tiled`]: burn_stack::optim::ProjSpec::tiled
-    #[cfg(feature = "optim")]
-    pub fn muon_projections(&self) -> Vec<burn_stack::optim::ProjSpec> {
-        use burn_stack::optim::ProjSpec;
-        let layout = self.in_proj_layout();
-        let tied = layout.sub_projections(GroupPlace::InProj);
-        let tail = layout.sub_projections(GroupPlace::InProjTail);
-        let in_proj = match self.untied.contains(&Mamba3Untied::InProjTail) {
-            true => vec![
-                ProjSpec::block("in_proj.weight", tied),
-                ProjSpec::block("in_proj_tail.weight", tail).tiled(),
-            ],
-            false => vec![ProjSpec::block("in_proj.weight", [tied, tail].concat())],
-        };
-        in_proj
-            .into_iter()
-            .chain([ProjSpec::block_whole("out_proj.weight", self.d_model)])
-            .collect()
-    }
-
-    /// Allocate and initialise all Mamba-3 block parameters on `device`. The
-    /// block holds one copy of each parameter. A layer built for several
-    /// applications tiles each parameter of [`Mamba3::untied_params`] (see
-    /// [`burn_stack::utils::untied`]).
-    pub fn init(&self, device: &Device) -> Mamba3 {
+    /// The block spec of this config: the sizes and the settings of the block,
+    /// apart from its parameters. It runs each check of [`Self::init`], in the
+    /// same order. So an invalid config fails here, at [`Self::d_in_proj`]
+    /// and at `muon_projections`, as at `init`.
+    pub fn spec(&self) -> Mamba3Spec {
         let d_inner = self.d_inner();
         let nheads = self.nheads();
         let ngroups = self.ngroups;
         let state_rank = self.state_rank;
         let mimo_rank = self.mimo_rank;
-        let num_rotation_angles = self.num_rotation_angles();
+        let spec = Mamba3Spec {
+            nheads,
+            per_head_dim: self.per_head_dim,
+            state_rank,
+            ngroups,
+            mimo_rank,
+            micro_steps: self.micro_steps,
+            rotation: self.rotation,
+            rotation_dim: self.rotation_dim(),
+            rotation_range: self.rotation_range,
+            tap_pattern: self.tap_pattern,
+            dt_limit: self.dt_limit,
+            a_floor: self.a_floor,
+            gain: self.gain,
+            tropical: self.tropical,
+            siso_specialization: self.siso_specialization,
+            siso_specialization_decode: self.siso_specialization_decode,
+            untied: self.untied.clone(),
+        };
 
         assert!(state_rank > 0, "state_rank must be positive");
         // The rotation turns pairs of entries, so it needs an even rank.
@@ -1275,7 +1032,7 @@ impl Mamba3Config {
             // Every rotating kind must turn something. The no-rotation
             // ablation is its own kind (`Real1D`), not a fraction of zero.
             assert!(
-                num_rotation_angles > 0,
+                spec.num_rotation_angles() > 0,
                 "{:?} rotates nothing at state_rank = {} and rotation_fraction = {}. Use RotationKind::Real1D",
                 self.rotation,
                 self.state_rank,
@@ -1331,6 +1088,72 @@ impl Mamba3Config {
             !self.gain.is_kalman() || self.kalman_kappa_init > 0.0,
             "kalman_kappa_init must be positive (κ = 0 is Gain::Projected)"
         );
+        // The check of the layout: each group that the block projects has a
+        // width above zero.
+        spec.in_proj_layout();
+        spec
+    }
+
+    /// Total output width of the in-projection: [`Mamba3Spec::d_in_proj`].
+    pub fn d_in_proj(&self) -> usize {
+        self.spec().d_in_proj()
+    }
+
+    /// Width of the channel groups from `dd_dt` on, in the layout of
+    /// [`Mamba3::in_proj`]: [`Mamba3Spec::d_in_proj_tail`].
+    /// [`Mamba3Untied::InProjTail`] moves them into `in_proj_tail`.
+    pub fn d_in_proj_tail(&self) -> usize {
+        self.spec().d_in_proj_tail()
+    }
+
+    /// The block's 2-D weights Muon may own, and their sub-projections.
+    ///
+    /// The sub-projections of `in_proj` follow the layout of
+    /// [`Mamba3::in_proj`]. The per-head *scalar* channels stay on the fallback
+    /// optimizer. See [`burn_stack::optim`].
+    ///
+    /// Each micro-step gets its **own** sub-projection, not a share of one
+    /// `u`-wide slab: they are `u` independent `d_model → width` maps, and
+    /// Muon must orthogonalise each one alone. They share a name, so
+    /// [`MuonPlan::without_sub_projection`] still removes all the micro-steps
+    /// of a stream at once.
+    ///
+    /// Under [`Mamba3Untied::InProjTail`], the sub-projections from `dd_dt` on
+    /// belong to `in_proj_tail`, one copy per application
+    /// ([`ProjSpec::tiled`]).
+    ///
+    /// [`MuonPlan::without_sub_projection`]: burn_stack::optim::MuonPlan::without_sub_projection
+    /// [`ProjSpec::tiled`]: burn_stack::optim::ProjSpec::tiled
+    #[cfg(feature = "optim")]
+    pub fn muon_projections(&self) -> Vec<burn_stack::optim::ProjSpec> {
+        use burn_stack::optim::ProjSpec;
+        let spec = self.spec();
+        let layout = spec.in_proj_layout();
+        let tied = layout.sub_projections(GroupPlace::InProj);
+        let tail = layout.sub_projections(GroupPlace::InProjTail);
+        let in_proj = match spec.untied.contains(&Mamba3Untied::InProjTail) {
+            true => vec![
+                ProjSpec::block("in_proj.weight", tied),
+                ProjSpec::block("in_proj_tail.weight", tail).tiled(),
+            ],
+            false => vec![ProjSpec::block("in_proj.weight", [tied, tail].concat())],
+        };
+        in_proj
+            .into_iter()
+            .chain([ProjSpec::block_whole("out_proj.weight", self.d_model)])
+            .collect()
+    }
+
+    /// Allocate and initialise all Mamba-3 block parameters on `device`. The
+    /// block holds one copy of each parameter. A layer built for several
+    /// applications tiles each parameter of [`Mamba3::untied_params`] (see
+    /// [`burn_stack::utils::untied`]).
+    pub fn init(&self, device: &Device) -> Mamba3 {
+        let spec = self.spec();
+        let d_inner = spec.d_inner();
+        let nheads = spec.nheads;
+        let state_rank = spec.state_rank;
+        let mimo_rank = spec.mimo_rank;
 
         let uniform_init = |fan_in: usize| {
             let bound = 1.0 / (fan_in as f64).sqrt();
@@ -1340,8 +1163,12 @@ impl Mamba3Config {
             }
         };
 
-        let d_in_proj_tail = unties(Mamba3Untied::InProjTail).then(|| self.d_in_proj_tail());
-        let in_proj = LinearConfig::new(self.d_model, self.d_in_proj() - d_in_proj_tail.unwrap_or(0))
+        let layout = spec.in_proj_layout();
+        let d_in_proj_tail = spec
+            .untied
+            .contains(&Mamba3Untied::InProjTail)
+            .then(|| layout.d_in_proj_tail());
+        let in_proj = LinearConfig::new(self.d_model, layout.d_in_proj() - d_in_proj_tail.unwrap_or(0))
             .with_bias(self.has_proj_bias)
             .with_initializer(uniform_init(self.d_model))
             .init(device);
@@ -1418,12 +1245,10 @@ impl Mamba3Config {
             .is_on()
             .then(|| Initializer::Zeros.init::<2, _>([nheads, self.per_head_dim], device));
 
-        Mamba3 {
+        let block = Mamba3 {
             in_proj,
             in_proj_tail,
             dt_bias_h,
-            dt_limit: self.dt_limit,
-            a_floor: self.a_floor,
             d_h,
             b_norm,
             c_norm,
@@ -1437,23 +1262,10 @@ impl Mamba3Config {
             kalman_log_kappa_h,
             kalman_read_h,
             tropical_readout_hp,
-            state_rank,
-            ngroups,
-            rotation_dim: self.rotation_dim(),
-            num_rotation_angles,
-            mimo_rank,
-            micro_steps: self.micro_steps,
-            rotation: self.rotation,
-            tap_pattern: self.tap_pattern,
-            gain: self.gain,
-            tropical: self.tropical,
-            rotation_range: self.rotation_range,
-            num_rotation_channels: self.num_rotation_channels(),
-            num_quat_blocks: self.num_quat_blocks(),
-            siso_specialization: self.siso_specialization,
-            siso_specialization_decode: self.siso_specialization_decode,
-            untied: self.untied.clone(),
-        }
+            spec,
+        };
+        block.check_spec();
+        block
     }
 }
 
@@ -1541,9 +1353,10 @@ impl Mamba3 {
         pad_bs: Option<Tensor<2, Bool>>,
         reset_bs: Option<Tensor<2, Bool>>,
     ) -> (Tensor<3>, Mamba3Cache) {
+        self.check_spec();
         let [batch, sequence, _d_model] = input_bsm.dims();
         let nheads = self.nheads();
-        let ngroups = self.ngroups;
+        let ngroups = self.spec.ngroups;
         let device = input_bsm.device();
 
         assert!(sequence > 0, "sequence length must be at least 1");
@@ -1565,7 +1378,7 @@ impl Mamba3 {
     /// [`TapPattern::tap_lag`] at the `micro_steps` of this block. `0` when the
     /// pattern has no tap.
     pub fn tap_lag(&self) -> usize {
-        self.tap_pattern.tap_lag(self.micro_steps)
+        self.spec.tap_pattern.tap_lag(self.spec.micro_steps)
     }
 
     /// The tap FIFO of the trapezoid, filled with zeros: [`Self::tap_lag`]
@@ -1577,9 +1390,9 @@ impl Mamba3 {
             TapFifo::zeros(
                 batch,
                 slots,
-                self.mimo_rank,
+                self.spec.mimo_rank,
                 self.nheads(),
-                self.state_rank,
+                self.spec.state_rank,
                 self.per_head_dim(),
                 device,
             )
@@ -1645,11 +1458,11 @@ impl Mamba3 {
     /// block: the identity rotation, in the matching [`RotationState`] variant.
     pub fn zero_rotation_state(&self, batch: usize, device: &Device) -> RotationState {
         RotationState::identity(
-            self.rotation,
+            self.spec.rotation,
             batch,
             self.nheads(),
-            self.num_rotation_angles,
-            self.num_quat_blocks,
+            self.spec.num_rotation_angles(),
+            self.spec.num_quat_blocks(),
             device,
         )
     }
@@ -1692,9 +1505,10 @@ mod step {
             input_bd: Tensor<2>,
             cache: Option<Mamba3Cache>,
         ) -> (Tensor<2>, Mamba3Cache) {
+            self.check_spec();
             let [batch, _d_model] = input_bd.dims();
             let nheads = self.nheads();
-            let ngroups = self.ngroups;
+            let ngroups = self.spec.ngroups;
             let device = input_bd.device();
 
             assert_eq!(nheads % ngroups, 0);

@@ -84,6 +84,7 @@
 //! can be `x+y` or `x*y`.
 
 use crate::mamba2::prelude::*;
+use crate::spec_check::check_shape;
 use burn_stack::modules::sanity as san;
 use burn_stack::modules::{RmsNormGated, RmsNormGatedConfig, Silu, softplus};
 use burn_stack::utils::UntiedParam;
@@ -146,12 +147,6 @@ pub struct Mamba2 {
     /// `Δ` log-uniform in `[dt_min, dt_max]`.
     pub dt_bias_h: Param<Tensor<1>>,
 
-    /// Hard clamp applied to Δ after softplus: `Δ ∈ [dt_limit.0, dt_limit.1]`.
-    ///
-    /// It prevents degenerate discretisations. At Δ → 0, Ā → 1 and the state
-    /// never decays. At Δ → ∞, Ā → 0 and each token erases the state.
-    pub dt_limit: (f64, f64),
-
     /// Per-head log-magnitude of the continuous-time decay parameter A.
     ///
     /// Shape: `[nheads]`
@@ -183,48 +178,57 @@ pub struct Mamba2 {
     /// Output projection: maps `d_inner → d_model`.
     pub out_proj: Linear,
 
-    /// `state_rank` — the size of the `r` axis of the state
-    /// `h ∈ ℝ^{state_rank×per_head_dim}` per head.
-    ///
-    /// Paper: `N`. Python: `d_state`.
-    pub state_rank: usize,
-
-    /// Number of B/C groups `ngroups` for grouped SSM heads (as in
-    /// grouped-query attention). `ngroups` divides `nheads`. The
-    /// `nheads/ngroups` heads of a group share the same B and C projections,
-    /// but each head has its own X, A, and Z projections.
-    ///
-    /// Paper: `G`. Python: `ngroups`.
-    pub ngroups: usize,
-
-    /// The parameters held once per application instead of tied
-    /// ([`Mamba2Config::untied`]).
+    /// The block spec: the sizes and the settings of this block, apart from
+    /// its parameters ([`Mamba2Config::spec`]). The block reads each size from
+    /// it. A non-parameter constant: the `skip` attribute of the `Module`
+    /// derive excludes it from the record and keeps it unchanged through
+    /// `load_record`/`to_device`/….
     #[module(skip)]
-    pub untied: Vec<Mamba2Untied>,
+    pub spec: Mamba2Spec,
 }
 
 impl Mamba2 {
-    /// `d_inner = expand · d_model`.  Inferred from the norm's weight shape.
+    /// [`Mamba2Spec::d_inner`]. It also checks the shape of `norm.gamma`,
+    /// `[d_inner]`, against the spec.
+    ///
+    /// # Panics
+    /// If that shape differs from the spec, for example on a stored tiled
+    /// block.
     pub fn d_inner(&self) -> usize {
-        let [d_inner] = self.norm.gamma.dims();
+        let d_inner = self.spec.d_inner();
+        check_shape("norm.gamma", &self.norm.gamma.dims(), &[(0, "d_inner()", d_inner)]);
         d_inner
     }
 
-    /// `nheads = d_inner / per_head_dim`.
+    /// [`Mamba2Spec::nheads`]. It also checks the shape of `a_log_h`,
+    /// `[nheads]`, against the spec.
+    ///
+    /// # Panics
+    /// If that shape differs from the spec, for example on a stored tiled
+    /// block.
     pub fn nheads(&self) -> usize {
-        // Inferred from `a_log_h`
-        let [nheads] = self.a_log_h.dims();
+        let nheads = self.spec.nheads;
+        check_shape("a_log_h", &self.a_log_h.dims(), &[(0, "nheads", nheads)]);
         nheads
     }
 
-    /// `per_head_dim = d_inner / nheads`.
+    /// `per_head_dim = d_inner / nheads`, from [`Self::d_inner`] and
+    /// [`Self::nheads`]. It equals [`Mamba2Spec::per_head_dim`]. The two calls
+    /// run their checks and keep the draw order of the lazy parameters.
     pub fn per_head_dim(&self) -> usize {
         self.d_inner() / self.nheads()
     }
 
-    /// `conv_dim = d_inner + 2 · ngroups · state_rank`.
-    pub fn conv_dim(&self) -> usize {
-        self.d_inner() + 2 * self.ngroups * self.state_rank
+    /// Check the shape of `conv1d.weight`, `[conv_dim, 1, conv_kernel]`,
+    /// against the spec, and give `(conv_dim, conv_kernel)` of the spec.
+    pub(crate) fn read_conv1d(&self) -> (usize, usize) {
+        let spec = &self.spec;
+        check_shape(
+            "conv1d.weight",
+            &self.conv1d.weight.dims(),
+            &[(0, "conv_dim()", spec.conv_dim()), (2, "conv_kernel", spec.conv_kernel)],
+        );
+        (spec.conv_dim(), spec.conv_kernel)
     }
 
     /// The output of the in-projection, `[z | xbc | dt_raw]`: `in_proj` alone,
@@ -237,11 +241,13 @@ impl Mamba2 {
         }
     }
 
-    /// The parameters held once per application ([`Self::untied`]), each with
-    /// the axis its copies lie along. See [`burn_stack::utils::untied`].
+    /// The parameters held once per application ([`Mamba2Spec::untied`]),
+    /// each with the axis its copies lie along. See
+    /// [`burn_stack::utils::untied`].
     pub fn untied_params(&self) -> Vec<UntiedParam> {
         let bias = |b: &Param<Tensor<1>>| UntiedParam::new(b, 0);
-        self.untied
+        self.spec
+            .untied
             .iter()
             .flat_map(|part| -> Vec<UntiedParam> {
                 match part {
@@ -292,8 +298,9 @@ pub enum Mamba2Untied {
 
 /// Hyperparameters for the Mamba-2 SSM block.
 ///
-/// The helper methods on [`Mamba2Config`] derive the computed quantities
-/// (`nheads`, `d_inner`, `conv_dim`, …) from the stored fields.
+/// [`Mamba2Config::spec`] computes the block spec ([`Mamba2Spec`]) from the
+/// stored fields. The spec has each count (`d_inner`, `conv_dim`, …) of the
+/// block.
 #[derive(Config, Debug)]
 pub struct Mamba2Config {
     /// Model (hidden) dimension: the width of each token vector at the input
@@ -410,13 +417,44 @@ impl Mamba2Config {
         self.d_inner() / self.per_head_dim
     }
 
-    /// `conv_dim = d_inner + 2 · ngroups · state_rank`.
-    ///
-    /// The depthwise convolution processes `x`, `B`, and `C` concatenated:
-    /// `d_inner` channels for x, and `ngroups · state_rank` channels each for
-    /// B and C.
-    pub fn conv_dim(&self) -> usize {
-        self.d_inner() + 2 * self.ngroups * self.state_rank
+    /// The block spec of this config: the sizes and the settings of the block,
+    /// apart from its parameters. It runs each check of [`Self::init`], in the
+    /// same order.
+    pub fn spec(&self) -> Mamba2Spec {
+        let d_inner = self.d_inner();
+        let nheads = self.nheads();
+
+        assert!(self.per_head_dim > 0, "per_head_dim must be positive");
+        assert_eq!(
+            nheads * self.per_head_dim,
+            d_inner,
+            "d_inner must be divisible by per_head_dim"
+        );
+        assert_eq!(
+            nheads % self.ngroups,
+            0,
+            "nheads must be divisible by ngroups"
+        );
+        // A must be negative (a decaying system). `init` draws its magnitude
+        // from `a_init_range`.
+        assert!(
+            self.a_init_range.0 > 0.0,
+            "a_init_range lower bound must be > 0"
+        );
+        assert!(
+            self.a_init_range.0 < self.a_init_range.1,
+            "a_init_range must satisfy lo < hi"
+        );
+
+        Mamba2Spec {
+            nheads,
+            per_head_dim: self.per_head_dim,
+            state_rank: self.state_rank,
+            ngroups: self.ngroups,
+            conv_kernel: self.conv_kernel,
+            dt_limit: self.dt_limit,
+            untied: self.untied.clone(),
+        }
     }
 
     /// The block's 2-D weights Muon may own, and their sub-projections.
@@ -428,18 +466,19 @@ impl Mamba2Config {
     #[cfg(feature = "optim")]
     pub fn muon_projections(&self) -> Vec<burn_stack::optim::ProjSpec> {
         use burn_stack::optim::{ProjSpec, SubProjection as Sub};
-        let d_inner = self.d_inner();
-        let bc = self.ngroups * self.state_rank;
+        let spec = self.spec();
+        let d_inner = spec.d_inner();
+        let bc = spec.ngroups * spec.state_rank;
         let head = vec![
             Sub::muon("z", d_inner),
             Sub::muon("x", d_inner),
             Sub::muon("b", bc),
             Sub::muon("c", bc),
         ];
-        let tail = vec![Sub::adamw("dt", self.nheads())];
+        let tail = vec![Sub::adamw("dt", spec.d_in_proj_tail())];
         // Split off, the Δ sub-projection is its own weight, one copy per
         // application.
-        let in_proj = match self.untied.contains(&Mamba2Untied::InProjTail) {
+        let in_proj = match spec.untied.contains(&Mamba2Untied::InProjTail) {
             true => vec![
                 ProjSpec::block("in_proj.weight", head),
                 ProjSpec::block("in_proj_tail.weight", tail).tiled(),
@@ -461,23 +500,12 @@ impl Mamba2Config {
     /// applications tiles each parameter of [`Mamba2::untied_params`] (see
     /// [`burn_stack::utils::untied`]).
     pub fn init(&self, device: &Device) -> Mamba2 {
-        let d_inner = self.d_inner();
-        let nheads = self.nheads();
-        let conv_dim = self.conv_dim();
+        let spec = self.spec();
+        let d_inner = spec.d_inner();
+        let nheads = spec.nheads;
+        let conv_dim = spec.conv_dim();
 
-        assert!(self.per_head_dim > 0, "per_head_dim must be positive");
-        assert_eq!(
-            nheads * self.per_head_dim,
-            d_inner,
-            "d_inner must be divisible by per_head_dim"
-        );
-        assert_eq!(
-            nheads % self.ngroups,
-            0,
-            "nheads must be divisible by ngroups"
-        );
-
-        let unties = |part| self.untied.contains(&part);
+        let unties = |part| spec.untied.contains(&part);
 
         // Uniform initialiser matching PyTorch's default: U(-1/√fan_in, 1/√fan_in).
         let uniform_init = |fan_in: usize| {
@@ -491,15 +519,16 @@ impl Mamba2Config {
         // ── in_proj ──────────────────────────────────────────────────────────
         // Projects d_model → (z, xbc, dt_raw).
         // Size:  d_inner  +  conv_dim  +  nheads
-        let d_in_proj_out = d_inner + conv_dim + nheads;
+        let d_in_proj_out = spec.d_in_proj();
         // Untied, the Δ sub-projection is a `Linear` of its own.
         let split_tail = unties(Mamba2Untied::InProjTail);
-        let in_proj = LinearConfig::new(self.d_model, d_in_proj_out - if split_tail { nheads } else { 0 })
+        let d_in_proj_tail = spec.d_in_proj_tail();
+        let in_proj = LinearConfig::new(self.d_model, d_in_proj_out - if split_tail { d_in_proj_tail } else { 0 })
             .with_bias(self.has_proj_bias)
             .with_initializer(uniform_init(self.d_model))
             .init(device);
         let in_proj_tail = split_tail.then(|| {
-            LinearConfig::new(self.d_model, nheads)
+            LinearConfig::new(self.d_model, d_in_proj_tail)
                 .with_bias(self.has_proj_bias)
                 .with_initializer(uniform_init(self.d_model))
                 .init(device)
@@ -537,15 +566,7 @@ impl Mamba2Config {
         // ── a_log ─────────────────────────────────────────────────────────────
         // A must be negative (a decaying system). The block stores
         // a_log = log(|A|) and computes A = -exp(a_log) at runtime, so A < 0
-        // always.
-        assert!(
-            self.a_init_range.0 > 0.0,
-            "a_init_range lower bound must be > 0"
-        );
-        assert!(
-            self.a_init_range.0 < self.a_init_range.1,
-            "a_init_range must satisfy lo < hi"
-        );
+        // always. `spec()` checks `a_init_range`.
         let a_h = Tensor::random(
             [nheads],
             burn::tensor::Distribution::Uniform(self.a_init_range.0, self.a_init_range.1),
@@ -566,20 +587,19 @@ impl Mamba2Config {
             .with_initializer(uniform_init(d_inner))
             .init(device);
 
-        Mamba2 {
+        let block = Mamba2 {
             in_proj,
             in_proj_tail,
             conv1d,
             dt_bias_h,
-            dt_limit: self.dt_limit,
             a_log_h,
             d_h,
             norm,
             out_proj,
-            state_rank: self.state_rank,
-            ngroups: self.ngroups,
-            untied: self.untied.clone(),
-        }
+            spec,
+        };
+        block.check_spec();
+        block
     }
 }
 
@@ -671,18 +691,17 @@ impl Mamba2 {
         pad_bs: Option<Tensor<2, Bool>>,
         reset_bs: Option<Tensor<2, Bool>>,
     ) -> (Tensor<3>, Mamba2Cache) {
+        self.check_spec();
         let [batch, sequence, _d_model] = input_bsm.dims();
         let d_inner = self.d_inner();
-        let ngroups = self.ngroups;
+        let ngroups = self.spec.ngroups;
         let nheads = self.nheads();
         let per_head_dim = self.per_head_dim();
-        let conv_dim = self.conv_dim();
-        let state_rank = self.state_rank;
-        let [_conv_dim, _, conv_kernel] = self.conv1d.weight.dims();
+        let state_rank = self.spec.state_rank;
+        let (conv_dim, conv_kernel) = self.read_conv1d();
         // The width of `project_in` (with `in_proj_tail`, if Δ is untied).
-        let d_in_proj_out = d_inner + conv_dim + nheads;
+        let d_in_proj_out = self.spec.d_in_proj();
         let device = input_bsm.device();
-        assert_eq!(conv_dim, _conv_dim);
         assert_ne!(ngroups, 0);
         assert_eq!(nheads % ngroups, 0);
         assert!(sequence > 0, "sequence length must be at least 1");
@@ -845,7 +864,8 @@ impl Mamba2 {
         let dt_bias_11h = self.dt_bias_h.val().unsqueeze_dims(&[0, 1]);
         assert_eq!([1, 1, nheads], dt_bias_11h.dims());
 
-        let dt_bsh = softplus(dt_raw_bsh + dt_bias_11h).clamp(self.dt_limit.0, self.dt_limit.1);
+        let dt_limit = self.spec.dt_limit;
+        let dt_bsh = softplus(dt_raw_bsh + dt_bias_11h).clamp(dt_limit.0, dt_limit.1);
         // A padded position is the identity update the chunk padding below inserts.
         let dt_bsh = match &pad_bs {
             Some(pad_bs) => crate::padding::fill_padded(dt_bsh, pad_bs, 0.0),
@@ -970,7 +990,7 @@ impl Mamba2 {
         chunk_len: usize,
     ) -> Tensor<3> {
         let [batch, conv_dim, padded] = xbc_padded_bvS.dims();
-        let [_, _, conv_kernel] = self.conv1d.weight.dims();
+        let (_, conv_kernel) = self.read_conv1d();
         let sequence = padded - (conv_kernel - 1);
         let device = xbc_padded_bvS.device();
         let weight_vk = self.conv1d.weight.val().reshape([conv_dim, conv_kernel]);
@@ -1041,18 +1061,17 @@ mod step {
             input_bm: Tensor<2>,
             cache: Option<Mamba2Cache>,
         ) -> (Tensor<2>, Mamba2Cache) {
+            self.check_spec();
             let [batch, d_model] = input_bm.dims();
             let d_inner = self.d_inner();
-            let ngroups = self.ngroups;
+            let ngroups = self.spec.ngroups;
             let nheads = self.nheads();
             let per_head_dim = self.per_head_dim();
-            let conv_dim = self.conv_dim();
-            let state_rank = self.state_rank;
-            let [_conv_dim, _, conv_kernel] = self.conv1d.weight.dims();
+            let state_rank = self.spec.state_rank;
+            let (conv_dim, conv_kernel) = self.read_conv1d();
             // The width of `project_in` (with `in_proj_tail`, if Δ is untied).
-            let d_in_proj_out = d_inner + conv_dim + nheads;
+            let d_in_proj_out = self.spec.d_in_proj();
 
-            assert_eq!(conv_dim, _conv_dim);
             assert_eq!(nheads % ngroups, 0);
 
             let mut cache = cache.unwrap_or_else(|| self.zero_cache(batch, &input_bm.device()));
@@ -1133,7 +1152,8 @@ mod step {
             // Δₜ = softplus(dt_raw + dt_bias)
             let dt_bias_1h = self.dt_bias_h.val().unsqueeze_dim(0);
             assert_eq!([1, nheads], dt_bias_1h.dims());
-            let dt_bh = softplus(dt_raw_bh + dt_bias_1h).clamp(self.dt_limit.0, self.dt_limit.1);
+            let dt_limit = self.spec.dt_limit;
+            let dt_bh = softplus(dt_raw_bh + dt_bias_1h).clamp(dt_limit.0, dt_limit.1);
             assert_eq!([batch, nheads], dt_bh.dims());
 
             // A = -exp(a_log) < 0   (negative, decaying)
