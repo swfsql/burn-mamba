@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["cache","mamba2","prelude","scan_options","ssd"]};
+window.SIDEBAR_ITEMS = {"mod":["cache","mamba2","prelude","scan_options","spec","ssd"]};

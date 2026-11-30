@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["cache","double_ssd","helpers","in_proj_layout","mamba3","plant_frame","positive","prelude","product","quat_scan","rotation","scan_options","single_ssd","tap_pattern"]};
+window.SIDEBAR_ITEMS = {"mod":["cache","double_ssd","helpers","in_proj_layout","mamba3","plant_frame","positive","prelude","product","quat_scan","rotation","scan_options","single_ssd","spec","tap_pattern"]};

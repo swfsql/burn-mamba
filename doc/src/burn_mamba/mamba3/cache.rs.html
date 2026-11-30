@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/mamba3/cache.rs`."><title>cache.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-1e18a8e7.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="burn_mamba" data-themes="" data-resource-suffix="" data-rustdoc-version="1.102.0-nightly (6181cc4f0 2026-11-28)" data-channel="nightly" data-search-js="search-085293d4.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-419f3a3f.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">burn_mamba/mamba3/</div>cache.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! # The Mamba-3 cache
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/mamba3/cache.rs`."><title>cache.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-1e18a8e7.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="burn_mamba" data-themes="" data-resource-suffix="" data-rustdoc-version="1.102.0-nightly (2be539647 2026-11-29)" data-channel="nightly" data-search-js="search-085293d4.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-419f3a3f.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">burn_mamba/mamba3/</div>cache.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! # The Mamba-3 cache
 <a href=#2 id=2 data-nosnippet>2</a>//!
 <a href=#3 id=3 data-nosnippet>3</a>//! [`Mamba3Cache`] is the cache that one block keeps between calls. The caches
 <a href=#4 id=4 data-nosnippet>4</a>//! of a layer stack are a `Vec&lt;Mamba3Cache&gt;`, with one cache for each virtual
@@ -238,90 +238,94 @@
 <a href=#238 id=238 data-nosnippet>238</a>    /// a zero tap FIFO, the identity rotation and the fresh registers of the
 <a href=#239 id=239 data-nosnippet>239</a>    /// positive systems. A `forward` or a `step` without a cache starts from it, and
 <a href=#240 id=240 data-nosnippet>240</a>    /// so does each segment of a packed call without an origin. The shapes come
-<a href=#241 id=241 data-nosnippet>241</a>    /// from the block.
-<a href=#242 id=242 data-nosnippet>242</a>    </span><span class="kw">pub fn </span>zero_cache(<span class="kw-2">&amp;</span><span class="self">self</span>, batch: usize, device: <span class="kw-2">&amp;</span>Device) -&gt; Mamba3Cache {
-<a href=#243 id=243 data-nosnippet>243</a>        <span class="kw">let </span>ssm_bhpr = Tensor::zeros(
-<a href=#244 id=244 data-nosnippet>244</a>            [batch, <span class="self">self</span>.nheads(), <span class="self">self</span>.per_head_dim(), <span class="self">self</span>.state_rank],
-<a href=#245 id=245 data-nosnippet>245</a>            device,
-<a href=#246 id=246 data-nosnippet>246</a>        );
-<a href=#247 id=247 data-nosnippet>247</a>        <span class="kw">let </span>tap_fifo = <span class="self">self</span>.zero_tap_fifo(batch, device);
-<a href=#248 id=248 data-nosnippet>248</a>        <span class="kw">let </span>rotation = <span class="self">self</span>.zero_rotation_state(batch, device);
-<a href=#249 id=249 data-nosnippet>249</a>        <span class="kw">let </span>(log_precision_bh, tropical_bh) = <span class="self">self</span>.zero_positive_state(batch, device);
-<a href=#250 id=250 data-nosnippet>250</a>        <span class="kw">let </span>frame = Mamba3FrameCache { tap_fifo, rotation, log_precision_bh, tropical_bh };
-<a href=#251 id=251 data-nosnippet>251</a>        Mamba3Cache { ssm_bhpr, frame }
-<a href=#252 id=252 data-nosnippet>252</a>    }
-<a href=#253 id=253 data-nosnippet>253</a>
-<a href=#254 id=254 data-nosnippet>254</a>    <span class="doccomment">/// The zero cache of `batch` rows, with the state `state_hpr` in each row.
-<a href=#255 id=255 data-nosnippet>255</a>    /// It is the cache of a fresh sequence that starts from a learnable
-<a href=#256 id=256 data-nosnippet>256</a>    /// initial state `h₀`. The frame cache is that of [`Self::zero_cache`]:
-<a href=#257 id=257 data-nosnippet>257</a>    /// the tap FIFO, the rotation and the registers of the positive systems.
-<a href=#258 id=258 data-nosnippet>258</a>    ///
-<a href=#259 id=259 data-nosnippet>259</a>    /// `ssm_bhpr` is `state_hpr` broadcast over the rows. So the cache keeps
-<a href=#260 id=260 data-nosnippet>260</a>    /// the graph of `state_hpr`, and a gradient reaches it. The frame cache
-<a href=#261 id=261 data-nosnippet>261</a>    /// goes on `state_hpr.device()`. That device reports the autodiff context
-<a href=#262 id=262 data-nosnippet>262</a>    /// of `state_hpr`, so the frame cache takes that context
-<a href=#263 id=263 data-nosnippet>263</a>    /// (`../burn-stack/docs/burn/autodiff-semantics.md`, rule 1 and §2).
-<a href=#264 id=264 data-nosnippet>264</a>    ///
-<a href=#265 id=265 data-nosnippet>265</a>    /// # The recipe
-<a href=#266 id=266 data-nosnippet>266</a>    ///
-<a href=#267 id=267 data-nosnippet>267</a>    /// The block holds no initial state. The caller holds `h₀`, and gives it
-<a href=#268 id=268 data-nosnippet>268</a>    /// in a cache:
-<a href=#269 id=269 data-nosnippet>269</a>    ///
-<a href=#270 id=270 data-nosnippet>270</a>    /// 1. Hold `h₀` as a `Param&lt;Tensor&lt;3&gt;&gt;` of the module of the caller.
-<a href=#271 id=271 data-nosnippet>271</a>    /// 2. Build a cache with `cache_with_state(h0.val(), batch)`.
-<a href=#272 id=272 data-nosnippet>272</a>    /// 3. Give that cache as the `cache` of a call, for the start of each row.
-<a href=#273 id=273 data-nosnippet>273</a>    ///    Or give it as the `origin` of [`Self::forward_packed`], for the
-<a href=#274 id=274 data-nosnippet>274</a>    ///    start of each segment. Or give it as both.
-<a href=#275 id=275 data-nosnippet>275</a>    ///
-<a href=#276 id=276 data-nosnippet>276</a>    /// ```text
-<a href=#277 id=277 data-nosnippet>277</a>    /// let start = model.block.cache_with_state(model.h0.val(), batch);
-<a href=#278 id=278 data-nosnippet>278</a>    /// let (y, cache) = model.block.forward(x, Some(start), scan_options, None);
-<a href=#279 id=279 data-nosnippet>279</a>    /// ```
-<a href=#280 id=280 data-nosnippet>280</a>    ///
-<a href=#281 id=281 data-nosnippet>281</a>    /// The tensor decides whether `h₀` trains. A trainable tensor gets a
-<a href=#282 id=282 data-nosnippet>282</a>    /// gradient on every SSD path and on both pathways. A constant tensor
-<a href=#283 id=283 data-nosnippet>283</a>    /// gives a fixed start. No call adds `h₀` to a cache. So a cache that a
-<a href=#284 id=284 data-nosnippet>284</a>    /// call returns continues its sequence, in a `forward` and in a `step`.
-<a href=#285 id=285 data-nosnippet>285</a>    ///
-<a href=#286 id=286 data-nosnippet>286</a>    /// The rules of Burn for this tensor
-<a href=#287 id=287 data-nosnippet>287</a>    /// (`../burn-stack/docs/burn/autodiff-semantics.md`):
-<a href=#288 id=288 data-nosnippet>288</a>    ///
-<a href=#289 id=289 data-nosnippet>289</a>    /// - Hold `h₀` as a `Param&lt;Tensor&lt;3&gt;&gt;`, not as a plain `Tensor` field. A
-<a href=#290 id=290 data-nosnippet>290</a>    ///   plain field is a constant: no mapper, optimizer or record sees it
-<a href=#291 id=291 data-nosnippet>291</a>    ///   (§9.3, trap 4).
-<a href=#292 id=292 data-nosnippet>292</a>    /// - In training, build the cache from `h0.val()` in each step. Burn runs
-<a href=#293 id=293 data-nosnippet>293</a>    ///   one backward for each graph (rule 7, trap 11).
-<a href=#294 id=294 data-nosnippet>294</a>    /// - For a decode or an evaluation, use a plain device or `model.valid()`.
-<a href=#295 id=295 data-nosnippet>295</a>    ///   If not, each step depends on a trainable leaf, and the graph grows
-<a href=#296 id=296 data-nosnippet>296</a>    ///   with no limit (rule 6, trap 13).
-<a href=#297 id=297 data-nosnippet>297</a>    /// - A constant start is a plain tensor, or `x.without_autodiff()` (§10,
-<a href=#298 id=298 data-nosnippet>298</a>    ///   "A constant inside a tracked op"). A plain input of an op acts as a
-<a href=#299 id=299 data-nosnippet>299</a>    ///   constant (rule 2).
-<a href=#300 id=300 data-nosnippet>300</a>    /// - A trainable `h₀` has the checkpointing strategy of the block. If not,
-<a href=#301 id=301 data-nosnippet>301</a>    ///   the first op that mixes them panics (rule 2, trap 2). A `Param` of
-<a href=#302 id=302 data-nosnippet>302</a>    ///   the same model module gets the same `train`, `valid` and `fork` as
-<a href=#303 id=303 data-nosnippet>303</a>    ///   the block.
-<a href=#304 id=304 data-nosnippet>304</a>    ///
-<a href=#305 id=305 data-nosnippet>305</a>    /// # Shapes
-<a href=#306 id=306 data-nosnippet>306</a>    /// - `state_hpr` : `[nheads, per_head_dim, state_rank]`
-<a href=#307 id=307 data-nosnippet>307</a>    ///
-<a href=#308 id=308 data-nosnippet>308</a>    /// # Panics
-<a href=#309 id=309 data-nosnippet>309</a>    /// If `state_hpr` has another shape.
-<a href=#310 id=310 data-nosnippet>310</a>    </span><span class="kw">pub fn </span>cache_with_state(<span class="kw-2">&amp;</span><span class="self">self</span>, state_hpr: Tensor&lt;<span class="number">3</span>&gt;, batch: usize) -&gt; Mamba3Cache {
-<a href=#311 id=311 data-nosnippet>311</a>        <span class="kw">let </span>[nheads, per_head_dim, state_rank] = [<span class="self">self</span>.nheads(), <span class="self">self</span>.per_head_dim(), <span class="self">self</span>.state_rank];
-<a href=#312 id=312 data-nosnippet>312</a>        <span class="macro">assert_eq!</span>(
-<a href=#313 id=313 data-nosnippet>313</a>            [nheads, per_head_dim, state_rank],
-<a href=#314 id=314 data-nosnippet>314</a>            state_hpr.dims(),
-<a href=#315 id=315 data-nosnippet>315</a>            <span class="string">"state_hpr must have the shape [nheads, per_head_dim, state_rank]"
-<a href=#316 id=316 data-nosnippet>316</a>        </span>);
-<a href=#317 id=317 data-nosnippet>317</a>        <span class="kw">let </span>zero = <span class="self">self</span>.zero_cache(batch, <span class="kw-2">&amp;</span>state_hpr.device());
-<a href=#318 id=318 data-nosnippet>318</a>        <span class="kw">let </span>ssm_bhpr = state_hpr
-<a href=#319 id=319 data-nosnippet>319</a>            .unsqueeze_dim::&lt;<span class="number">4</span>&gt;(<span class="number">0</span>)
-<a href=#320 id=320 data-nosnippet>320</a>            .expand([batch, nheads, per_head_dim, state_rank]);
-<a href=#321 id=321 data-nosnippet>321</a>        Mamba3Cache { ssm_bhpr, ..zero }
-<a href=#322 id=322 data-nosnippet>322</a>    }
-<a href=#323 id=323 data-nosnippet>323</a>}
-<a href=#324 id=324 data-nosnippet>324</a>
-<a href=#325 id=325 data-nosnippet>325</a><span class="attr">#[cfg(all(test, feature = <span class="string">"_dev-test"</span>))]
-<a href=#326 id=326 data-nosnippet>326</a></span><span class="kw">mod </span>tests;
+<a href=#241 id=241 data-nosnippet>241</a>    /// from the block spec ([`Mamba3::spec`]).
+<a href=#242 id=242 data-nosnippet>242</a>    ///
+<a href=#243 id=243 data-nosnippet>243</a>    /// # Panics
+<a href=#244 id=244 data-nosnippet>244</a>    /// If the shape of a parameter that it reads differs from the spec, for
+<a href=#245 id=245 data-nosnippet>245</a>    /// example on a stored tiled block.
+<a href=#246 id=246 data-nosnippet>246</a>    </span><span class="kw">pub fn </span>zero_cache(<span class="kw-2">&amp;</span><span class="self">self</span>, batch: usize, device: <span class="kw-2">&amp;</span>Device) -&gt; Mamba3Cache {
+<a href=#247 id=247 data-nosnippet>247</a>        <span class="kw">let </span>ssm_bhpr = Tensor::zeros(
+<a href=#248 id=248 data-nosnippet>248</a>            [batch, <span class="self">self</span>.nheads(), <span class="self">self</span>.per_head_dim(), <span class="self">self</span>.spec.state_rank],
+<a href=#249 id=249 data-nosnippet>249</a>            device,
+<a href=#250 id=250 data-nosnippet>250</a>        );
+<a href=#251 id=251 data-nosnippet>251</a>        <span class="kw">let </span>tap_fifo = <span class="self">self</span>.zero_tap_fifo(batch, device);
+<a href=#252 id=252 data-nosnippet>252</a>        <span class="kw">let </span>rotation = <span class="self">self</span>.zero_rotation_state(batch, device);
+<a href=#253 id=253 data-nosnippet>253</a>        <span class="kw">let </span>(log_precision_bh, tropical_bh) = <span class="self">self</span>.zero_positive_state(batch, device);
+<a href=#254 id=254 data-nosnippet>254</a>        <span class="kw">let </span>frame = Mamba3FrameCache { tap_fifo, rotation, log_precision_bh, tropical_bh };
+<a href=#255 id=255 data-nosnippet>255</a>        Mamba3Cache { ssm_bhpr, frame }
+<a href=#256 id=256 data-nosnippet>256</a>    }
+<a href=#257 id=257 data-nosnippet>257</a>
+<a href=#258 id=258 data-nosnippet>258</a>    <span class="doccomment">/// The zero cache of `batch` rows, with the state `state_hpr` in each row.
+<a href=#259 id=259 data-nosnippet>259</a>    /// It is the cache of a fresh sequence that starts from a learnable
+<a href=#260 id=260 data-nosnippet>260</a>    /// initial state `h₀`. The frame cache is that of [`Self::zero_cache`]:
+<a href=#261 id=261 data-nosnippet>261</a>    /// the tap FIFO, the rotation and the registers of the positive systems.
+<a href=#262 id=262 data-nosnippet>262</a>    ///
+<a href=#263 id=263 data-nosnippet>263</a>    /// `ssm_bhpr` is `state_hpr` broadcast over the rows. So the cache keeps
+<a href=#264 id=264 data-nosnippet>264</a>    /// the graph of `state_hpr`, and a gradient reaches it. The frame cache
+<a href=#265 id=265 data-nosnippet>265</a>    /// goes on `state_hpr.device()`. That device reports the autodiff context
+<a href=#266 id=266 data-nosnippet>266</a>    /// of `state_hpr`, so the frame cache takes that context
+<a href=#267 id=267 data-nosnippet>267</a>    /// (`../burn-stack/docs/burn/autodiff-semantics.md`, rule 1 and §2).
+<a href=#268 id=268 data-nosnippet>268</a>    ///
+<a href=#269 id=269 data-nosnippet>269</a>    /// # The recipe
+<a href=#270 id=270 data-nosnippet>270</a>    ///
+<a href=#271 id=271 data-nosnippet>271</a>    /// The block holds no initial state. The caller holds `h₀`, and gives it
+<a href=#272 id=272 data-nosnippet>272</a>    /// in a cache:
+<a href=#273 id=273 data-nosnippet>273</a>    ///
+<a href=#274 id=274 data-nosnippet>274</a>    /// 1. Hold `h₀` as a `Param&lt;Tensor&lt;3&gt;&gt;` of the module of the caller.
+<a href=#275 id=275 data-nosnippet>275</a>    /// 2. Build a cache with `cache_with_state(h0.val(), batch)`.
+<a href=#276 id=276 data-nosnippet>276</a>    /// 3. Give that cache as the `cache` of a call, for the start of each row.
+<a href=#277 id=277 data-nosnippet>277</a>    ///    Or give it as the `origin` of [`Self::forward_packed`], for the
+<a href=#278 id=278 data-nosnippet>278</a>    ///    start of each segment. Or give it as both.
+<a href=#279 id=279 data-nosnippet>279</a>    ///
+<a href=#280 id=280 data-nosnippet>280</a>    /// ```text
+<a href=#281 id=281 data-nosnippet>281</a>    /// let start = model.block.cache_with_state(model.h0.val(), batch);
+<a href=#282 id=282 data-nosnippet>282</a>    /// let (y, cache) = model.block.forward(x, Some(start), scan_options, None);
+<a href=#283 id=283 data-nosnippet>283</a>    /// ```
+<a href=#284 id=284 data-nosnippet>284</a>    ///
+<a href=#285 id=285 data-nosnippet>285</a>    /// The tensor decides whether `h₀` trains. A trainable tensor gets a
+<a href=#286 id=286 data-nosnippet>286</a>    /// gradient on every SSD path and on both pathways. A constant tensor
+<a href=#287 id=287 data-nosnippet>287</a>    /// gives a fixed start. No call adds `h₀` to a cache. So a cache that a
+<a href=#288 id=288 data-nosnippet>288</a>    /// call returns continues its sequence, in a `forward` and in a `step`.
+<a href=#289 id=289 data-nosnippet>289</a>    ///
+<a href=#290 id=290 data-nosnippet>290</a>    /// The rules of Burn for this tensor
+<a href=#291 id=291 data-nosnippet>291</a>    /// (`../burn-stack/docs/burn/autodiff-semantics.md`):
+<a href=#292 id=292 data-nosnippet>292</a>    ///
+<a href=#293 id=293 data-nosnippet>293</a>    /// - Hold `h₀` as a `Param&lt;Tensor&lt;3&gt;&gt;`, not as a plain `Tensor` field. A
+<a href=#294 id=294 data-nosnippet>294</a>    ///   plain field is a constant: no mapper, optimizer or record sees it
+<a href=#295 id=295 data-nosnippet>295</a>    ///   (§9.3, trap 4).
+<a href=#296 id=296 data-nosnippet>296</a>    /// - In training, build the cache from `h0.val()` in each step. Burn runs
+<a href=#297 id=297 data-nosnippet>297</a>    ///   one backward for each graph (rule 7, trap 11).
+<a href=#298 id=298 data-nosnippet>298</a>    /// - For a decode or an evaluation, use a plain device or `model.valid()`.
+<a href=#299 id=299 data-nosnippet>299</a>    ///   If not, each step depends on a trainable leaf, and the graph grows
+<a href=#300 id=300 data-nosnippet>300</a>    ///   with no limit (rule 6, trap 13).
+<a href=#301 id=301 data-nosnippet>301</a>    /// - A constant start is a plain tensor, or `x.without_autodiff()` (§10,
+<a href=#302 id=302 data-nosnippet>302</a>    ///   "A constant inside a tracked op"). A plain input of an op acts as a
+<a href=#303 id=303 data-nosnippet>303</a>    ///   constant (rule 2).
+<a href=#304 id=304 data-nosnippet>304</a>    /// - A trainable `h₀` has the checkpointing strategy of the block. If not,
+<a href=#305 id=305 data-nosnippet>305</a>    ///   the first op that mixes them panics (rule 2, trap 2). A `Param` of
+<a href=#306 id=306 data-nosnippet>306</a>    ///   the same model module gets the same `train`, `valid` and `fork` as
+<a href=#307 id=307 data-nosnippet>307</a>    ///   the block.
+<a href=#308 id=308 data-nosnippet>308</a>    ///
+<a href=#309 id=309 data-nosnippet>309</a>    /// # Shapes
+<a href=#310 id=310 data-nosnippet>310</a>    /// - `state_hpr` : `[nheads, per_head_dim, state_rank]`
+<a href=#311 id=311 data-nosnippet>311</a>    ///
+<a href=#312 id=312 data-nosnippet>312</a>    /// # Panics
+<a href=#313 id=313 data-nosnippet>313</a>    /// If `state_hpr` has another shape.
+<a href=#314 id=314 data-nosnippet>314</a>    </span><span class="kw">pub fn </span>cache_with_state(<span class="kw-2">&amp;</span><span class="self">self</span>, state_hpr: Tensor&lt;<span class="number">3</span>&gt;, batch: usize) -&gt; Mamba3Cache {
+<a href=#315 id=315 data-nosnippet>315</a>        <span class="kw">let </span>[nheads, per_head_dim, state_rank] = [<span class="self">self</span>.nheads(), <span class="self">self</span>.per_head_dim(), <span class="self">self</span>.spec.state_rank];
+<a href=#316 id=316 data-nosnippet>316</a>        <span class="macro">assert_eq!</span>(
+<a href=#317 id=317 data-nosnippet>317</a>            [nheads, per_head_dim, state_rank],
+<a href=#318 id=318 data-nosnippet>318</a>            state_hpr.dims(),
+<a href=#319 id=319 data-nosnippet>319</a>            <span class="string">"state_hpr must have the shape [nheads, per_head_dim, state_rank]"
+<a href=#320 id=320 data-nosnippet>320</a>        </span>);
+<a href=#321 id=321 data-nosnippet>321</a>        <span class="kw">let </span>zero = <span class="self">self</span>.zero_cache(batch, <span class="kw-2">&amp;</span>state_hpr.device());
+<a href=#322 id=322 data-nosnippet>322</a>        <span class="kw">let </span>ssm_bhpr = state_hpr
+<a href=#323 id=323 data-nosnippet>323</a>            .unsqueeze_dim::&lt;<span class="number">4</span>&gt;(<span class="number">0</span>)
+<a href=#324 id=324 data-nosnippet>324</a>            .expand([batch, nheads, per_head_dim, state_rank]);
+<a href=#325 id=325 data-nosnippet>325</a>        Mamba3Cache { ssm_bhpr, ..zero }
+<a href=#326 id=326 data-nosnippet>326</a>    }
+<a href=#327 id=327 data-nosnippet>327</a>}
+<a href=#328 id=328 data-nosnippet>328</a>
+<a href=#329 id=329 data-nosnippet>329</a><span class="attr">#[cfg(all(test, feature = <span class="string">"_dev-test"</span>))]
+<a href=#330 id=330 data-nosnippet>330</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
