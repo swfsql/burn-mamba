@@ -6,7 +6,7 @@
 pub use crate::common::context::*;
 
 use crate::AppArgs;
-use crate::training::Run;
+use crate::training::Settings;
 use burn::prelude::*;
 use burn_mamba::prelude::{MambaVocabNet, MambaVocabNetConfig};
 
@@ -17,14 +17,14 @@ pub fn context_use(
     model_config: MambaVocabNetConfig,
     device: Device,
     app_args: &AppArgs,
-    run: &Run,
+    settings: &Settings,
     n_stories: usize,
     batch: usize,
 ) {
     let model: MambaVocabNet = app_args
         .load_model(&model_config, &device)
         .expect("no trained model in the artifacts directory. Run with --training first");
-    let logits_of = |x: Tensor<3, Int>| model.forward(x, None, run.scan_options.clone(), None, None).0;
+    let logits_of = |x: Tensor<3, Int>| model.forward(x, None, settings.scan_options.clone(), None, None).0;
     crate::common::context::context_use(&logits_of, &device, &app_args.artifacts_path, n_stories, batch);
 }
 
@@ -35,14 +35,14 @@ pub fn long_stories(
     model_config: MambaVocabNetConfig,
     device: Device,
     app_args: &AppArgs,
-    run: &Run,
+    settings: &Settings,
     valid_stories: usize,
     batch: usize,
 ) {
     let model: MambaVocabNet = app_args
         .load_model(&model_config, &device)
         .expect("no trained model in the artifacts directory. Run with --training first");
-    let logits_of = |x: Tensor<3, Int>| model.forward(x, None, run.scan_options.clone(), None, None).0;
+    let logits_of = |x: Tensor<3, Int>| model.forward(x, None, settings.scan_options.clone(), None, None).0;
     let artifacts = &app_args.artifacts_path;
     crate::common::long_stories::long_stories(&logits_of, &device, artifacts, valid_stories, batch);
 }

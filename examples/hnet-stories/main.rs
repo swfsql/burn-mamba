@@ -117,24 +117,25 @@ pub fn launch(app_args: &AppArgs) {
     app_args.save_training_config(&config);
     app_args.save_model_config(&model_config);
 
-    let run = training::Run::new(&model_config, &cli, app_args.capture());
+    let settings = training::Settings::new(&model_config, &cli, app_args.capture());
     cli.training_step_flags.start_profile();
 
     if app_args.training {
-        training::train(config.clone(), model_config.clone(), autodiff_device, app_args, run.clone());
+        let flags = &cli.training_step_flags;
+        training::train(config.clone(), model_config.clone(), autodiff_device, app_args, settings.clone(), flags);
     }
 
     if app_args.inference {
-        inference::infer(model_config.clone(), device.clone(), app_args, &run, &cli.prompting);
+        inference::infer(model_config.clone(), device.clone(), app_args, &settings, &cli.prompting);
     }
 
     if cli.context_use {
         let n_stories = cli.context_stories.unwrap_or(config.valid_stories);
-        inference::context_use(model_config.clone(), device.clone(), app_args, &run, n_stories, cli.context_batch);
+        inference::context_use(model_config.clone(), device.clone(), app_args, &settings, n_stories, cli.context_batch);
     }
 
     if cli.long_stories {
-        inference::long_stories(model_config, device, app_args, &run, config.valid_stories, cli.context_batch);
+        inference::long_stories(model_config, device, app_args, &settings, config.valid_stories, cli.context_batch);
     }
 
     if !app_args.inference && !app_args.training && !cli.context_use && !cli.long_stories {

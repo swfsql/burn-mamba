@@ -24,7 +24,7 @@
 use crate::AppArgs;
 use crate::dataset::{VOCAB, pair};
 use crate::model::HNetStoriesConfig;
-use crate::training::Run;
+use crate::training::Settings;
 use burn::prelude::*;
 use burn_mamba::prelude::MambaHNetVocabNet;
 use burn_stack::examples::tiny_stories::sample::decode;
@@ -42,14 +42,14 @@ pub fn context_use(
     model_config: HNetStoriesConfig,
     device: Device,
     app_args: &AppArgs,
-    run: &Run,
+    settings: &Settings,
     n_stories: usize,
     batch: usize,
 ) {
     let model: MambaHNetVocabNet = app_args
         .load_model(&model_config, &device)
         .expect("no trained model in the artifacts directory: train first (--training)");
-    let logits_of = |x: Tensor<3, Int>| model.forward_opened(x, run.scan_options.clone(), None).0;
+    let logits_of = |x: Tensor<3, Int>| model.forward_opened(x, settings.scan_options.clone(), None).0;
     crate::common::context::context_use(&logits_of, &device, &app_args.artifacts_path, n_stories, batch);
 }
 
@@ -61,14 +61,14 @@ pub fn long_stories(
     model_config: HNetStoriesConfig,
     device: Device,
     app_args: &AppArgs,
-    run: &Run,
+    settings: &Settings,
     valid_stories: usize,
     batch: usize,
 ) {
     let model: MambaHNetVocabNet = app_args
         .load_model(&model_config, &device)
         .expect("no trained model in the artifacts directory: train first (--training)");
-    let logits_of = |x: Tensor<3, Int>| model.forward_opened(x, run.scan_options.clone(), None).0;
+    let logits_of = |x: Tensor<3, Int>| model.forward_opened(x, settings.scan_options.clone(), None).0;
     let artifacts = &app_args.artifacts_path;
     crate::common::long_stories::long_stories(&logits_of, &device, artifacts, valid_stories, batch);
 }
@@ -102,12 +102,18 @@ pub struct Prompting {
 
 /// Load the trained H-Net and print one story per temperature, plus one
 /// continuation of each prompt.
-pub fn infer(model_config: HNetStoriesConfig, device: Device, app_args: &AppArgs, run: &Run, prompting: &Prompting) {
+pub fn infer(
+    model_config: HNetStoriesConfig,
+    device: Device,
+    app_args: &AppArgs,
+    settings: &Settings,
+    prompting: &Prompting,
+) {
     let model: MambaHNetVocabNet = app_args
         .load_model(&model_config, &device)
         .expect("no trained model in the artifacts directory: train first (--training)");
     for (i, &temperature) in TEMPERATURES.iter().enumerate() {
-        let story = generate(&model, run, &device, None, SAMPLE_CHARS, temperature, i as u64);
+        let story = generate(&model, settings, &device, None, SAMPLE_CHARS, temperature, i as u64);
         println!("--- story (temperature {temperature}) ---\n{story}\n");
     }
     let prompts: Vec<String> = match prompting.prompts.is_empty() {
@@ -117,7 +123,7 @@ pub fn infer(model_config: HNetStoriesConfig, device: Device, app_args: &AppArgs
     for (i, prompt) in prompts.iter().enumerate() {
         for c in 0..prompting.continuations {
             let seed = 100 + (i * prompting.continuations + c) as u64;
-            let text = generate(&model, run, &device, Some(prompt), SAMPLE_CHARS, prompting.temperature, seed);
+            let text = generate(&model, settings, &device, Some(prompt), SAMPLE_CHARS, prompting.temperature, seed);
             println!("--- continuation {c} of prompt {i} (temperature {}) ---\n{prompt}{text}\n", prompting.temperature);
         }
     }
@@ -128,7 +134,7 @@ pub fn infer(model_config: HNetStoriesConfig, device: Device, app_args: &AppArgs
 /// [`show_chunks`] under `--show-chunks`).
 pub fn generate(
     model: &MambaHNetVocabNet,
-    run: &Run,
+    settings: &Settings,
     device: &Device,
     prompt: Option<&str>,
     n_chars: usize,
@@ -138,15 +144,16 @@ pub fn generate(
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let prompt_tokens = prompt.map(|p| VOCAB.encode_cased(p)).unwrap_or_default();
     let (logits, caches) = match prompt {
-        None => model.prime(1, run.step_mode).expect("the network has no start embeddings. Pass a prompt."),
+        None => model.prime(1, settings.step_mode).expect("the network has no start embeddings. Pass a prompt."),
         Some(prompt) => {
             assert!(!prompt_tokens.is_empty(), "the prompt has no character inside the alphabet: {prompt:?}");
-            let (logits, caches, _) = model.forward_opened(tokens(&prompt_tokens, device), run.scan_options.clone(), None);
+            let (logits, caches, _) =
+                model.forward_opened(tokens(&prompt_tokens, device), settings.scan_options.clone(), None);
             let last = logits.dims()[1] - 1;
             (logits.narrow(1, last, 1).squeeze_dim::<2>(1), caches)
         }
     };
-    let capture = run.capture && run.step_mode == StepMode::Masked;
+    let capture = settings.capture && settings.step_mode == StepMode::Masked;
     // SAFETY: `step` reads only `model` (borrowed for the whole call) and its
     // arguments, so every buffer that a captured step reads stays the same.
     let text = unsafe {
@@ -160,13 +167,13 @@ pub fn generate(
             &mut rng,
             capture,
             |token, caches, _class| {
-                let (logits, caches, _) = model.step(token, Some(caches), run.step_mode);
+                let (logits, caches, _) = model.step(token, Some(caches), settings.step_mode);
                 (logits, caches)
             },
         )
     };
-    match run.show_chunks {
-        true => show_chunks(model, run, device, &prompt_tokens, &text),
+    match settings.show_chunks {
+        true => show_chunks(model, settings, device, &prompt_tokens, &text),
         false => text,
     }
 }
@@ -184,13 +191,19 @@ fn tokens(tokens: &[u8], device: &Device) -> Tensor<3, Int> {
 /// It runs one `forward_opened` over the start embeddings, the prompt and the
 /// text. Stage `s + 1` routes the positions where stage `s` started a chunk. So
 /// the depth of a character is the number of stages that start a chunk at it.
-pub fn show_chunks(model: &MambaHNetVocabNet, run: &Run, device: &Device, prompt_tokens: &[u8], text: &str) -> String {
+pub fn show_chunks(
+    model: &MambaHNetVocabNet,
+    settings: &Settings,
+    device: &Device,
+    prompt_tokens: &[u8],
+    text: &str,
+) -> String {
     let text_tokens = VOCAB.encode_cased(text);
     let all: Vec<u8> = prompt_tokens.iter().chain(&text_tokens).copied().collect();
     if all.is_empty() {
         return String::new();
     }
-    let (_, _, routing) = model.forward_opened(tokens(&all, device), run.scan_options.clone(), None);
+    let (_, _, routing) = model.forward_opened(tokens(&all, device), settings.scan_options.clone(), None);
     let n_start = model.n_start();
     // The positions (of the whole opened sequence) that each stage routes.
     let mut positions: Vec<usize> = (0..n_start + all.len()).collect();

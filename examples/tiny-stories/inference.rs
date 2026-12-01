@@ -34,7 +34,7 @@
 
 use crate::AppArgs;
 use crate::dataset::{VOCAB, pair};
-use crate::training::Run;
+use crate::training::Settings;
 use burn::prelude::*;
 use burn_mamba::prelude::{MambaCache, MambaVocabNet, MambaVocabNetConfig};
 use burn_stack::examples::tiny_stories::sample::{Prefill, decode};
@@ -77,7 +77,7 @@ pub fn infer(
     model_config: MambaVocabNetConfig,
     infer_device: Device,
     app_args: &AppArgs,
-    run: &Run,
+    settings: &Settings,
     prompting: &Prompting,
 ) {
     let model: MambaVocabNet = app_args
@@ -96,7 +96,7 @@ pub fn infer(
         let t = Instant::now();
         let text = generate(
             &model,
-            run,
+            settings,
             &infer_device,
             None,
             SAMPLE_CHARS,
@@ -117,7 +117,7 @@ pub fn infer(
     };
     // One prefill for every prompt: they share the opening of the latents and
     // (without `--eager`) one captured window.
-    let mut prefill = prefill(&model, run, &infer_device);
+    let mut prefill = prefill(&model, settings, &infer_device);
     // Each continuation has its own seed, after the seeds of the unprompted
     // stories.
     let mut seed = TEMPERATURES.len() as u64;
@@ -126,7 +126,7 @@ pub fn infer(
             let t = Instant::now();
             let text = generate(
                 &model,
-                run,
+                settings,
                 &infer_device,
                 Some(prompt),
                 SAMPLE_CHARS,
@@ -170,7 +170,7 @@ pub fn infer(
 #[allow(clippy::too_many_arguments)]
 pub fn generate(
     model: &MambaVocabNet,
-    run: &Run,
+    settings: &Settings,
     device: &Device,
     prompt: Option<&str>,
     n_chars: usize,
@@ -187,12 +187,12 @@ pub fn generate(
         );
         tokens
     });
-    let (logits, caches, class) = open(model, run, device, tokens.as_deref(), prefill);
+    let (logits, caches, class) = open(model, settings, device, tokens.as_deref(), prefill);
 
     // Decode: one `step` per character, against that same cache. After the
     // first few steps, it replays one recording, unless `--eager` is
     // set (or a class latent is still to come).
-    let capture = model.layers.only_start_latents() && run.capture;
+    let capture = model.layers.only_start_latents() && settings.capture;
     // Safety: the step reads only its arguments and `model`, which it borrows
     // for the whole call.
     unsafe {
@@ -223,7 +223,7 @@ pub fn generate(
 ///   the first character.
 fn open(
     model: &MambaVocabNet,
-    run: &Run,
+    settings: &Settings,
     device: &Device,
     prompt: Option<&[u8]>,
     prefill: Option<&mut Prefill<'_, Vec<MambaCache>>>,
@@ -256,7 +256,7 @@ fn open(
                     let input = Tensor::<1, Int>::from_ints(pairs.as_slice(), device)
                         .reshape([1, tokens.len(), 2]);
                     let (logits, caches) =
-                        model.forward(input, None, run.scan_options.clone(), Some(&mut class), None);
+                        model.forward(input, None, settings.scan_options.clone(), Some(&mut class), None);
                     let last = logits.dims()[1] - 1;
                     (logits.narrow(1, last, 1).squeeze_dim::<2>(1), Some(caches))
                 }
@@ -283,12 +283,12 @@ const PREFILL_WINDOW: usize = 256;
 /// A [`Prefill`] of `model` in windows of [`PREFILL_WINDOW`], captured unless
 /// `--eager`. Hold it across prompts: they share its opening and its
 /// recording.
-pub fn prefill<'a>(model: &'a MambaVocabNet, run: &Run, device: &Device) -> Prefill<'a, Vec<MambaCache>> {
-    let scan_options = run.scan_options.clone();
+pub fn prefill<'a>(model: &'a MambaVocabNet, settings: &Settings, device: &Device) -> Prefill<'a, Vec<MambaCache>> {
+    let scan_options = settings.scan_options.clone();
     // Safety: the window reads only its arguments, `model` (borrowed for as long
     // as the prefill lives), and `scan_options`, which it owns.
     unsafe {
-        Prefill::new(device, PREFILL_WINDOW, run.capture, move |x, caches, pad, class| {
+        Prefill::new(device, PREFILL_WINDOW, settings.capture, move |x, caches, pad, class| {
             model.forward(x, Some(caches), scan_options.clone(), Some(class), Some(pad))
         })
     }

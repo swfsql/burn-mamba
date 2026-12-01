@@ -1,5 +1,5 @@
-//! The **shared-suffix contrast** (`--contrast K`): an auxiliary loss that
-//! trains the model to use the earlier part of a story.
+//! The **shared-suffix contrast** (`--contrast K`): the extra pass of a
+//! training step. It trains the model to use the earlier part of a story.
 //!
 //! At each training step, beside the packed LM batch, the [`Feed`] cuts `K`
 //! train stories into a prompt `P` and a continuation `C`. [`loss`] runs one
@@ -55,9 +55,11 @@
 //! right-padded to the longest prompt that the configuration allows, so no
 //! shape changes from one training step to the next (burn#5751).
 //!
-//! The training runs the contrast after the backward of the LM loss, with a
-//! backward of its own. The two gradients add up into one optimizer update. So
-//! the peak memory is that of the larger pass, not of their sum.
+//! The contrast is the extra pass of a training step
+//! ([`Settings`](crate::training::Settings) gives it to the LM loop, through
+//! [`Feed::pass`]). The loop runs it after the backward of the LM loss, with a
+//! backward of its own. The loop sums the two gradients into one optimizer
+//! update. So the peak memory is that of the larger pass, not of their sum.
 
 use crate::AppArgs;
 use crate::context::cased_log_probs;
@@ -585,8 +587,8 @@ impl ContrastBatch {
 /// The contrast loss of `batch` (see the module header) at the weight
 /// `weight` (`λ` at this training step). Under `--contrast-lm`, plus the LM loss of
 /// the own continuations. The LM term divides by `lm_positions`, the count of
-/// the positions of the LM window ([`lm_positions`]). Also returns the
-/// readouts of [`scored`].
+/// the positions of the LM window (batch size · window length). Also returns
+/// the readouts of [`scored`].
 pub fn loss(
     model: &MambaVocabNet,
     scan_options: &MambaScanOptions,
@@ -609,14 +611,6 @@ pub fn loss(
         total = total + own_kn.neg().sum().div_scalar(lm_positions as f64);
     }
     (total, readouts)
-}
-
-/// The count of the positions of the window `inputs` `[batch_size, seq_len, 2]`:
-/// `batch_size · seq_len`, without the axis of the (id, case flag) pair.
-/// [`loss`] divides its LM term by this count.
-pub fn lm_positions(inputs: &Tensor<3, Int>) -> usize {
-    let [batch_size, seq_len, _pair] = inputs.dims();
-    batch_size * seq_len
 }
 
 /// The log-probabilities `[K, n]` of the continuations of `batch`: row `i`
@@ -752,6 +746,10 @@ pub struct Feed {
     training_step: usize,
     /// `contrast.jsonl` in the artifacts directory: one line per training step.
     log: Option<std::fs::File>,
+    /// The readouts of the pass of the current training step, until
+    /// [`end_training_step`](Self::end_training_step). `None` when the pass
+    /// did not run.
+    readouts: Option<Tensor<1>>,
     /// The sums of the readouts since the last printed line, and their count.
     sums: [f64; 3],
     count: usize,
@@ -823,6 +821,7 @@ impl Feed {
             index: None,
             training_step,
             log,
+            readouts: None,
             sums: [0.0; 3],
             count: 0,
         }
@@ -934,14 +933,36 @@ impl Feed {
         }
     }
 
-    /// End the current training step. If the pass ran, log the readouts of
-    /// [`loss`] (this reads them from the device). Then move to the next
-    /// training step.
-    pub fn end_training_step(&mut self, readouts: Option<Tensor<1>>) {
+    /// The pass of the current training step: the loss of [`loss`] on the
+    /// next batch, at the weight of this training step. `None` when the pass
+    /// does not run ([`runs`](Self::runs)). `model` is the training network,
+    /// and `device` is the device of the batch. `lm_positions` is the count of
+    /// the positions of the LM window. The feed keeps the readouts until
+    /// [`end_training_step`](Self::end_training_step).
+    pub fn pass(
+        &mut self,
+        model: &MambaVocabNet,
+        scan_options: &MambaScanOptions,
+        device: &Device,
+        lm_positions: usize,
+    ) -> Option<Tensor<1>> {
+        if !self.runs() {
+            return None;
+        }
+        let batch = self.batch(device);
+        let weight = self.weight();
+        let (loss, readouts) = loss(model, scan_options, batch, &self.config, weight, lm_positions);
+        self.readouts = Some(readouts);
+        Some(loss)
+    }
+
+    /// End the current training step. If the pass ran, log its readouts (this
+    /// reads them from the device). Then move to the next training step.
+    pub fn end_training_step(&mut self) {
         let weight = self.weight();
         let training_step = self.training_step;
         self.training_step += 1;
-        let Some(readouts) = readouts else {
+        let Some(readouts) = self.readouts.take() else {
             return;
         };
         let values: Vec<f64> = readouts.into_data().try_into_vec_as().unwrap();

@@ -43,7 +43,7 @@ pub struct Cli {
     /// every chunkwise `forward`. The recalculated serial scan (the default)
     /// uses about 1/3 less vram than `Minimal`.
     pub scan_options: MambaScanOptions,
-    /// `--pack-align`: see `training::Run::pack_align`.
+    /// `--pack-align`: see `training::Settings::pack_align`.
     pub pack_align: Option<usize>,
     /// `--profile`, `--max-vram`, `--grad-checkpointing`.
     pub training_step_flags: TrainingStepFlags,

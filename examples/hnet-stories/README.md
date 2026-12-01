@@ -51,8 +51,10 @@ run keeps it:
   chunk toward `1/Nˢ` (`ratio_targets`, 4 characters per chunk at stage 0).
   Its weight is `ratio_weight`: `0.3`, ten times the reference value. Early
   in training, the router of a model this small can start almost no chunk.
-  The metrics report the next-character loss alone.
-  `-- --chunk-log N` prints the chunk ratio of each stage every `N` windows.
+  It is an extra loss: the backward adds it to the next-character loss. The
+  metrics report the next-character loss alone.
+  `-- --chunk-log N` prints the chunk ratio of each stage every `N` training
+  windows.
 - **A learning rate per stage.** Each stage trains at the rate of the
   LR schedule times `λˢ` (`lr_multipliers`). The default is the heuristic of the
   paper, normalised to `1` at the main stack. A stage sees more positions

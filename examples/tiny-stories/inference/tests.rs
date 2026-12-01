@@ -21,7 +21,7 @@ use super::{PREFILL_WINDOW, open, prefill};
 use crate::common::cli::{load_model, load_model_config};
 use crate::dataset::{FIRST_LETTER, UPPER, VOCAB, VOCAB_SIZE, pair};
 use crate::test_net::{N_LATENTS, tiny_net};
-use crate::training::Run;
+use crate::training::Settings;
 use burn::prelude::*;
 use burn_mamba::prelude::*;
 use burn_stack::examples::tiny_stories::sample::Prefill;
@@ -50,15 +50,13 @@ fn shifted_latents(net: &MambaVocabNet) -> MambaVocabNet {
     shifted
 }
 
-fn eager_run(chunk_len: Option<usize>) -> Run {
-    Run {
+fn eager_settings(chunk_len: Option<usize>) -> Settings {
+    Settings {
         scan_options: MambaScanOptions::Mamba3(
             Mamba3ScanOptions::new(SsdPath::SerialRecalculated).with_chunk_len(chunk_len),
         ),
         pack_align: None,
         capture: false,
-        max_vram_mib: None,
-        vram_cleanup_every: None,
     }
 }
 
@@ -106,7 +104,7 @@ fn bits(logits: &[Tensor<2>], targets: &[u8]) -> f64 {
 fn check_decode(
     net: &MambaVocabNet,
     shifted: &MambaVocabNet,
-    run: &Run,
+    settings: &Settings,
     device: &Device,
     windowed: &mut Prefill<'_, Vec<MambaCache>>,
     tokens: &[u8],
@@ -114,30 +112,30 @@ fn check_decode(
     tol: f32,
 ) -> (f64, f64) {
     let len = tokens.len();
-    let (logits, caches, class) = open(net, run, device, Some(tokens), Some(windowed));
+    let (logits, caches, class) = open(net, settings, device, Some(tokens), Some(windowed));
 
     // The definition: `prime` (the latents), then the prompt from its cache.
     let mut primed_class = ClassCursors::stream();
     let (_, primed) = net.prime(1, None, Some(&mut primed_class));
     assert!(primed.is_some(), "the Start latents leave a cache");
     let (want, _) =
-        net.forward(pairs(tokens, device), primed, run.scan_options.clone(), Some(&mut primed_class), None);
+        net.forward(pairs(tokens, device), primed, settings.scan_options.clone(), Some(&mut primed_class), None);
     let want = last(want);
     assert_close(logits.clone(), want.clone(), tol, &format!("length {len}: prefill vs prime + forward"));
 
     // The training splice: one forward with fresh cursors.
-    let (one_pass, one_pass_caches, one_pass_class) = open(net, run, device, Some(tokens), None);
+    let (one_pass, one_pass_caches, one_pass_class) = open(net, settings, device, Some(tokens), None);
     assert_close(one_pass, want.clone(), tol, &format!("length {len}: one pass vs prime + forward"));
 
     // Other latent values, other logits: the opening reads the latents.
-    let (moved, _, _) = open(shifted, run, device, Some(tokens), None);
+    let (moved, _, _) = open(shifted, settings, device, Some(tokens), None);
     let d = max_abs_diff(moved, want);
     assert!(d > dtype_tol(1e-2), "length {len}: shifted latents change the logits by {d} only");
 
     // The decode: teacher-forced steps after each opening, against one
     // `forward` over the prompt and the continuation.
     let whole = [tokens, continuation].concat();
-    let (all, _) = net.forward(pairs(&whole, device), None, run.scan_options.clone(), None, None);
+    let (all, _) = net.forward(pairs(&whole, device), None, settings.scan_options.clone(), None, None);
     // The positions of the latents come first, then one position per token.
     let lead = all.dims()[1] - whole.len();
     assert_eq!(lead, N_LATENTS, "one position per latent, then one per token");
@@ -171,10 +169,10 @@ fn the_latents_run_before_the_prompt() {
     device.seed(0);
     let net = tiny_net(&device);
     let shifted = shifted_latents(&net);
-    let run = eager_run(None);
+    let settings = eager_settings(None);
     assert!(net.layers.only_start_latents(), "the prefill path needs Start latents only");
     // One prefill across the prompts, as `infer` holds it.
-    let mut windowed = prefill(&net, &run, &device);
+    let mut windowed = prefill(&net, &settings, &device);
     // A cased token: every fourth letter is upper case.
     let cased = |i: usize, id: usize| {
         let id = id as u8;
@@ -185,7 +183,7 @@ fn the_latents_run_before_the_prompt() {
         let tokens: Vec<u8> = (0..len).map(|i| cased(i, (i * 5 + len * 3) % VOCAB_SIZE)).collect();
         let continuation: Vec<u8> =
             (0..CONTINUATION).map(|i| cased(i + 1, (i * 7 + len) % VOCAB_SIZE)).collect();
-        check_decode(&net, &shifted, &run, &device, &mut windowed, &tokens, &continuation, 1e-4);
+        check_decode(&net, &shifted, &settings, &device, &mut windowed, &tokens, &continuation, 1e-4);
     }
 }
 
@@ -216,12 +214,12 @@ fn a_checkpoint_decodes_as_it_scores() {
         load_model_config(&dir.join("model_config.json")).expect("a model config in the run");
     let net = load_model(&dir, &config, &device).expect("a model in the run");
     let shifted = shifted_latents(&net);
-    let run = eager_run(Some(128));
-    let mut windowed = prefill(&net, &run, &device);
+    let settings = eager_settings(Some(128));
+    let mut windowed = prefill(&net, &settings, &device);
     for (prompt, continuation) in CHECKPOINT_PROMPTS {
         let (tokens, continuation) = (VOCAB.encode_cased(prompt), VOCAB.encode_cased(continuation));
         let (decoded, scored) =
-            check_decode(&net, &shifted, &run, &device, &mut windowed, &tokens, &continuation, 1e-3);
+            check_decode(&net, &shifted, &settings, &device, &mut windowed, &tokens, &continuation, 1e-3);
         println!("continuation bits/char: decode {decoded:.4}, forward {scored:.4} | {prompt}");
     }
 }

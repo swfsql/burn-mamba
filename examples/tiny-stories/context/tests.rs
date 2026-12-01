@@ -9,7 +9,7 @@
 use super::{BATCH, Bits, remention_marks, score};
 use crate::dataset::{FIRST_LETTER, UPPER, VOCAB, VOCAB_SIZE, pair};
 use crate::test_net::tiny_net;
-use crate::training::Run;
+use crate::training::Settings;
 use burn::prelude::*;
 use burn::tensor::activation::log_softmax;
 use burn_mamba::prelude::*;
@@ -21,12 +21,10 @@ fn score_reads_the_rows_of_the_continuation() {
     let device = test_device();
     device.seed(0);
     let net = tiny_net(&device);
-    let run = Run {
+    let settings = Settings {
         scan_options: MambaScanOptions::Mamba3(Mamba3ScanOptions::new(SsdPath::SerialRecalculated)),
         pack_align: None,
         capture: false,
-        max_vram_mib: None,
-        vram_cleanup_every: None,
     };
     // Two batches, the second one partial.
     let (n, p, c, join) = (BATCH + 1, 5, 6, 2);
@@ -49,7 +47,7 @@ fn score_reads_the_rows_of_the_continuation() {
     let marks: Vec<Vec<Vec<bool>>> = (0..2)
         .map(|s| (0..n).map(|i| (0..c).map(|k| (i + k + s) % 3 == 0).collect()).collect())
         .collect();
-    let logits_of = |x: Tensor<3, Int>| net.forward(x, None, run.scan_options.clone(), None, None).0;
+    let logits_of = |x: Tensor<3, Int>| net.forward(x, None, settings.scan_options.clone(), None, None).0;
     let got = score(&logits_of, &device, &prompts, &continuations, join, BATCH, &pairings, &alphas, &marks);
 
     // The reference: the log-probabilities of the next character after
@@ -62,7 +60,7 @@ fn score_reads_the_rows_of_the_continuation() {
         } else {
             let pairs: Vec<i32> = tokens.iter().flat_map(|&t| pair(t)).collect();
             let x = Tensor::<1, Int>::from_ints(pairs.as_slice(), &device).reshape([1, tokens.len(), 2]);
-            let (logits, _) = net.forward(x, None, run.scan_options.clone(), None, None);
+            let (logits, _) = net.forward(x, None, settings.scan_options.clone(), None, None);
             let rows = logits.dims()[1];
             logits.narrow(1, rows - 1, 1).flatten::<2>(0, 1)
         };

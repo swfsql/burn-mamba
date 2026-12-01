@@ -47,7 +47,7 @@ pub use common::{
 pub mod cli;
 /// How much the trained LM uses the earlier part of a story (`--context-use`).
 pub mod context;
-/// The shared-suffix contrast, an auxiliary training loss (`--contrast`).
+/// The shared-suffix contrast, the extra pass of a training step (`--contrast`).
 pub mod contrast;
 /// Sampling from the trained LM.
 pub mod inference;
@@ -129,30 +129,30 @@ pub fn launch(app_args: &AppArgs) {
     app_args.save_training_config(&config);
     app_args.save_model_config(&model_config);
 
-    let run = training::Run {
+    let settings = training::Settings {
         scan_options: cli.scan_options,
         pack_align: cli.pack_align,
         capture: app_args.capture(),
-        max_vram_mib: cli.training_step_flags.max_vram_mib,
-        vram_cleanup_every: cli.training_step_flags.vram_cleanup_every,
     };
     cli.training_step_flags.start_profile();
 
     if app_args.training {
-        // The saved settings of the run, with the flags of this invocation.
+        // The saved contrast config of the artifacts, with the flags of this
+        // invocation.
         let contrast = contrast::ContrastConfig::resolve(&app_args.artifacts_path, &cli.contrast);
         training::train(
             config.clone(),
             model_config.clone(),
             autodiff_device,
             app_args,
-            run.clone(),
+            settings.clone(),
+            &cli.training_step_flags,
             contrast,
         );
     }
 
     if app_args.inference {
-        inference::infer(model_config.clone(), device.clone(), app_args, &run, &cli.prompting);
+        inference::infer(model_config.clone(), device.clone(), app_args, &settings, &cli.prompting);
     }
 
     if let Some(batches) = cli.contrast_eval {
@@ -160,7 +160,7 @@ pub fn launch(app_args: &AppArgs) {
             model_config.clone(),
             device.clone(),
             app_args,
-            &run.scan_options,
+            &settings.scan_options,
             &cli.contrast,
             config.train_stories,
             batches,
@@ -170,11 +170,11 @@ pub fn launch(app_args: &AppArgs) {
 
     if cli.context_use {
         let n_stories = cli.context_stories.unwrap_or(config.valid_stories);
-        context::context_use(model_config.clone(), device.clone(), app_args, &run, n_stories, cli.context_batch);
+        context::context_use(model_config.clone(), device.clone(), app_args, &settings, n_stories, cli.context_batch);
     }
 
     if cli.long_stories {
-        context::long_stories(model_config, device, app_args, &run, config.valid_stories, cli.context_batch);
+        context::long_stories(model_config, device, app_args, &settings, config.valid_stories, cli.context_batch);
     }
 
     if !app_args.inference
