@@ -1,13 +1,14 @@
-//! The cut kinds, the bounds of a cut, and [`loss`] against a reference. The
-//! reference runs each pair as one `forward` over `concat(P, C)`, with no
-//! cache, no padding and no roll. It builds the loss with other ops (`cumsum`,
-//! a softplus). The values and the gradient of the embedding must agree. So
-//! the gradient of the split passes reaches the prompts through the caches
-//! (the check fails with detached caches).
+//! The cut kinds, the bounds of a cut, the count of the positions of a window
+//! ([`lm_positions`]), and [`loss`] against a reference. The reference runs
+//! each pair as one `forward` over `concat(P, C)`, with no cache, no padding
+//! and no roll. It builds the loss with other ops (`cumsum`, a softplus). The
+//! values and the gradient of the embedding must agree. So the gradient of the
+//! split passes reaches the prompts through the caches (the check fails with
+//! detached caches).
 
 use super::{
-    ContrastBatch, ContrastConfig, Cut, WordIndex, cut, loss, pair_log_probs, profiled_pair_log_probs, scored,
-    shuffle_sentences,
+    ContrastBatch, ContrastConfig, Cut, WordIndex, cut, lm_positions, loss, pair_log_probs, profiled_pair_log_probs,
+    scored, shuffle_sentences,
 };
 use crate::dataset::{FIRST_LETTER, UPPER, VOCAB, VOCAB_SIZE, pair};
 use crate::test_net::tiny_net;
@@ -334,6 +335,14 @@ fn weight_is_zero_then_ramps() {
     assert_eq!([at(140), at(10_000)], [0.8, 0.8]);
     let step = ContrastConfig::new().with_weight(0.8).with_start(100).with_ramp(0);
     assert_eq!([step.weight_at(99), step.weight_at(100)], [0.0, 0.8]);
+}
+
+/// A window of 2 rows of 5 (id, case flag) pairs has 10 positions: the axis of
+/// the pair does not count.
+#[test]
+fn lm_positions_skip_the_axis_of_the_pair() {
+    let inputs = Tensor::<3, Int>::zeros([2, 5, 2], &test_device());
+    assert_eq!(lm_positions(&inputs), 10);
 }
 
 /// Makes every float parameter a leaf of the autodiff graph again. The noise

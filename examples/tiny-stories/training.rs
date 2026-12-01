@@ -208,8 +208,8 @@ impl LmModel for Wrap {
         if self.1.max_vram_mib.is_some() {
             vram::cleanup(&device, TRAIN_WINDOWS.fetch_add(1, Ordering::Relaxed), self.1.vram_cleanup_every);
         }
-        // The positions of the batch: a constant of the run for packed rows.
-        let lm_positions = batch.inputs.dims().iter().product::<usize>();
+        // The positions of the window: a constant of the run for packed rows.
+        let lm_positions = contrast::lm_positions(&batch.inputs);
         let t0 = prof::window_start();
         let (pre_metrics, caches) = self.forward_lm(batch, caches, class);
         let t1 = prof::mark(&device);

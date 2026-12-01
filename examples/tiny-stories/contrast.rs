@@ -584,8 +584,9 @@ impl ContrastBatch {
 
 /// The contrast loss of `batch` (see the module header) at the weight
 /// `weight` (`λ` at this training step). Under `--contrast-lm`, plus the LM loss of
-/// the own continuations. The LM term divides by `lm_positions`, the
-/// positions of the packed batch. Also returns the readouts of [`scored`].
+/// the own continuations. The LM term divides by `lm_positions`, the count of
+/// the positions of the LM window ([`lm_positions`]). Also returns the
+/// readouts of [`scored`].
 pub fn loss(
     model: &MambaVocabNet,
     scan_options: &MambaScanOptions,
@@ -608,6 +609,14 @@ pub fn loss(
         total = total + own_kn.neg().sum().div_scalar(lm_positions as f64);
     }
     (total, readouts)
+}
+
+/// The count of the positions of the window `inputs` `[batch_size, seq_len, 2]`:
+/// `batch_size · seq_len`, without the axis of the (id, case flag) pair.
+/// [`loss`] divides its LM term by this count.
+pub fn lm_positions(inputs: &Tensor<3, Int>) -> usize {
+    let [batch_size, seq_len, _pair] = inputs.dims();
+    batch_size * seq_len
 }
 
 /// The log-probabilities `[K, n]` of the continuations of `batch`: row `i`
