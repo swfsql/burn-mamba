@@ -9,6 +9,7 @@ Issues and specs for this repo are markdown files in `.scratch/`.
 - Each implementation ticket is one file: `.scratch/<feature-slug>/issues/<NN>-<slug>.md`. The numbers start at `01`. Never put all the tickets in one combined file.
 - A `Status:` line near the top of each issue file records the triage state. `triage-labels.md` gives the role strings.
 - Comments and conversation history go at the bottom of the file, under a `## Comments` heading.
+- An issue file has no line that says that an AI wrote a part of it. This rule holds also when a skill (for example the triage skill) asks for such a line. The commit trailer names the AI.
 
 ## When a skill says "publish to the issue tracker"
 
