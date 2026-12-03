@@ -1,9 +1,10 @@
-//! Tests of the Mamba blocks through the `Block` trait of burn-stack, and of
-//! what only Mamba needs.
+//! Tests of the Mamba blocks through the `Block` and `CausalBlock` traits of
+//! burn-stack, and of what only Mamba needs.
 //!
 //! burn-stack tests its containers with its reference block. Here,
 //! `block_contract` runs the block contracts of burn-stack on each block
-//! setting of this crate. The other files test what only Mamba needs:
+//! setting of this crate, and the contracts on `Block` on bidirectional blocks
+//! over these blocks. The other files test what only Mamba needs:
 //!
 //! - `block.rs`: the family enum [`MambaBlock`](crate::family::MambaBlock),
 //! - `config.rs`: the `{ shape, block }` configs,

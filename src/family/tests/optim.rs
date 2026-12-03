@@ -31,12 +31,15 @@ fn each_family_gives_a_fixed_count_of_muon_specs() {
         (
             "Mamba-3 in a `MambaBidiLayersConfig`",
             MambaBidiLayersConfig::new(
-                BidiShape::new(1, OutputMergeConfig::mean(1)),
-                MambaBlockConfig::Mamba3(
-                    Mamba3Config::new(32)
-                        .with_state_rank(16)
-                        .with_expand(2)
-                        .with_per_head_dim(16),
+                NetworkShape::new(1),
+                BidiBlockConfig::new(
+                    MambaBlockConfig::Mamba3(
+                        Mamba3Config::new(32)
+                            .with_state_rank(16)
+                            .with_expand(2)
+                            .with_per_head_dim(16),
+                    ),
+                    OutputMergeConfig::Mean,
                 ),
             )
             .muon_plan(),

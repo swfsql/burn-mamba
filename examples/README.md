@@ -127,11 +127,15 @@ Most examples use the lib-generic `MambaLatentNet` (configured by
 network: input and output projections (linear layers) around a generic
 `Layers<M>` stack, where `M` is `MambaBlock`, one enum over `Mamba1`, `Mamba2`
 and `Mamba3`. The token-based example (`tiny-stories`) uses `MambaVocabNet`
-(embedding → `Layers<M>` → LM head). `src/family/config.rs` implements
-`ModelConfigExt` (config → `Module`, plus the Muon plan) on those configs. Each
-config is the pair `{ shape, block }`: a shape from `burn-stack`, and a
-`MambaBlockConfig` that selects the family. Examples do not define their own
-network types.
+(embedding → `Layers<M>` → LM head). The bidirectional autoencoder
+(`mnist-ae`) uses two `MambaBidiLayers`. Each is a
+`Layers<BidiBlock<MambaBlock>>`, a layer stack of bidirectional blocks.
+
+`src/family/config.rs` implements `ModelConfigExt` (config → `Module`, plus the
+Muon plan) on those configs. Each config is the pair `{ shape, block }`: a shape
+from `burn-stack`, and a block config that selects the family. The block config
+is a `MambaBlockConfig`, or a `BidiBlockConfig` over a `MambaBlockConfig`.
+Examples do not define their own network types.
 
 ##### Optimizer
 

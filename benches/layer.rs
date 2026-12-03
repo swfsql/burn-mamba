@@ -396,7 +396,7 @@ fn run_step<M, B>(
     device: &Device,
     build: B,
 ) where
-    M: Block,
+    M: CausalBlock,
     B: Fn(&Device) -> M,
 {
     group.bench_function(name, |b| {

@@ -12,8 +12,9 @@
 //!
 //! ## Module families
 //!
-//! Each family has its own module and supplies one
-//! [`Block`](burn_stack::modules::Block):
+//! Each family has its own module and supplies one causal block. The block
+//! implements [`Block`](burn_stack::modules::Block) and
+//! [`CausalBlock`](burn_stack::modules::CausalBlock):
 //!
 //! - [`mamba1`] — the original selective SSM (conv1d + sequential selective
 //!   scan).
@@ -25,15 +26,17 @@
 //! The block-agnostic [`burn_stack`] crate holds everything around the block.
 //! It holds the Pre-LN [`Layer`](burn_stack::modules::Layer), the
 //! (virtual-)layer [`Layers`](burn_stack::modules::Layers) stack,
-//! bidirectional pairs and latent/vocab networks. It also holds multi-gate
+//! the bidirectional block [`BidiBlock`](burn_stack::modules::BidiBlock) and
+//! latent/vocab networks. It also holds multi-gate
 //! residuals, class tokens, LR and virtual-layer schedules, and the Muon
 //! parameter groups. The [`family`] module holds `MambaBlock`, one enum over
 //! the three blocks, which selects a family at run time.
 //!
 //! ## Two execution modes
 //!
-//! Every block, layer, and network has a parallel `forward()` (training and
-//! prompt prefill) and a recurrent `step()` (token-by-token decoding). A
+//! Every block of this crate, and each layer and network over it, has a
+//! parallel `forward()` (training and prompt prefill) and a recurrent `step()`
+//! (token-by-token decoding). A bidirectional stack has only the `forward()`. A
 //! `forward()` over a sequence equals `step()` unrolled token by token from the
 //! same initial cache. The test suites assert this parity on outputs, final
 //! cache, and gradients.
@@ -85,7 +88,9 @@ pub mod prelude {
     pub use crate::family::MambaScanOptions;
 
     // The block-generic composition layer (`burn-stack`).
-    pub use burn_stack::modules::{BidiShape, LatentShape, NetworkShape, VocabShape};
+    pub use burn_stack::modules::{
+        BidiBlockConfig, LatentShape, NetworkShape, OutputMergeConfig, VocabShape,
+    };
     pub use burn_stack::prelude::*;
 }
 

@@ -27,6 +27,11 @@ img[b,28,28,1] ─patchify→ [b,np,p²] ─in_proj+pos→ [b,np,d] ─enc(bidi)
 dec_in[b,np,d] = (1+scale(z))·pos + shift(z)  ─dec(bidi)→ [b,np,d] ─dec_out→ [b,np,p²] ─unpatchify→ logits[b,784]
 ```
 
+Each stack is a layer stack of bidirectional blocks (`MambaBidiLayers`). Each
+layer runs a straight pass and a reversed pass of Mamba-3 blocks, and merges
+their outputs with a `CatLinear` merge. A layer count of `model_config()` counts
+these layers. Each stack has 1 real layer, applied as 2 virtual layers.
+
 The block uses the `Quaternion4D` rotation. The loss is a binary cross-entropy
 reconstruction loss: the pixels are Bernoulli probabilities, and the model emits
 raw logits.
@@ -43,7 +48,7 @@ If the loss stalls, change one knob at a time. Each is one line in `model.rs`:
 - `--latents N` (default 16): the bottleneck width (try 128 for a sharper
   reconstruction).
 - `d_model`, the real layer counts and `n_virtual_layers` in `model_config()`.
-  `num_epochs` is in `main.rs`.
+  Each layer holds one bidirectional block. `num_epochs` is in `main.rs`.
 
 Training writes original-vs-reconstruction PNGs into
 `<artifacts>/epoch-{e}-batch-{b}/` at every small validation check (every 100

@@ -1564,16 +1564,14 @@ fn rotation_state_wrong_unwrap_panics() {
     let _ = a.quaternion();
 }
 
-/// The bidirectional wrapper must also run with the quaternion rotation. When
-/// the block is Quaternion4D, the wrapper defaults its caches to the double-ssd
-/// pathway (a straight + reversed double-ssd pass). So it does not panic on a
-/// single-ssd cache.
+/// A bidirectional stack also runs with the quaternion rotation. Its one
+/// layer holds a bidirectional block over two Mamba-3 blocks, one for the
+/// straight pass and one for the reversed pass.
 #[test]
 fn quaternion_bidi_forward_runs() {
     use crate::mamba3::mamba3::Mamba3Config;
     use crate::mamba3::scan_options::Mamba3ScanOptions;
-    use burn_stack::modules::BidiShape;
-    use burn_stack::modules::bidi::OutputMergeConfig;
+    use burn_stack::modules::{BidiBlockConfig, NetworkShape, OutputMergeConfig};
     use crate::family::{MambaBidiLayersConfig, MambaBlockConfig, MambaScanOptions};
     let device = test_device();
     let block = Mamba3Config::new(32)
@@ -1582,10 +1580,9 @@ fn quaternion_bidi_forward_runs() {
         .with_per_head_dim(8)
         .with_rotation_fraction(1.0)
         .with_rotation(RotationKind::Quaternion4D);
-    let n_real = 2; // one bidirectional pair
     let layers = MambaBidiLayersConfig::new(
-        BidiShape::new(n_real, OutputMergeConfig::mean(n_real)),
-        MambaBlockConfig::Mamba3(block),
+        NetworkShape::new(1),
+        BidiBlockConfig::new(MambaBlockConfig::Mamba3(block), OutputMergeConfig::Mean),
     )
     .init(&device);
 

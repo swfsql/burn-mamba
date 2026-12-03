@@ -275,10 +275,10 @@ src/
 └─ family/               the run-time family choice (ADR-0009)
    ├─ mod.rs             `MambaScanOptions`, why the MIMO tensors are not Muon matrices
    ├─ block.rs           `MambaBlock`, `MambaCache`, the network aliases
-   ├─ adapters.rs        `impl Block`/`BlockConfig` of each family
+   ├─ adapters.rs        `impl Block`/`CausalBlock`/`BlockConfig` of each family
    ├─ config.rs          `MambaBlockConfig`, the `{ shape, block }` configs
    ├─ cache_traversal.rs  the cache traversal (`CacheTensors`) of each family: the one list of the tensors (backend hop, captured steps)
-   └─ tests/             the block contracts on each block setting (`block_contract.rs`), the tests that only Mamba needs
+   └─ tests/             the block contracts on each block setting and bidirectional setting (`block_contract.rs`), the tests that only Mamba needs
       └─ spec.rs         the block spec of each family: a read on a stored tiled block, the full check of `in_proj`
 build.rs                 the `cube_backend` cfg (the cubecl `backend-*` features)
 benches/layer.rs         single-block benches, run by `bench.sh`/`kernels.sh`

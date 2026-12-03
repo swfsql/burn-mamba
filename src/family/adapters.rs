@@ -1,8 +1,9 @@
 //! The place where each family connects to the block-generic stack: `impl
-//! Block` and `impl BlockConfig`.
+//! Block`, `impl CausalBlock` and `impl BlockConfig`. Each Mamba block is a
+//! causal block, so it implements both block traits.
 //!
-//! A block always gets a cache. Each `Block` call gives `Some(cache)` to the
-//! family API. The backend hop of a cache follows from its cache traversal in
+//! A block always gets a cache. Each `Block` and `CausalBlock` call gives
+//! `Some(cache)` to the family API. The backend hop of a cache follows from its cache traversal in
 //! [`crate::family::cache_traversal`].
 //!
 //! Three trait methods have the name of an inherent method of their family:
@@ -13,7 +14,7 @@
 //! method, but it reads like an endless recursion.
 
 use burn::prelude::*;
-use burn_stack::modules::{Block, BlockConfig};
+use burn_stack::modules::{Block, BlockConfig, CausalBlock};
 use burn_stack::utils::UntiedParam;
 
 #[cfg(feature = "mamba1")]
@@ -35,14 +36,19 @@ mod impl_mamba1 {
         ) -> (Tensor<3>, Mamba1Cache) {
             self.forward(x, Some(cache), pad)
         }
-        fn block_step(&self, x: Tensor<2>, cache: Mamba1Cache) -> (Tensor<2>, Mamba1Cache) {
-            self.step(x, Some(cache))
-        }
         fn zero_cache(&self, batch: usize, device: &Device) -> Mamba1Cache {
             Mamba1::zero_cache(self, batch, device)
         }
         fn untied_params(&self) -> Vec<UntiedParam> {
             Mamba1::untied_params(self)
+        }
+    }
+
+    /// Mamba-1 takes no packed rows: the defaults of `block_forward_packed`
+    /// and `reset_align`.
+    impl CausalBlock for Mamba1 {
+        fn block_step(&self, x: Tensor<2>, cache: Mamba1Cache) -> (Tensor<2>, Mamba1Cache) {
+            self.step(x, Some(cache))
         }
     }
 
@@ -80,6 +86,18 @@ mod impl_mamba2 {
         ) -> (Tensor<3>, Mamba2Cache) {
             self.forward(x, Some(cache), options, pad)
         }
+        fn zero_cache(&self, batch: usize, device: &Device) -> Mamba2Cache {
+            Mamba2::zero_cache(self, batch, device)
+        }
+        fn untied_params(&self) -> Vec<UntiedParam> {
+            Mamba2::untied_params(self)
+        }
+    }
+
+    impl CausalBlock for Mamba2 {
+        fn block_step(&self, x: Tensor<2>, cache: Mamba2Cache) -> (Tensor<2>, Mamba2Cache) {
+            self.step(x, Some(cache))
+        }
         /// A reset only at a chunk start (see [`crate::packing`]).
         fn block_forward_packed(
             &self,
@@ -99,15 +117,6 @@ mod impl_mamba2 {
             } else {
                 Some(options.chunk_len_or_optimal(self.spec.state_rank, self.per_head_dim()))
             }
-        }
-        fn block_step(&self, x: Tensor<2>, cache: Mamba2Cache) -> (Tensor<2>, Mamba2Cache) {
-            self.step(x, Some(cache))
-        }
-        fn zero_cache(&self, batch: usize, device: &Device) -> Mamba2Cache {
-            Mamba2::zero_cache(self, batch, device)
-        }
-        fn untied_params(&self) -> Vec<UntiedParam> {
-            Mamba2::untied_params(self)
         }
     }
 
@@ -145,6 +154,18 @@ mod impl_mamba3 {
         ) -> (Tensor<3>, Mamba3Cache) {
             self.forward(x, Some(cache), options, pad)
         }
+        fn zero_cache(&self, batch: usize, device: &Device) -> Mamba3Cache {
+            Mamba3::zero_cache(self, batch, device)
+        }
+        fn untied_params(&self) -> Vec<UntiedParam> {
+            Mamba3::untied_params(self)
+        }
+    }
+
+    impl CausalBlock for Mamba3 {
+        fn block_step(&self, x: Tensor<2>, cache: Mamba3Cache) -> (Tensor<2>, Mamba3Cache) {
+            self.step(x, Some(cache))
+        }
         /// A reset only at a chunk start: every `chunk_len / micro_steps`
         /// tokens (see [`crate::packing`]).
         fn block_forward_packed(
@@ -165,15 +186,6 @@ mod impl_mamba3 {
             } else {
                 Some(crate::standard_ssd::chunk_tokens(options.chunk_len_or_optimal(self), self.spec.micro_steps))
             }
-        }
-        fn block_step(&self, x: Tensor<2>, cache: Mamba3Cache) -> (Tensor<2>, Mamba3Cache) {
-            self.step(x, Some(cache))
-        }
-        fn zero_cache(&self, batch: usize, device: &Device) -> Mamba3Cache {
-            Mamba3::zero_cache(self, batch, device)
-        }
-        fn untied_params(&self) -> Vec<UntiedParam> {
-            Mamba3::untied_params(self)
         }
     }
 

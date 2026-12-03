@@ -3,8 +3,9 @@
 Third-party projects select Mamba-1 and Mamba-2 at run time, although the
 examples of this repo use only Mamba-3. So all three families stay equally
 selectable, and low use in this repo is no reason to cut one. The run-time
-choice sits at the block: one enum over the three blocks fills `Block`, and the
-generic containers of burn-stack take it. Nothing about a network, a
+choice sits at the block: one enum over the three blocks fills `Block` and
+`CausalBlock`, and the generic containers of burn-stack take it. Nothing about a
+network, a
 bidirectional stack or an H-Net varies per family.
 
 ## Considered Options

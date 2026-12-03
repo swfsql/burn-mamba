@@ -106,30 +106,19 @@ fn vocab_net_config_survives_a_json_round_trip() {
     }
 }
 
+/// The block of the stack is a bidirectional block with the `CatLinear` merge
+/// and one inner block (`shared_block`).
 #[test]
 fn bidi_layers_config_survives_a_json_round_trip() {
     let device = test_device();
     for block in block_configs() {
-        let shape = BidiShape::new(2, OutputMergeConfig::cat_linear(2))
-            .with_n_virtual_layers(Some((4, BidiSchedule::StridedStretched)))
-            .with_ignore_first_residual(true)
-            .with_ignore_last_residual(true)
-            .with_class_latents(vec![ClassLatent::Middle])
-            .with_residuals(multi_gate())
-            .with_untied(vec![LayerUntied::Norm]);
-        let config = MambaBidiLayersConfig::new(shape, block);
+        let block = BidiBlockConfig::new(block, OutputMergeConfig::CatLinear).with_shared_block(true);
+        let config = MambaBidiLayersConfig::new(stack(), block);
         let parsed = json_round_trip(&config);
 
-        assert_eq!(parsed.shape.n_real_layers, 2);
-        assert_eq!(parsed.shape.outputs_merge.len(), 1);
-        assert!(matches!(
-            parsed.shape.n_virtual_layers,
-            Some((4, BidiSchedule::StridedStretched))
-        ));
-        assert!(parsed.shape.ignore_first_residual && parsed.shape.ignore_last_residual);
-        assert_eq!(parsed.shape.class_latents.len(), 1);
-        assert!(matches!(parsed.shape.residuals, ResidualsConfig::MultiGate { n_stream: 2, .. }));
-        assert_eq!(parsed.shape.untied.len(), 1);
+        assert_stack_knobs(&parsed.shape);
+        assert!(matches!(parsed.block.merge, OutputMergeConfig::CatLinear));
+        assert!(parsed.block.shared_block);
         assert_eq!(parsed.init(&device).num_params(), config.init(&device).num_params());
     }
 }

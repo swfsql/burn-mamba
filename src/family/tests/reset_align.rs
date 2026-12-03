@@ -1,6 +1,7 @@
-//! The reset alignment of each family (`Block::reset_align`). A block accepts a
-//! reset of a packed row only at a multiple of this value. Each expected value
-//! is a chunk length in tokens, computed by hand from the config of the test.
+//! The reset alignment of each family (`CausalBlock::reset_align`). A block
+//! accepts a reset of a packed row only at a multiple of this value. Each
+//! expected value is a chunk length in tokens, computed by hand from the config
+//! of the test.
 
 use crate::prelude::*;
 use burn_stack::utils::test_helpers::test_device;

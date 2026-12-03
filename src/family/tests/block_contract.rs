@@ -4,12 +4,21 @@
 //! proves "the Mamba blocks ⇒ block contracts". The module header of
 //! `burn_stack::block_contract` states each contract.
 //!
-//! Each test runs one contract on each block setting. It collects each
+//! The contracts are in two groups:
+//!
+//! - A contract on [`Block`] runs on each block setting and on each
+//!   bidirectional setting.
+//! - A contract on [`CausalBlock`] runs on each block setting. A
+//!   bidirectional block is not a causal block.
+//!
+//! Each test runs one contract on each setting of its group. It collects each
 //! failure with the name of its setting, and at the end it fails with all of
 //! them. So one failure hides no other. The name of a test is the name of its
 //! contract, and the panic of a contract also names the contract.
 //!
 //! ## The block settings
+//!
+//! Each block setting is a causal block:
 //!
 //! - Mamba-1.
 //! - Mamba-2 on each SSD path, and on the default scan options.
@@ -46,11 +55,20 @@
 //! `VerticalPlusHorizontalCarryOver` are the default pattern (see
 //! [`TapPattern`]). So their settings also set `micro_steps` to 2.
 //!
+//! ## The bidirectional settings
+//!
+//! Each bidirectional setting is a [`BidiBlockConfig`] over a [`MambaBlock`]
+//! setting above, with the scan options of that setting:
+//!
+//! - the setting of each enabled family, with the `CatLinear` merge,
+//! - the untied Mamba-3 setting, with `shared_block` and the `Mean` merge.
+//!
 //! ## The limits
 //!
-//! - `cache_traversal_moves_every_field` reads outputs, not fields. A field
-//!   that one more step does not change stays unseen. `capture.rs` compares
-//!   each field of the Mamba-3 cache directly.
+//! - `cache_traversal_moves_every_field` and
+//!   `cache_traversal_moves_every_field_in_the_step` read outputs, not fields.
+//!   A field that one more forward or step does not change stays unseen.
+//!   `capture.rs` compares each field of the Mamba-3 cache directly.
 
 #[cfg(feature = "mamba1")]
 use super::m1;
@@ -91,41 +109,53 @@ struct Setting<C: BlockConfig> {
     f32_tol: f32,
 }
 
-/// One block contract of burn-stack, for each block config.
-trait Contract {
+/// One block contract of burn-stack on [`Block`], for each block config.
+trait ContractOnBlock {
     fn run<C>(config: &C, options: Options<C>, f32_tol: f32)
     where
         C: BlockConfig + Clone,
         Options<C>: Clone;
 }
 
-/// One test for each contract. The test has the name of the contract, and it
-/// runs the contract on each block setting.
+/// One block contract of burn-stack on [`CausalBlock`], for each config of a
+/// causal block.
+trait ContractOnCausalBlock {
+    fn run<C>(config: &C, options: Options<C>, f32_tol: f32)
+    where
+        C: BlockConfig + Clone,
+        C::Block: CausalBlock,
+        Options<C>: Clone;
+}
+
+/// One test for each contract of a group. The test has the name of the
+/// contract. It runs the contract on each setting that `$on_settings` gives.
+/// `$bounds` holds the bound of the group on the block config `C`.
 macro_rules! contract_tests {
-    ($($(#[$attr:meta])* $contract:ident,)*) => {$(
+    (@one $group:ident, $on_settings:ident, [$($bound:tt)*], $(#[$attr:meta])* $contract:ident) => {
         $(#[$attr])*
         #[test]
         fn $contract() {
             struct ThisContract;
-            impl Contract for ThisContract {
+            impl $group for ThisContract {
                 fn run<C>(config: &C, options: Options<C>, f32_tol: f32)
                 where
                     C: BlockConfig + Clone,
                     Options<C>: Clone,
+                    $($bound)*
                 {
                     block_contract::$contract(config, options, f32_tol);
                 }
             }
-            on_each_setting::<ThisContract>();
+            $on_settings::<ThisContract>();
         }
+    };
+    ($group:ident, $on_settings:ident, $bounds:tt: $($(#[$attr:meta])* $contract:ident,)*) => {$(
+        contract_tests!(@one $group, $on_settings, $bounds, $(#[$attr])* $contract);
     )*};
 }
 
-contract_tests! {
-    forward_equals_step_unrolled,
-    forward_splits_into_windows_through_the_cache,
+contract_tests! { ContractOnBlock, on_each_setting, []:
     padded_rows_equal_each_row_alone,
-    packed_segments_equal_each_segment_alone,
     record_round_trip_keeps_the_block,
     json_round_trip_keeps_the_config,
     cache_traversal_moves_every_field,
@@ -137,30 +167,57 @@ contract_tests! {
     muon_projections_select_only_weights_of_the_block,
 }
 
-/// Run the contract `K` on each block setting. Panic at the end with each
-/// failure, if there are failures.
-fn on_each_setting<K: Contract>() {
-    let mut failures = Vec::new();
-    #[cfg(feature = "mamba1")]
-    run_on::<K, _>(mamba1_settings(), &mut failures);
-    #[cfg(feature = "mamba2")]
-    run_on::<K, _>(mamba2_settings(), &mut failures);
-    #[cfg(feature = "mamba3")]
-    run_on::<K, _>(mamba3_settings(), &mut failures);
-    run_on::<K, _>(mamba_block_settings(), &mut failures);
-    assert!(failures.is_empty(), "The contract fails on these block settings:\n{}", failures.join("\n"));
+contract_tests! { ContractOnCausalBlock, on_each_causal_setting, [C::Block: CausalBlock]:
+    forward_equals_step_unrolled,
+    forward_splits_into_windows_through_the_cache,
+    packed_segments_equal_each_segment_alone,
+    record_round_trip_keeps_the_block_in_the_step,
+    json_round_trip_keeps_the_config_in_the_step,
+    cache_traversal_moves_every_field_in_the_step,
+    untied_stack_equals_the_stack_of_its_application_views_in_the_step,
+    cut_keeps_the_outputs_and_the_caches_in_the_step,
 }
 
-/// Run the contract `K` on each setting of `settings`. Add each failure to
+/// Run the contract `K` on each block setting and on each bidirectional
+/// setting. Panic at the end with each failure, if there are failures.
+fn on_each_setting<K: ContractOnBlock>() {
+    let mut failures = Vec::new();
+    #[cfg(feature = "mamba1")]
+    run_on(mamba1_settings(), K::run, &mut failures);
+    #[cfg(feature = "mamba2")]
+    run_on(mamba2_settings(), K::run, &mut failures);
+    #[cfg(feature = "mamba3")]
+    run_on(mamba3_settings(), K::run, &mut failures);
+    run_on(mamba_block_settings(), K::run, &mut failures);
+    run_on(bidi_settings(), K::run, &mut failures);
+    assert_no_failure(failures);
+}
+
+/// Run the contract `K` on each block setting. Panic at the end with each
+/// failure, if there are failures.
+fn on_each_causal_setting<K: ContractOnCausalBlock>() {
+    let mut failures = Vec::new();
+    #[cfg(feature = "mamba1")]
+    run_on(mamba1_settings(), K::run, &mut failures);
+    #[cfg(feature = "mamba2")]
+    run_on(mamba2_settings(), K::run, &mut failures);
+    #[cfg(feature = "mamba3")]
+    run_on(mamba3_settings(), K::run, &mut failures);
+    run_on(mamba_block_settings(), K::run, &mut failures);
+    assert_no_failure(failures);
+}
+
+/// Panic with each failure, if there are failures.
+fn assert_no_failure(failures: Vec<String>) {
+    assert!(failures.is_empty(), "The contract fails on these settings:\n{}", failures.join("\n"));
+}
+
+/// Run a contract (`run`) on each setting of `settings`. Add each failure to
 /// `failures`, with the name of its setting.
-fn run_on<K: Contract, C>(settings: Vec<Setting<C>>, failures: &mut Vec<String>)
-where
-    C: BlockConfig + Clone,
-    Options<C>: Clone,
-{
+fn run_on<C: BlockConfig>(settings: Vec<Setting<C>>, run: fn(&C, Options<C>, f32), failures: &mut Vec<String>) {
     for setting in settings {
         let Setting { name, config, options, f32_tol } = setting;
-        let result = catch_unwind(AssertUnwindSafe(|| K::run(&config, options, f32_tol)));
+        let result = catch_unwind(AssertUnwindSafe(|| run(&config, options, f32_tol)));
         if let Err(payload) = result {
             failures.push(format!("- {name}: {}", panic_message(payload)));
         }
@@ -290,45 +347,92 @@ fn mamba3_settings() -> Vec<Setting<Mamba3Config>> {
     settings
 }
 
-/// [`MambaBlock`] over each enabled family, and over an untied Mamba-3 block.
-/// Each family has its own arm in each method of the enum, so each family has
-/// a setting. The untied setting checks that the enum gives the untied
-/// parameters of its block.
-fn mamba_block_settings() -> Vec<Setting<MambaBlockConfig>> {
-    // The label, the config, the scan options and the fp32 tolerance of each
-    // setting. The name of a setting is its label and its scan options.
-    let settings = vec![
+/// A [`MambaBlock`] setting. Its name is `label` and its scan options.
+fn mamba_block_setting(
+    label: &str,
+    config: MambaBlockConfig,
+    options: MambaScanOptions,
+    f32_tol: f32,
+) -> Setting<MambaBlockConfig> {
+    Setting { name: format!("{label}, {options:?}"), config, options, f32_tol }
+}
+
+/// [`MambaBlock`] over each enabled family, with the `SerialRecalculated`
+/// path for Mamba-2 and Mamba-3.
+fn mamba_block_families() -> Vec<Setting<MambaBlockConfig>> {
+    vec![
         #[cfg(feature = "mamba3")]
-        (
+        mamba_block_setting(
             "MambaBlock",
             MambaBlockConfig::Mamba3(m3()),
             MambaScanOptions::Mamba3(m3_scan_options(SsdPath::SerialRecalculated, &m3())),
             MAMBA3_TOL,
         ),
         #[cfg(feature = "mamba2")]
-        (
+        mamba_block_setting(
             "MambaBlock",
             MambaBlockConfig::Mamba2(m2()),
             MambaScanOptions::Mamba2(m2_scan_options(SsdPath::SerialRecalculated)),
             MAMBA2_TOL,
         ),
         #[cfg(feature = "mamba1")]
-        ("MambaBlock", MambaBlockConfig::Mamba1(m1()), MambaScanOptions::Mamba1, MAMBA1_TOL),
-        #[cfg(feature = "mamba3")]
-        (
-            "MambaBlock, untied",
-            MambaBlockConfig::Mamba3(m3().with_untied(vec![Mamba3Untied::DtBias, Mamba3Untied::D])),
-            MambaScanOptions::mamba3_default(),
-            MAMBA3_TOL,
-        ),
-    ];
+        mamba_block_setting("MambaBlock", MambaBlockConfig::Mamba1(m1()), MambaScanOptions::Mamba1, MAMBA1_TOL),
+    ]
+}
+
+/// [`MambaBlock`] over a Mamba-3 block that unties `DtBias` and `D`, on the
+/// default scan options.
+#[cfg(feature = "mamba3")]
+fn untied_mamba3_block() -> Setting<MambaBlockConfig> {
+    mamba_block_setting(
+        "MambaBlock, untied",
+        MambaBlockConfig::Mamba3(m3().with_untied(vec![Mamba3Untied::DtBias, Mamba3Untied::D])),
+        MambaScanOptions::mamba3_default(),
+        MAMBA3_TOL,
+    )
+}
+
+/// [`MambaBlock`] over each enabled family, and over an untied Mamba-3 block.
+/// Each family has its own arm in each method of the enum, so each family has
+/// a setting. The untied setting runs the untied contracts through the enum.
+/// These contracts return early when the enum gives no untied parameter. So
+/// they do not check that the enum gives the untied parameters of its block.
+fn mamba_block_settings() -> Vec<Setting<MambaBlockConfig>> {
+    let settings = mamba_block_families();
+    #[cfg(feature = "mamba3")]
+    let settings: Vec<_> = settings.into_iter().chain([untied_mamba3_block()]).collect();
     settings
+}
+
+/// The bidirectional settings: [`BidiBlockConfig`] over the [`MambaBlock`]
+/// settings. Each family has a setting with the `CatLinear` merge. The untied
+/// Mamba-3 block has a setting with `shared_block` and the `Mean` merge.
+fn bidi_settings() -> Vec<Setting<BidiBlockConfig<MambaBlockConfig>>> {
+    let cat_linear = |block: MambaBlockConfig| BidiBlockConfig::new(block, OutputMergeConfig::CatLinear);
+    let settings: Vec<_> = mamba_block_families()
         .into_iter()
-        .map(|(label, config, scan_options, f32_tol)| Setting {
-            name: format!("{label}, {scan_options:?}"),
-            config,
-            options: scan_options,
-            f32_tol,
-        })
-        .collect()
+        .map(|setting| setting.in_bidi_block("CatLinear", cat_linear))
+        .collect();
+    #[cfg(feature = "mamba3")]
+    let settings: Vec<_> = {
+        let shared_mean = |block: MambaBlockConfig| {
+            BidiBlockConfig::new(block, OutputMergeConfig::Mean).with_shared_block(true)
+        };
+        let shared = untied_mamba3_block().in_bidi_block("shared_block, Mean", shared_mean);
+        settings.into_iter().chain([shared]).collect()
+    };
+    settings
+}
+
+impl Setting<MambaBlockConfig> {
+    /// This setting with its block in the bidirectional block that `bidi`
+    /// gives. The name is `label` and the name of this setting.
+    fn in_bidi_block(
+        self,
+        label: &str,
+        bidi: impl FnOnce(MambaBlockConfig) -> BidiBlockConfig<MambaBlockConfig>,
+    ) -> Setting<BidiBlockConfig<MambaBlockConfig>> {
+        let Setting { name, config, options, f32_tol } = self;
+        Setting { name: format!("BidiBlock, {label}, over {name}"), config: bidi(config), options, f32_tol }
+    }
 }

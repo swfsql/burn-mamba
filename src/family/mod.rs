@@ -4,19 +4,24 @@
 //! layers and networks, but `M` is fixed at the type level. This module lets a
 //! caller choose the family at *run time*, and serialize that choice. The choice
 //! sits at the block: [`MambaBlock`] is one enum over the three blocks, and it
-//! fills `Block` (`docs/adr/0009-family-choice-at-the-block.md`). So the
-//! containers need no enum of their own.
+//! fills `Block` and `CausalBlock`
+//! (`docs/adr/0009-family-choice-at-the-block.md`). So the containers need no
+//! enum of their own.
 //!
 //! [`MambaLatentNet`], [`MambaVocabNet`], [`MambaBidiLayers`] and
 //! [`MambaHNetVocabNet`] are type aliases, and each has a `{ shape, block }`
-//! config in [`config`]. The caches of a layer stack are a `Vec<MambaCache>`,
-//! and [`MambaScanOptions`] is the `Options` of the enum. A cache or scan
-//! options of the wrong family panic.
+//! config in [`config`]. [`MambaBidiLayers`] is a layer stack of
+//! [`BidiBlock`](burn_stack::modules::BidiBlock)s over the enum, and its block
+//! config is a [`BidiBlockConfig`](burn_stack::modules::BidiBlockConfig) over a
+//! [`MambaBlockConfig`]. The caches of a layer stack are a `Vec<MambaCache>`,
+//! or a `Vec` of [`BidiCache`](burn_stack::modules::BidiCache)s in a
+//! bidirectional stack. [`MambaScanOptions`] is the `Options` of the enum. A
+//! cache or scan options of the wrong family panic.
 //!
 //! This is also where the three families meet the generic stack: the
-//! `impl Block for Mamba{1,2,3}` and `impl BlockConfig for Mamba{1,2,3}Config`
-//! blocks are in [`adapters`]. The cache traversal of each family is in
-//! [`cache_traversal`].
+//! `impl Block for Mamba{1,2,3}`, `impl CausalBlock for Mamba{1,2,3}` and
+//! `impl BlockConfig for Mamba{1,2,3}Config` blocks are in [`adapters`]. The
+//! cache traversal of each family is in [`cache_traversal`].
 //!
 //! ## Muon: why the 3-D tensors are not "stacked matrices"
 //!
@@ -56,7 +61,7 @@
 
 use burn::config::Config;
 
-/// The `Block` / `BlockConfig` impls of each family.
+/// The `Block` / `CausalBlock` / `BlockConfig` impls of each family.
 pub mod adapters;
 /// [`MambaBlock`], its cache, and the type aliases of the containers.
 #[cfg(any(feature = "mamba1", feature = "mamba2", feature = "mamba3"))]

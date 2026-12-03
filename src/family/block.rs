@@ -1,18 +1,22 @@
 //! The run-time family choice: one enum over the three blocks.
 //!
-//! [`MambaBlock`] fills [`Block`](burn_stack::modules::Block). So each generic
+//! [`MambaBlock`] fills [`Block`](burn_stack::modules::Block) and
+//! [`CausalBlock`](burn_stack::modules::CausalBlock). So each generic
 //! container of `burn-stack` takes it with no extra code, and
 //! [`MambaLatentNet`], [`MambaVocabNet`], [`MambaBidiLayers`] and
-//! [`MambaHNetVocabNet`] are only type aliases. A call panics when its cache or
-//! its scan options are of another family than the block.
+//! [`MambaHNetVocabNet`] are only type aliases. [`MambaBidiLayers`] is a layer
+//! stack of [`BidiBlock`](burn_stack::modules::BidiBlock)s over the enum. A
+//! call panics when its cache or its scan options are of another family than
+//! the block.
 //! `docs/adr/0009-family-choice-at-the-block.md` gives the consequences for the
 //! parameter paths, the caches and a mixed stack.
 
 use crate::family::MambaScanOptions;
 use burn::prelude::*;
-use burn_stack::modules::bidi::BidiLayers;
 use burn_stack::modules::hnet::HNetVocabNetwork;
-use burn_stack::modules::{Block, CacheTensors, LatentNetwork, TensorZip, VocabNetwork};
+use burn_stack::modules::{
+    BidiBlock, Block, CacheTensors, CausalBlock, LatentNetwork, Layers, TensorZip, VocabNetwork,
+};
 use burn_stack::utils::UntiedParam;
 
 #[cfg(feature = "mamba1")]
@@ -58,8 +62,9 @@ pub enum MambaCache {
 pub type MambaLatentNet = LatentNetwork<MambaBlock>;
 /// A vocab network over any family.
 pub type MambaVocabNet = VocabNetwork<MambaBlock>;
-/// A bidirectional stack over any family.
-pub type MambaBidiLayers = BidiLayers<MambaBlock>;
+/// A bidirectional stack over any family: a layer stack of bidirectional
+/// blocks. It has a forward and no step.
+pub type MambaBidiLayers = Layers<BidiBlock<MambaBlock>>;
 /// An H-Net vocab network. Its stages hold one family, and its main stack can
 /// hold another.
 pub type MambaHNetVocabNet = HNetVocabNetwork<MambaBlock, MambaBlock>;
@@ -153,6 +158,51 @@ impl Block for MambaBlock {
         }
     }
 
+    /// The zero cache of the family of the block, tagged with that family.
+    fn zero_cache(&self, batch: usize, device: &Device) -> MambaCache {
+        match self {
+            #[cfg(feature = "mamba1")]
+            Self::Mamba1(b) => MambaCache::Mamba1(Block::zero_cache(b, batch, device)),
+            #[cfg(feature = "mamba2")]
+            Self::Mamba2(b) => MambaCache::Mamba2(Block::zero_cache(b, batch, device)),
+            #[cfg(feature = "mamba3")]
+            Self::Mamba3(b) => MambaCache::Mamba3(Block::zero_cache(b, batch, device)),
+        }
+    }
+
+    fn untied_params(&self) -> Vec<UntiedParam> {
+        match self {
+            #[cfg(feature = "mamba1")]
+            Self::Mamba1(b) => Block::untied_params(b),
+            #[cfg(feature = "mamba2")]
+            Self::Mamba2(b) => Block::untied_params(b),
+            #[cfg(feature = "mamba3")]
+            Self::Mamba3(b) => Block::untied_params(b),
+        }
+    }
+}
+
+impl CausalBlock for MambaBlock {
+    fn block_step(&self, x: Tensor<2>, cache: MambaCache) -> (Tensor<2>, MambaCache) {
+        match self {
+            #[cfg(feature = "mamba1")]
+            Self::Mamba1(b) => {
+                let (y, c) = b.block_step(x, mamba1_cache(cache));
+                (y, MambaCache::Mamba1(c))
+            }
+            #[cfg(feature = "mamba2")]
+            Self::Mamba2(b) => {
+                let (y, c) = b.block_step(x, mamba2_cache(cache));
+                (y, MambaCache::Mamba2(c))
+            }
+            #[cfg(feature = "mamba3")]
+            Self::Mamba3(b) => {
+                let (y, c) = b.block_step(x, mamba3_cache(cache));
+                (y, MambaCache::Mamba3(c))
+            }
+        }
+    }
+
     fn block_forward_packed(
         &self,
         x: Tensor<3>,
@@ -205,49 +255,6 @@ impl Block for MambaBlock {
             Self::Mamba2(b) => b.reset_align(&mamba2_scan_options(options.clone())),
             #[cfg(feature = "mamba3")]
             Self::Mamba3(b) => b.reset_align(&mamba3_scan_options(options.clone())),
-        }
-    }
-
-    fn block_step(&self, x: Tensor<2>, cache: MambaCache) -> (Tensor<2>, MambaCache) {
-        match self {
-            #[cfg(feature = "mamba1")]
-            Self::Mamba1(b) => {
-                let (y, c) = b.block_step(x, mamba1_cache(cache));
-                (y, MambaCache::Mamba1(c))
-            }
-            #[cfg(feature = "mamba2")]
-            Self::Mamba2(b) => {
-                let (y, c) = b.block_step(x, mamba2_cache(cache));
-                (y, MambaCache::Mamba2(c))
-            }
-            #[cfg(feature = "mamba3")]
-            Self::Mamba3(b) => {
-                let (y, c) = b.block_step(x, mamba3_cache(cache));
-                (y, MambaCache::Mamba3(c))
-            }
-        }
-    }
-
-    /// The zero cache of the family of the block, tagged with that family.
-    fn zero_cache(&self, batch: usize, device: &Device) -> MambaCache {
-        match self {
-            #[cfg(feature = "mamba1")]
-            Self::Mamba1(b) => MambaCache::Mamba1(Block::zero_cache(b, batch, device)),
-            #[cfg(feature = "mamba2")]
-            Self::Mamba2(b) => MambaCache::Mamba2(Block::zero_cache(b, batch, device)),
-            #[cfg(feature = "mamba3")]
-            Self::Mamba3(b) => MambaCache::Mamba3(Block::zero_cache(b, batch, device)),
-        }
-    }
-
-    fn untied_params(&self) -> Vec<UntiedParam> {
-        match self {
-            #[cfg(feature = "mamba1")]
-            Self::Mamba1(b) => Block::untied_params(b),
-            #[cfg(feature = "mamba2")]
-            Self::Mamba2(b) => Block::untied_params(b),
-            #[cfg(feature = "mamba3")]
-            Self::Mamba3(b) => Block::untied_params(b),
         }
     }
 }

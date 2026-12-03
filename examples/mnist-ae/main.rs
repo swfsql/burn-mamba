@@ -9,6 +9,9 @@
 //! - The decoder reconstructs every patch in one parallel pass that **reads only
 //!   from `z`** (a learned positional query, FiLM-modulated by `z`).
 //!
+//! The encoder and the decoder are layer stacks of bidirectional blocks over
+//! Mamba-3 blocks. Each layer runs a straight pass and a reversed pass.
+//!
 //! See [`model`] for the architecture and the design rationale. This example is
 //! a work in progress: its sizes and hyperparameters are placeholders until a
 //! parameter search.

@@ -87,7 +87,9 @@ each kind buys.
   outputs and cache that it would give alone.
 - **Virtual layers**: many logical layers over a smaller set of shared weights,
   with a configurable layer schedule.
-- **Bidirectional stacks** for non-autoregressive tasks.
+- **Bidirectional stacks** for non-autoregressive tasks: a layer stack of
+  bidirectional blocks. Each block runs a straight pass and a reversed pass,
+  and merges their outputs.
 - **Class tokens / latents**: learnable class markers in the sequence. They
   land identically for any split of the sequence into `forward()` windows and
   `step()`s. `prime()` steps them without a user token.
@@ -161,12 +163,15 @@ fn main() {
 
 `Mamba1` and `Mamba3` have the same API (`Mamba1::forward` has no scan
 options argument). The generic containers of `burn-stack` (`Layer<M>`,
-`Layers<M>`, `LatentNetwork<M>`, `VocabNetwork<M>`, `BidiLayers<M>`) compose
-any of them.
-`MambaBlock` is one enum over the three blocks, and `MambaLatentNet`,
-`MambaVocabNet` and `MambaBidiLayers` are those containers over it. So they
-select the family at run time. See the [examples](#examples) for complete
-training and inference programs.
+`Layers<M>`, `LatentNetwork<M>`, `VocabNetwork<M>`) compose any of them.
+`BidiBlock<M>` is a bidirectional block over the blocks of one family, so a
+bidirectional stack is a `Layers<BidiBlock<M>>`. It has a `forward()` and no
+`step()`.
+
+`MambaBlock` is one enum over the three blocks. `MambaLatentNet` and
+`MambaVocabNet` are those containers over it, and `MambaBidiLayers` is a
+`Layers<BidiBlock<MambaBlock>>`. So they select the family at run time. See the
+[examples](#examples) for complete training and inference programs.
 
 ## Two execution modes
 

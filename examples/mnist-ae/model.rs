@@ -12,7 +12,9 @@
 //! This example is a work in progress. The sizes and hyperparameters in
 //! [`model_config`] are placeholders until a parameter search.
 //!
-//! Both halves are [`MambaBidiLayers`] stacks of Mamba-3 layers.
+//! Both halves are [`MambaBidiLayers`] stacks: layer stacks of bidirectional
+//! blocks over Mamba-3 blocks. Each layer runs a straight pass and a reversed
+//! pass, and merges their outputs.
 //!
 //! - **Encoder**: `patchify → enc_in_proj → +patch_pos → bidi stack → mean-pool →
 //!   enc_to_z`. `enc_to_z` projects the pooled summary to the small **latent**
@@ -38,12 +40,11 @@ use crate::common::model::ModelConfigExt;
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
-use burn_stack::modules::bidi::OutputMergeConfig;
 use burn_mamba::prelude::{
-    BidiShape, ClassLatent, Mamba3Config, Mamba3ScanOptions, Mamba3Untied, MambaBidiLayers,
-    MambaBidiLayersConfig, MambaBlockConfig, MambaScanOptions, RotationKind, SsdPath,
+    BidiBlockConfig, BlockConfig, ClassLatent, Mamba3Config, Mamba3ScanOptions, Mamba3Untied,
+    MambaBidiLayers, MambaBidiLayersConfig, MambaBlockConfig, MambaScanOptions, NetworkShape,
+    OutputMergeConfig, RotationKind, Schedule, SsdPath,
 };
-use burn_stack::utils::BidiSchedule;
 
 /// How the decoder conditions its per-position queries on the latent `z`.
 ///
@@ -199,14 +200,17 @@ pub struct AeConfig {
     pub d_model: usize,
     /// The latent bottleneck width: the configurable "number of latents".
     pub n_latent: usize,
-    /// Number of real (weight-bearing) encoder layers (even: bidi pairs).
+    /// Number of real (weight-bearing) encoder layers. Each layer holds one
+    /// bidirectional block: two Mamba-3 blocks, one for each pass.
     pub n_enc_layers: usize,
-    /// Number of real (weight-bearing) decoder layers (even: bidi pairs).
+    /// Number of real (weight-bearing) decoder layers. Each layer holds one
+    /// bidirectional block: two Mamba-3 blocks, one for each pass.
     pub n_dec_layers: usize,
     /// Virtual layers per stack: the logical depth, run over the real layers
-    /// with shared weights (must be even, `StridedStretched` layer schedule).
-    /// It adds depth and expressivity cheaply, without more parameters.
-    #[config(default = 6)]
+    /// with shared weights (`Stretched` layer schedule). Each virtual layer runs
+    /// one bidirectional block. It adds depth and expressivity cheaply, without
+    /// more parameters.
+    #[config(default = 3)]
     pub n_virtual_layers: usize,
     /// Shared Mamba-3 block config for both stacks.
     pub mamba_block: Mamba3Config,
@@ -219,6 +223,12 @@ pub struct AeConfig {
 }
 
 impl AeConfig {
+    /// The block of each layer of both stacks: a bidirectional block over two
+    /// `mamba_block` blocks, with the `CatLinear` merge.
+    fn stack_block(&self) -> BidiBlockConfig<MambaBlockConfig> {
+        BidiBlockConfig::new(MambaBlockConfig::Mamba3(self.mamba_block.clone()), OutputMergeConfig::CatLinear)
+    }
+
     /// Allocate and initialise the autoencoder on `device`.
     pub fn init(&self, device: &Device) -> AeModel {
         assert_eq!(
@@ -234,24 +244,24 @@ impl AeConfig {
         // The encoder carries any class latents (its summary readout). The
         // decoder reconstructs at patch resolution, so it has none.
         let enc_layers = MambaBidiLayersConfig::new(
-            BidiShape::new(self.n_enc_layers, OutputMergeConfig::cat_linear(self.n_enc_layers))
-                .with_n_virtual_layers(Some((self.n_virtual_layers, BidiSchedule::StridedStretched)))
-                // first input (before flip) is non-bidi
+            NetworkShape::new(self.n_enc_layers)
+                .with_n_virtual_layers(Some((self.n_virtual_layers, Schedule::Stretched)))
+                // first input is non-bidi
                 .with_ignore_first_residual(true)
                 // last output comes only from the state
                 .with_ignore_last_residual(true)
                 .with_class_latents(self.enc_class_latents.clone()),
-            MambaBlockConfig::Mamba3(self.mamba_block.clone()),
+            self.stack_block(),
         )
         .init(device);
         let dec_layers = MambaBidiLayersConfig::new(
-            BidiShape::new(self.n_dec_layers, OutputMergeConfig::cat_linear(self.n_dec_layers))
-                .with_n_virtual_layers(Some((self.n_virtual_layers, BidiSchedule::StridedStretched)))
-                // first input (before flip) is bidi
+            NetworkShape::new(self.n_dec_layers)
+                .with_n_virtual_layers(Some((self.n_virtual_layers, Schedule::Stretched)))
+                // first input is bidi
                 .with_ignore_first_residual(false)
                 // last output comes only from the state
                 .with_ignore_last_residual(true),
-            MambaBlockConfig::Mamba3(self.mamba_block.clone()),
+            self.stack_block(),
         )
         .init(device);
 
@@ -279,15 +289,12 @@ impl AeConfig {
 
 impl ModelConfigExt for AeConfig {
     type Model = AeModel;
-    /// Both stacks share `mamba_block`, so one set of block specs covers the
-    /// encoder and the decoder (matched under `real_layers.N.block`),
-    /// plus each pair's `CatLinear` merge. The patch/latent/FiLM projections at
-    /// the model boundary stay on AdamW.
+    /// Both stacks share one block config. So one set of block specs covers
+    /// the encoder and the decoder, matched under the `block.` of each layer.
+    /// The set holds the specs of `mamba_block` and of the `CatLinear` merge.
+    /// The patch/latent/FiLM projections at the model boundary stay on AdamW.
     fn muon_plan(&self) -> burn_stack::optim::MuonPlan {
-        use burn_stack::optim::{MuonPlan, ProjSpec};
-        let mut specs = self.mamba_block.muon_projections();
-        specs.push(ProjSpec::path_whole("CatLinear.weight", self.d_model));
-        MuonPlan::new(specs)
+        burn_stack::optim::MuonPlan::new(self.stack_block().muon_projections())
     }
     fn init(&self, device: &Device) -> Self::Model {
         // Inherent `init` wins over this trait method in call syntax, so this
@@ -299,9 +306,11 @@ impl ModelConfigExt for AeConfig {
 /// The example model config: a **tiny** ViT/MAE-style patch AE with a
 /// **16-wide latent** bottleneck, its Mamba-3 block the one `mnist-class` uses.
 ///
-/// Each half is a single bidi pair (**2 real** layers) applied as **4 virtual
-/// layers** (`StridedStretched`). The in-projection's per-head tail and the
-/// small per-head and norm tensors are untied per application. `d_model = 6`,
+/// Each half is **1 real** layer applied as **2 virtual layers** (`Stretched`).
+/// The layer holds one bidirectional block, so each virtual layer runs a
+/// straight pass and a reversed pass. The in-projection's per-head tail and the
+/// small per-head and norm tensors are untied per application, in each of the
+/// two Mamba-3 blocks. `d_model = 6`,
 /// `expand = 2` (`d_inner = 12`, `per_head_dim = 6` ⇒ `nheads = 2`, one group
 /// each), `state_rank = 8` with half of it turned by a non-abelian
 /// `Quaternion4D` rotation, `patch = 4` (length-49 sequence), FiLM decoder
@@ -338,7 +347,7 @@ pub fn model_config(n_latent: usize) -> AeConfig {
             Mamba3Untied::OutNorm,
         ]);
 
-    AeConfig::new(d_model, n_latent, 2, 2, mamba_block)
+    AeConfig::new(d_model, n_latent, 1, 1, mamba_block)
         .with_patch(4)
-        .with_n_virtual_layers(4)
+        .with_n_virtual_layers(2)
 }

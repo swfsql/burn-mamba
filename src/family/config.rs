@@ -2,8 +2,9 @@
 //!
 //! Each config is the pair `{ shape, block }` (burn-stack ADR-0007). The shape
 //! is the half that has no block (see [`burn_stack::modules::shape`]). The block
-//! is a [`MambaBlockConfig`], and its variant selects the family. A new knob of
-//! a stack goes in the shape of `burn-stack`, and no config here changes.
+//! is a [`MambaBlockConfig`], or a bidirectional block config over one. The
+//! variant of the [`MambaBlockConfig`] selects the family. A new knob of a stack
+//! goes in the shape of `burn-stack`, and no config here changes.
 //!
 //! `#[derive(Config)]` takes no generics. So each container has one concrete
 //! struct here.
@@ -132,20 +133,21 @@ impl MambaVocabNetConfig {
 #[derive(Config, Debug)]
 pub struct MambaBidiLayersConfig {
     /// Everything about the stack except its block.
-    pub shape: BidiShape,
-    /// The block, tagged with its family.
-    pub block: MambaBlockConfig,
+    pub shape: NetworkShape,
+    /// The bidirectional block over a block of one family.
+    pub block: BidiBlockConfig<MambaBlockConfig>,
 }
 
 impl MambaBidiLayersConfig {
     /// Allocate and initialise the bidirectional stack on `device`, in the
-    /// family of the block.
+    /// family of the inner blocks.
     pub fn init(&self, device: &Device) -> MambaBidiLayers {
         self.shape.init(self.block.clone(), device)
     }
 
-    /// The [`MuonPlan`] of this stack: the fused projections of the block, and
-    /// the spec of the `CatLinear` merges. See [`BidiShape::muon_plan`].
+    /// The [`MuonPlan`] of this stack: the fused projections of the inner
+    /// blocks, the spec of a `CatLinear` merge and the optional MLP. See
+    /// [`NetworkShape::muon_plan`].
     #[cfg(feature = "optim")]
     pub fn muon_plan(&self) -> MuonPlan {
         self.shape.muon_plan(&self.block)
