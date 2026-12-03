@@ -12,6 +12,9 @@
 //! - `mamba2_each_untie_choice_names_its_tensors`,
 //! - `mamba3_each_untie_choice_names_its_tensors`.
 //!
+//! `the_enum_gives_the_untied_params_of_its_block` compares the
+//! `untied_params` of `MambaBlock` with a table, one case for each family.
+//!
 //! This file also checks the split of the `in_proj` tail of Mamba-3: it cuts
 //! the stock `in_proj` again, and it adds no new layout. It also checks the
 //! untie list against the Kalman gain and the tropical register. The init
@@ -185,6 +188,40 @@ fn mamba3_each_untie_choice_names_its_tensors() {
     check_table(&parts, |part| {
         let (config, want) = case(part);
         (config.with_untied(vec![part]).init(&device), want)
+    });
+}
+
+/// `MambaBlock::untied_params` gives the untied tensors of its block. Each
+/// path starts with the variant of the enum. The table has one case for each
+/// enabled family, with one untie choice.
+///
+/// The untied contracts return early when the block gives no untied tensor.
+/// So they do not see an enum that drops the untied tensors of its block.
+#[test]
+fn the_enum_gives_the_untied_params_of_its_block() {
+    use crate::family::MambaBlockConfig;
+    use burn_stack::modules::BlockConfig;
+    let cases: Vec<(&str, MambaBlockConfig, PathAxes)> = vec![
+        #[cfg(feature = "mamba1")]
+        (
+            "Mamba-1",
+            MambaBlockConfig::Mamba1(m1().with_untied(vec![crate::mamba1::prelude::Mamba1Untied::D])),
+            &[("Mamba1.d", 0)],
+        ),
+        #[cfg(feature = "mamba2")]
+        (
+            "Mamba-2",
+            MambaBlockConfig::Mamba2(m2().with_untied(vec![crate::mamba2::prelude::Mamba2Untied::D])),
+            &[("Mamba2.d_h", 0)],
+        ),
+        #[cfg(feature = "mamba3")]
+        ("Mamba-3", MambaBlockConfig::Mamba3(m3().with_untied(vec![DtBias])), &[("Mamba3.dt_bias_h", 0)]),
+    ];
+    let device = test_device();
+    let families: Vec<&str> = cases.iter().map(|(family, ..)| *family).collect();
+    check_table(&families, |family| {
+        let (_, config, want) = cases.iter().find(|(case, ..)| *case == family).expect("each family has a case");
+        (config.init_block(&device), *want)
     });
 }
 

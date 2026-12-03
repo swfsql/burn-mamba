@@ -396,7 +396,8 @@ fn untied_mamba3_block() -> Setting<MambaBlockConfig> {
 /// Each family has its own arm in each method of the enum, so each family has
 /// a setting. The untied setting runs the untied contracts through the enum.
 /// These contracts return early when the enum gives no untied parameter. So
-/// they do not check that the enum gives the untied parameters of its block.
+/// `the_enum_gives_the_untied_params_of_its_block` (`untied.rs`) checks that
+/// the enum gives the untied parameters of its block.
 fn mamba_block_settings() -> Vec<Setting<MambaBlockConfig>> {
     let settings = mamba_block_families();
     #[cfg(feature = "mamba3")]

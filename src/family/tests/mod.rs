@@ -12,8 +12,9 @@
 //!   origin of a call, on each SSD path,
 //! - `reset_align.rs`: the reset alignment of each family,
 //! - `capture.rs`: the cache write-back of Mamba-3,
-//! - `untied.rs`: the tensors of each untie choice, the untied `in_proj` tail
-//!   of Mamba-3, and the untie checks of its Kalman gain and tropical register,
+//! - `untied.rs`: the tensors of each untie choice of each family and of the
+//!   enum. Also the untied `in_proj` tail of Mamba-3, and the untie checks of
+//!   its Kalman gain and tropical register,
 //! - `optim.rs`: the Muon specs of each family,
 //! - `spec.rs`: the block spec of each family. A read of a size on a stored
 //!   tiled block panics, and the full check finds an `in_proj` of the wrong
