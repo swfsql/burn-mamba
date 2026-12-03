@@ -223,8 +223,9 @@ Each changed test passed at its first run. Each break ran once, and then I undid
 | M6. `Block::zero_cache` of `Mamba3` gives one row too many. | `quaternion_bidi_forward_runs` |
 | M7. The serde of `BidiBlockConfig` skips `shared_block` (burn-stack). | `bidi_layers_config_survives_a_json_round_trip`: `parsed.block.shared_block` is `false` |
 | M8. The Mamba-2 arm of `CausalBlock::block_step` of `MambaBlock` adds a random draw to its output. | On the `MambaBlock` Mamba-2 setting: `forward_equals_step_unrolled` and the four step halves `record_round_trip_keeps_the_block_in_the_step`, `json_round_trip_keeps_the_config_in_the_step`, `cache_traversal_moves_every_field_in_the_step` and `cut_keeps_the_outputs_and_the_caches_in_the_step`. Also the same two tests of `block.rs`. |
+| M9. `Block::untied_params` of `MambaBlock` gives no parameter. | `the_enum_gives_the_untied_params_of_its_block`, on each family. No other test. |
 
-M1 to M5 and M8 ran the tests of `src/family/`. M6 and M7 ran only the test of their row,
+M1 to M5, M8 and M9 ran the tests of `src/family/`. M6 and M7 ran only the test of their row,
 so their rows do not list the other tests that they can fail.
 
 M7 is in burn-stack, because the JSON test reaches no other new code that can lose a
@@ -238,9 +239,13 @@ contract returns early when `untied_params` is empty. The tables of
 `src/family/tests/untied.rs` test the `untied_params` of each family, not of the enum.
 
 At BASE, the doc of `mamba_block_settings` said that the untied setting checks the
-untied parameters of the enum. The doc now states the limit. A test that compares the
-untied parameters of `MambaBlock` with those of its block closes the gap. This ticket
-does not add it.
+untied parameters of the enum. The maintainer asked for a test after the review. So
+`the_enum_gives_the_untied_params_of_its_block` (`src/family/tests/untied.rs`) closes
+the gap.
+
+The new test is a table test, with one untie choice for each family. Each expected path
+starts with the variant segment that ADR-0009 gives. The doc of `mamba_block_settings`
+names the test. M9 is the break of the first M4, and the new test finds it.
 
 ### mnist-ae result
 
@@ -311,7 +316,8 @@ Lost items: 0 lines, 0 branches, 0 conditions.
 
 ### Test results
 
-- `cargo test --lib -- --test-threads=1`: 329 passed, 0 failed, 3 ignored.
+- `cargo test --lib -- --test-threads=1`: 330 passed, 0 failed, 3 ignored. The test of
+  the gap is the 330th.
 - `cargo test --examples -j 1 -- --test-threads=1`: 56 passed, 0 failed, 2 ignored.
 - `cargo check` (also each family alone) and both `cargo doc` runs: no warnings.
 - `./scripts/check.sh --coverage-base tmp/t27/coverage-base.json`: it passes, after the
