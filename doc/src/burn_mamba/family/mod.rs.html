@@ -1,117 +1,122 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/family/mod.rs`."><title>mod.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-1e18a8e7.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="burn_mamba" data-themes="" data-resource-suffix="" data-rustdoc-version="1.102.0-nightly (852931e6d 2026-12-01)" data-channel="nightly" data-search-js="search-085293d4.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-419f3a3f.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">burn_mamba/family/</div>mod.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! # The run-time family choice
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/family/mod.rs`."><title>mod.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-1e18a8e7.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="burn_mamba" data-themes="" data-resource-suffix="" data-rustdoc-version="1.102.0-nightly (064405c5f 2026-12-02)" data-channel="nightly" data-search-js="search-085293d4.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-419f3a3f.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">burn_mamba/family/</div>mod.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! # The run-time family choice
 <a href=#2 id=2 data-nosnippet>2</a>//!
 <a href=#3 id=3 data-nosnippet>3</a>//! [`burn_stack`] composes any [`Block`](burn_stack::modules::Block) into
 <a href=#4 id=4 data-nosnippet>4</a>//! layers and networks, but `M` is fixed at the type level. This module lets a
 <a href=#5 id=5 data-nosnippet>5</a>//! caller choose the family at *run time*, and serialize that choice. The choice
 <a href=#6 id=6 data-nosnippet>6</a>//! sits at the block: [`MambaBlock`] is one enum over the three blocks, and it
-<a href=#7 id=7 data-nosnippet>7</a>//! fills `Block` (`docs/adr/0009-family-choice-at-the-block.md`). So the
-<a href=#8 id=8 data-nosnippet>8</a>//! containers need no enum of their own.
-<a href=#9 id=9 data-nosnippet>9</a>//!
-<a href=#10 id=10 data-nosnippet>10</a>//! [`MambaLatentNet`], [`MambaVocabNet`], [`MambaBidiLayers`] and
-<a href=#11 id=11 data-nosnippet>11</a>//! [`MambaHNetVocabNet`] are type aliases, and each has a `{ shape, block }`
-<a href=#12 id=12 data-nosnippet>12</a>//! config in [`config`]. The caches of a layer stack are a `Vec&lt;MambaCache&gt;`,
-<a href=#13 id=13 data-nosnippet>13</a>//! and [`MambaScanOptions`] is the `Options` of the enum. A cache or scan
-<a href=#14 id=14 data-nosnippet>14</a>//! options of the wrong family panic.
-<a href=#15 id=15 data-nosnippet>15</a>//!
-<a href=#16 id=16 data-nosnippet>16</a>//! This is also where the three families meet the generic stack: the
-<a href=#17 id=17 data-nosnippet>17</a>//! `impl Block for Mamba{1,2,3}` and `impl BlockConfig for Mamba{1,2,3}Config`
-<a href=#18 id=18 data-nosnippet>18</a>//! blocks are in [`adapters`]. The cache traversal of each family is in
-<a href=#19 id=19 data-nosnippet>19</a>//! [`cache_traversal`].
+<a href=#7 id=7 data-nosnippet>7</a>//! fills `Block` and `CausalBlock`
+<a href=#8 id=8 data-nosnippet>8</a>//! (`docs/adr/0009-family-choice-at-the-block.md`). So the containers need no
+<a href=#9 id=9 data-nosnippet>9</a>//! enum of their own.
+<a href=#10 id=10 data-nosnippet>10</a>//!
+<a href=#11 id=11 data-nosnippet>11</a>//! [`MambaLatentNet`], [`MambaVocabNet`], [`MambaBidiLayers`] and
+<a href=#12 id=12 data-nosnippet>12</a>//! [`MambaHNetVocabNet`] are type aliases, and each has a `{ shape, block }`
+<a href=#13 id=13 data-nosnippet>13</a>//! config in [`config`]. [`MambaBidiLayers`] is a layer stack of
+<a href=#14 id=14 data-nosnippet>14</a>//! [`BidiBlock`](burn_stack::modules::BidiBlock)s over the enum, and its block
+<a href=#15 id=15 data-nosnippet>15</a>//! config is a [`BidiBlockConfig`](burn_stack::modules::BidiBlockConfig) over a
+<a href=#16 id=16 data-nosnippet>16</a>//! [`MambaBlockConfig`]. The caches of a layer stack are a `Vec&lt;MambaCache&gt;`,
+<a href=#17 id=17 data-nosnippet>17</a>//! or a `Vec` of [`BidiCache`](burn_stack::modules::BidiCache)s in a
+<a href=#18 id=18 data-nosnippet>18</a>//! bidirectional stack. [`MambaScanOptions`] is the `Options` of the enum. A
+<a href=#19 id=19 data-nosnippet>19</a>//! cache or scan options of the wrong family panic.
 <a href=#20 id=20 data-nosnippet>20</a>//!
-<a href=#21 id=21 data-nosnippet>21</a>//! ## Muon: why the 3-D tensors are not "stacked matrices"
-<a href=#22 id=22 data-nosnippet>22</a>//!
-<a href=#23 id=23 data-nosnippet>23</a>//! The model keeps its fused projections, and only the Muon plan splits them.
-<a href=#24 id=24 data-nosnippet>24</a>//! [`burn_stack::optim`] lets Muon own only the weights that a
-<a href=#25 id=25 data-nosnippet>25</a>//! [`BlockConfig::muon_projections`](burn_stack::modules::BlockConfig::muon_projections)
-<a href=#26 id=26 data-nosnippet>26</a>//! names. Each family lists there the weights that Muon can own, and splits
-<a href=#27 id=27 data-nosnippet>27</a>//! each fused projection as its forward does. The item doc of each list gives
-<a href=#28 id=28 data-nosnippet>28</a>//! what stays on the fallback optimizer, and why. The list of each family
-<a href=#29 id=29 data-nosnippet>29</a>//! deliberately stops at rank 2. For the MIMO tensors of Mamba-3 this needs an
-<a href=#30 id=30 data-nosnippet>30</a>//! argument, because their *shape* suggests the opposite conclusion.
-<a href=#31 id=31 data-nosnippet>31</a>//!
-<a href=#32 id=32 data-nosnippet>32</a>//! The *math* of MIMO does decompose along the rank. R write-channels add into
-<a href=#33 id=33 data-nosnippet>33</a>//! one state, and the block reads that state in R ways. Each part is a
-<a href=#34 id=34 data-nosnippet>34</a>//! **standalone** SISO run. This holds because the transition is a function of
-<a href=#35 id=35 data-nosnippet>35</a>//! no sample. That is isotropy, not a property of MIMO, and no delta-rule shape
-<a href=#36 id=36 data-nosnippet>36</a>//! has it (`info/mamba-3/mimo-as-batch.md` §5). So a `[nheads, mimo_rank,
-<a href=#37 id=37 data-nosnippet>37</a>//! per_head_dim]` tensor looks like a stack of matrices that a stack-aware Muon
-<a href=#38 id=38 data-nosnippet>38</a>//! could take one slice at a time.
-<a href=#39 id=39 data-nosnippet>39</a>//!
-<a href=#40 id=40 data-nosnippet>40</a>//! It is not. The paper deliberately does not instantiate the R maps, because
-<a href=#41 id=41 data-nosnippet>41</a>//! that would multiply the parameter count of every per-head projection by R
-<a href=#42 id=42 data-nosnippet>42</a>//! (`DP → DPR` *per head*). It keeps the SISO projection and scales its output
-<a href=#43 id=43 data-nosnippet>43</a>//! element-wise to size R with a learnable vector (`DP + PR` per head). In the
-<a href=#44 id=44 data-nosnippet>44</a>//! contraction notation of the appendix, `X = contract(PR, P → PR)(W_X, X')`:
-<a href=#45 id=45 data-nosnippet>45</a>//! `P` is in both inputs *and* the output, so it is never contracted. So
-<a href=#46 id=46 data-nosnippet>46</a>//! `mimo_x`/`mimo_z`/`mimo_o` are **diagonals**, and their matrix shape is a
-<a href=#47 id=47 data-nosnippet>47</a>//! layout coincidence. To orthogonalise one would constrain a set of gains: R
-<a href=#48 id=48 data-nosnippet>48</a>//! fixed measurement gains on one value, never R maps
-<a href=#49 id=49 data-nosnippet>49</a>//! (`info/mamba-3/mimo-as-batch.md` §4).
-<a href=#50 id=50 data-nosnippet>50</a>//!
-<a href=#51 id=51 data-nosnippet>51</a>//! The part of MIMO that really is an R-fold matrix expansion is B/C
-<a href=#52 id=52 data-nosnippet>52</a>//! (`DN → DNR`), which is in `in_proj` and already belongs to Muon. The other
-<a href=#53 id=53 data-nosnippet>53</a>//! 3-D tensors are a bias (`b_bias_hmr`/`c_bias_hmr`) or a depthwise filter
-<a href=#54 id=54 data-nosnippet>54</a>//! (the Mamba-1/2 conv): again diagonal or embedding-like.
+<a href=#21 id=21 data-nosnippet>21</a>//! This is also where the three families meet the generic stack: the
+<a href=#22 id=22 data-nosnippet>22</a>//! `impl Block for Mamba{1,2,3}`, `impl CausalBlock for Mamba{1,2,3}` and
+<a href=#23 id=23 data-nosnippet>23</a>//! `impl BlockConfig for Mamba{1,2,3}Config` blocks are in [`adapters`]. The
+<a href=#24 id=24 data-nosnippet>24</a>//! cache traversal of each family is in [`cache_traversal`].
+<a href=#25 id=25 data-nosnippet>25</a>//!
+<a href=#26 id=26 data-nosnippet>26</a>//! ## Muon: why the 3-D tensors are not "stacked matrices"
+<a href=#27 id=27 data-nosnippet>27</a>//!
+<a href=#28 id=28 data-nosnippet>28</a>//! The model keeps its fused projections, and only the Muon plan splits them.
+<a href=#29 id=29 data-nosnippet>29</a>//! [`burn_stack::optim`] lets Muon own only the weights that a
+<a href=#30 id=30 data-nosnippet>30</a>//! [`BlockConfig::muon_projections`](burn_stack::modules::BlockConfig::muon_projections)
+<a href=#31 id=31 data-nosnippet>31</a>//! names. Each family lists there the weights that Muon can own, and splits
+<a href=#32 id=32 data-nosnippet>32</a>//! each fused projection as its forward does. The item doc of each list gives
+<a href=#33 id=33 data-nosnippet>33</a>//! what stays on the fallback optimizer, and why. The list of each family
+<a href=#34 id=34 data-nosnippet>34</a>//! deliberately stops at rank 2. For the MIMO tensors of Mamba-3 this needs an
+<a href=#35 id=35 data-nosnippet>35</a>//! argument, because their *shape* suggests the opposite conclusion.
+<a href=#36 id=36 data-nosnippet>36</a>//!
+<a href=#37 id=37 data-nosnippet>37</a>//! The *math* of MIMO does decompose along the rank. R write-channels add into
+<a href=#38 id=38 data-nosnippet>38</a>//! one state, and the block reads that state in R ways. Each part is a
+<a href=#39 id=39 data-nosnippet>39</a>//! **standalone** SISO run. This holds because the transition is a function of
+<a href=#40 id=40 data-nosnippet>40</a>//! no sample. That is isotropy, not a property of MIMO, and no delta-rule shape
+<a href=#41 id=41 data-nosnippet>41</a>//! has it (`info/mamba-3/mimo-as-batch.md` §5). So a `[nheads, mimo_rank,
+<a href=#42 id=42 data-nosnippet>42</a>//! per_head_dim]` tensor looks like a stack of matrices that a stack-aware Muon
+<a href=#43 id=43 data-nosnippet>43</a>//! could take one slice at a time.
+<a href=#44 id=44 data-nosnippet>44</a>//!
+<a href=#45 id=45 data-nosnippet>45</a>//! It is not. The paper deliberately does not instantiate the R maps, because
+<a href=#46 id=46 data-nosnippet>46</a>//! that would multiply the parameter count of every per-head projection by R
+<a href=#47 id=47 data-nosnippet>47</a>//! (`DP → DPR` *per head*). It keeps the SISO projection and scales its output
+<a href=#48 id=48 data-nosnippet>48</a>//! element-wise to size R with a learnable vector (`DP + PR` per head). In the
+<a href=#49 id=49 data-nosnippet>49</a>//! contraction notation of the appendix, `X = contract(PR, P → PR)(W_X, X')`:
+<a href=#50 id=50 data-nosnippet>50</a>//! `P` is in both inputs *and* the output, so it is never contracted. So
+<a href=#51 id=51 data-nosnippet>51</a>//! `mimo_x`/`mimo_z`/`mimo_o` are **diagonals**, and their matrix shape is a
+<a href=#52 id=52 data-nosnippet>52</a>//! layout coincidence. To orthogonalise one would constrain a set of gains: R
+<a href=#53 id=53 data-nosnippet>53</a>//! fixed measurement gains on one value, never R maps
+<a href=#54 id=54 data-nosnippet>54</a>//! (`info/mamba-3/mimo-as-batch.md` §4).
 <a href=#55 id=55 data-nosnippet>55</a>//!
-<a href=#56 id=56 data-nosnippet>56</a>
-<a href=#57 id=57 data-nosnippet>57</a></span><span class="kw">use </span>burn::config::Config;
-<a href=#58 id=58 data-nosnippet>58</a>
-<a href=#59 id=59 data-nosnippet>59</a><span class="doccomment">/// The `Block` / `BlockConfig` impls of each family.
-<a href=#60 id=60 data-nosnippet>60</a></span><span class="kw">pub mod </span>adapters;
-<a href=#61 id=61 data-nosnippet>61</a><span class="doccomment">/// [`MambaBlock`], its cache, and the type aliases of the containers.
-<a href=#62 id=62 data-nosnippet>62</a></span><span class="attr">#[cfg(any(feature = <span class="string">"mamba1"</span>, feature = <span class="string">"mamba2"</span>, feature = <span class="string">"mamba3"</span>))]
-<a href=#63 id=63 data-nosnippet>63</a></span><span class="kw">pub mod </span>block;
-<a href=#64 id=64 data-nosnippet>64</a><span class="doccomment">/// The cache traversal of each family: the one list of the tensors of each
-<a href=#65 id=65 data-nosnippet>65</a>/// cache type.
-<a href=#66 id=66 data-nosnippet>66</a></span><span class="kw">pub mod </span>cache_traversal;
-<a href=#67 id=67 data-nosnippet>67</a><span class="doccomment">/// The serializable `{ shape, block }` configs, and [`MambaBlockConfig`].
-<a href=#68 id=68 data-nosnippet>68</a></span><span class="attr">#[cfg(any(feature = <span class="string">"mamba1"</span>, feature = <span class="string">"mamba2"</span>, feature = <span class="string">"mamba3"</span>))]
-<a href=#69 id=69 data-nosnippet>69</a></span><span class="kw">pub mod </span>config;
-<a href=#70 id=70 data-nosnippet>70</a>
-<a href=#71 id=71 data-nosnippet>71</a><span class="attr">#[cfg(any(feature = <span class="string">"mamba1"</span>, feature = <span class="string">"mamba2"</span>, feature = <span class="string">"mamba3"</span>))]
-<a href=#72 id=72 data-nosnippet>72</a></span><span class="kw">pub use </span>block::{
-<a href=#73 id=73 data-nosnippet>73</a>    MambaBidiLayers, MambaBlock, MambaCache, MambaHNetVocabNet, MambaLatentNet, MambaVocabNet,
-<a href=#74 id=74 data-nosnippet>74</a>};
-<a href=#75 id=75 data-nosnippet>75</a><span class="attr">#[cfg(any(feature = <span class="string">"mamba1"</span>, feature = <span class="string">"mamba2"</span>, feature = <span class="string">"mamba3"</span>))]
-<a href=#76 id=76 data-nosnippet>76</a></span><span class="kw">pub use </span>config::{
-<a href=#77 id=77 data-nosnippet>77</a>    MambaBidiLayersConfig, MambaBlockConfig, MambaHNetVocabNetConfig, MambaLatentNetConfig,
-<a href=#78 id=78 data-nosnippet>78</a>    MambaVocabNetConfig,
+<a href=#56 id=56 data-nosnippet>56</a>//! The part of MIMO that really is an R-fold matrix expansion is B/C
+<a href=#57 id=57 data-nosnippet>57</a>//! (`DN → DNR`), which is in `in_proj` and already belongs to Muon. The other
+<a href=#58 id=58 data-nosnippet>58</a>//! 3-D tensors are a bias (`b_bias_hmr`/`c_bias_hmr`) or a depthwise filter
+<a href=#59 id=59 data-nosnippet>59</a>//! (the Mamba-1/2 conv): again diagonal or embedding-like.
+<a href=#60 id=60 data-nosnippet>60</a>//!
+<a href=#61 id=61 data-nosnippet>61</a>
+<a href=#62 id=62 data-nosnippet>62</a></span><span class="kw">use </span>burn::config::Config;
+<a href=#63 id=63 data-nosnippet>63</a>
+<a href=#64 id=64 data-nosnippet>64</a><span class="doccomment">/// The `Block` / `CausalBlock` / `BlockConfig` impls of each family.
+<a href=#65 id=65 data-nosnippet>65</a></span><span class="kw">pub mod </span>adapters;
+<a href=#66 id=66 data-nosnippet>66</a><span class="doccomment">/// [`MambaBlock`], its cache, and the type aliases of the containers.
+<a href=#67 id=67 data-nosnippet>67</a></span><span class="attr">#[cfg(any(feature = <span class="string">"mamba1"</span>, feature = <span class="string">"mamba2"</span>, feature = <span class="string">"mamba3"</span>))]
+<a href=#68 id=68 data-nosnippet>68</a></span><span class="kw">pub mod </span>block;
+<a href=#69 id=69 data-nosnippet>69</a><span class="doccomment">/// The cache traversal of each family: the one list of the tensors of each
+<a href=#70 id=70 data-nosnippet>70</a>/// cache type.
+<a href=#71 id=71 data-nosnippet>71</a></span><span class="kw">pub mod </span>cache_traversal;
+<a href=#72 id=72 data-nosnippet>72</a><span class="doccomment">/// The serializable `{ shape, block }` configs, and [`MambaBlockConfig`].
+<a href=#73 id=73 data-nosnippet>73</a></span><span class="attr">#[cfg(any(feature = <span class="string">"mamba1"</span>, feature = <span class="string">"mamba2"</span>, feature = <span class="string">"mamba3"</span>))]
+<a href=#74 id=74 data-nosnippet>74</a></span><span class="kw">pub mod </span>config;
+<a href=#75 id=75 data-nosnippet>75</a>
+<a href=#76 id=76 data-nosnippet>76</a><span class="attr">#[cfg(any(feature = <span class="string">"mamba1"</span>, feature = <span class="string">"mamba2"</span>, feature = <span class="string">"mamba3"</span>))]
+<a href=#77 id=77 data-nosnippet>77</a></span><span class="kw">pub use </span>block::{
+<a href=#78 id=78 data-nosnippet>78</a>    MambaBidiLayers, MambaBlock, MambaCache, MambaHNetVocabNet, MambaLatentNet, MambaVocabNet,
 <a href=#79 id=79 data-nosnippet>79</a>};
-<a href=#80 id=80 data-nosnippet>80</a>
-<a href=#81 id=81 data-nosnippet>81</a><span class="attr">#[cfg(all(test, feature = <span class="string">"_dev-test"</span>))]
-<a href=#82 id=82 data-nosnippet>82</a></span><span class="kw">mod </span>tests;
-<a href=#83 id=83 data-nosnippet>83</a>
-<a href=#84 id=84 data-nosnippet>84</a><span class="doccomment">/// The scan options of a block, tagged with its family.
-<a href=#85 id=85 data-nosnippet>85</a>///
-<a href=#86 id=86 data-nosnippet>86</a>/// Each variant holds the scan options of its family, so a caller can choose
-<a href=#87 id=87 data-nosnippet>87</a>/// the SSD path and the chunk length explicitly. The `*_default`
-<a href=#88 id=88 data-nosnippet>88</a>/// constructors give the default scan options of the family, without making
-<a href=#89 id=89 data-nosnippet>89</a>/// them the *only* choice.
-<a href=#90 id=90 data-nosnippet>90</a></span><span class="attr">#[derive(Config, Debug)]
-<a href=#91 id=91 data-nosnippet>91</a></span><span class="kw">pub enum </span>MambaScanOptions {
-<a href=#92 id=92 data-nosnippet>92</a>    <span class="doccomment">/// Mamba-1 has no SSD chunking, so it has no scan options.
-<a href=#93 id=93 data-nosnippet>93</a>    </span><span class="attr">#[cfg(feature = <span class="string">"mamba1"</span>)]
-<a href=#94 id=94 data-nosnippet>94</a>    </span>Mamba1,
-<a href=#95 id=95 data-nosnippet>95</a>    <span class="doccomment">/// The scan options of Mamba-2.
-<a href=#96 id=96 data-nosnippet>96</a>    </span><span class="attr">#[cfg(feature = <span class="string">"mamba2"</span>)]
-<a href=#97 id=97 data-nosnippet>97</a>    </span>Mamba2(<span class="kw">crate</span>::mamba2::prelude::Mamba2ScanOptions),
-<a href=#98 id=98 data-nosnippet>98</a>    <span class="doccomment">/// The scan options of Mamba-3.
-<a href=#99 id=99 data-nosnippet>99</a>    </span><span class="attr">#[cfg(feature = <span class="string">"mamba3"</span>)]
-<a href=#100 id=100 data-nosnippet>100</a>    </span>Mamba3(<span class="kw">crate</span>::mamba3::prelude::Mamba3ScanOptions),
-<a href=#101 id=101 data-nosnippet>101</a>}
-<a href=#102 id=102 data-nosnippet>102</a>
-<a href=#103 id=103 data-nosnippet>103</a><span class="kw">impl </span>MambaScanOptions {
-<a href=#104 id=104 data-nosnippet>104</a>    <span class="doccomment">/// The default scan options of Mamba-2 (`SerialRecalculated`, optimal
-<a href=#105 id=105 data-nosnippet>105</a>    /// chunk).
-<a href=#106 id=106 data-nosnippet>106</a>    </span><span class="attr">#[cfg(feature = <span class="string">"mamba2"</span>)]
-<a href=#107 id=107 data-nosnippet>107</a>    </span><span class="kw">pub fn </span>mamba2_default() -&gt; <span class="self">Self </span>{
-<a href=#108 id=108 data-nosnippet>108</a>        <span class="self">Self</span>::Mamba2(Default::default())
-<a href=#109 id=109 data-nosnippet>109</a>    }
-<a href=#110 id=110 data-nosnippet>110</a>    <span class="doccomment">/// The default scan options of Mamba-3 (`SerialRecalculated`, optimal
-<a href=#111 id=111 data-nosnippet>111</a>    /// chunk).
-<a href=#112 id=112 data-nosnippet>112</a>    </span><span class="attr">#[cfg(feature = <span class="string">"mamba3"</span>)]
-<a href=#113 id=113 data-nosnippet>113</a>    </span><span class="kw">pub fn </span>mamba3_default() -&gt; <span class="self">Self </span>{
-<a href=#114 id=114 data-nosnippet>114</a>        <span class="self">Self</span>::Mamba3(Default::default())
-<a href=#115 id=115 data-nosnippet>115</a>    }
-<a href=#116 id=116 data-nosnippet>116</a>}
+<a href=#80 id=80 data-nosnippet>80</a><span class="attr">#[cfg(any(feature = <span class="string">"mamba1"</span>, feature = <span class="string">"mamba2"</span>, feature = <span class="string">"mamba3"</span>))]
+<a href=#81 id=81 data-nosnippet>81</a></span><span class="kw">pub use </span>config::{
+<a href=#82 id=82 data-nosnippet>82</a>    MambaBidiLayersConfig, MambaBlockConfig, MambaHNetVocabNetConfig, MambaLatentNetConfig,
+<a href=#83 id=83 data-nosnippet>83</a>    MambaVocabNetConfig,
+<a href=#84 id=84 data-nosnippet>84</a>};
+<a href=#85 id=85 data-nosnippet>85</a>
+<a href=#86 id=86 data-nosnippet>86</a><span class="attr">#[cfg(all(test, feature = <span class="string">"_dev-test"</span>))]
+<a href=#87 id=87 data-nosnippet>87</a></span><span class="kw">mod </span>tests;
+<a href=#88 id=88 data-nosnippet>88</a>
+<a href=#89 id=89 data-nosnippet>89</a><span class="doccomment">/// The scan options of a block, tagged with its family.
+<a href=#90 id=90 data-nosnippet>90</a>///
+<a href=#91 id=91 data-nosnippet>91</a>/// Each variant holds the scan options of its family, so a caller can choose
+<a href=#92 id=92 data-nosnippet>92</a>/// the SSD path and the chunk length explicitly. The `*_default`
+<a href=#93 id=93 data-nosnippet>93</a>/// constructors give the default scan options of the family, without making
+<a href=#94 id=94 data-nosnippet>94</a>/// them the *only* choice.
+<a href=#95 id=95 data-nosnippet>95</a></span><span class="attr">#[derive(Config, Debug)]
+<a href=#96 id=96 data-nosnippet>96</a></span><span class="kw">pub enum </span>MambaScanOptions {
+<a href=#97 id=97 data-nosnippet>97</a>    <span class="doccomment">/// Mamba-1 has no SSD chunking, so it has no scan options.
+<a href=#98 id=98 data-nosnippet>98</a>    </span><span class="attr">#[cfg(feature = <span class="string">"mamba1"</span>)]
+<a href=#99 id=99 data-nosnippet>99</a>    </span>Mamba1,
+<a href=#100 id=100 data-nosnippet>100</a>    <span class="doccomment">/// The scan options of Mamba-2.
+<a href=#101 id=101 data-nosnippet>101</a>    </span><span class="attr">#[cfg(feature = <span class="string">"mamba2"</span>)]
+<a href=#102 id=102 data-nosnippet>102</a>    </span>Mamba2(<span class="kw">crate</span>::mamba2::prelude::Mamba2ScanOptions),
+<a href=#103 id=103 data-nosnippet>103</a>    <span class="doccomment">/// The scan options of Mamba-3.
+<a href=#104 id=104 data-nosnippet>104</a>    </span><span class="attr">#[cfg(feature = <span class="string">"mamba3"</span>)]
+<a href=#105 id=105 data-nosnippet>105</a>    </span>Mamba3(<span class="kw">crate</span>::mamba3::prelude::Mamba3ScanOptions),
+<a href=#106 id=106 data-nosnippet>106</a>}
+<a href=#107 id=107 data-nosnippet>107</a>
+<a href=#108 id=108 data-nosnippet>108</a><span class="kw">impl </span>MambaScanOptions {
+<a href=#109 id=109 data-nosnippet>109</a>    <span class="doccomment">/// The default scan options of Mamba-2 (`SerialRecalculated`, optimal
+<a href=#110 id=110 data-nosnippet>110</a>    /// chunk).
+<a href=#111 id=111 data-nosnippet>111</a>    </span><span class="attr">#[cfg(feature = <span class="string">"mamba2"</span>)]
+<a href=#112 id=112 data-nosnippet>112</a>    </span><span class="kw">pub fn </span>mamba2_default() -&gt; <span class="self">Self </span>{
+<a href=#113 id=113 data-nosnippet>113</a>        <span class="self">Self</span>::Mamba2(Default::default())
+<a href=#114 id=114 data-nosnippet>114</a>    }
+<a href=#115 id=115 data-nosnippet>115</a>    <span class="doccomment">/// The default scan options of Mamba-3 (`SerialRecalculated`, optimal
+<a href=#116 id=116 data-nosnippet>116</a>    /// chunk).
+<a href=#117 id=117 data-nosnippet>117</a>    </span><span class="attr">#[cfg(feature = <span class="string">"mamba3"</span>)]
+<a href=#118 id=118 data-nosnippet>118</a>    </span><span class="kw">pub fn </span>mamba3_default() -&gt; <span class="self">Self </span>{
+<a href=#119 id=119 data-nosnippet>119</a>        <span class="self">Self</span>::Mamba3(Default::default())
+<a href=#120 id=120 data-nosnippet>120</a>    }
+<a href=#121 id=121 data-nosnippet>121</a>}
 </code></pre></div></section></main></body></html>
