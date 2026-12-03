@@ -1,6 +1,6 @@
 # 27: The Mamba blocks are causal blocks, and a bidirectional stack is a layer stack
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: `../burn-stack/.scratch/arch-review-backlog/issues/14-stack-unit.md` (pushed)
 
@@ -165,3 +165,155 @@ These go: the export of `BidiShape`, and each use of `BidiShape`, `BidiSchedule`
 - A bidirectional network alias or config (`LatentNetwork<BidiBlock<…>>`).
 - A bench gate: no op of a block changes.
 - Each change in burn-stack: tickets 20 and 14.
+
+## Comments
+
+### Implementation notes
+
+BASE is `e20fe71f`. The pin moves to burn-stack `8c07cc3`, the pushed commit of ticket
+14 (burn-stack 0.49.0). The version of this crate is 0.92.0.
+
+- `src/family/adapters.rs` and `src/family/block.rs`: each of the four impls is an
+  `impl Block` and an `impl CausalBlock`. No body changes. The `CausalBlock` impl of
+  `Mamba1` holds only `block_step`, so Mamba-1 keeps the defaults of the packed rows.
+- `benches/layer.rs`: `run_step` calls `block_step`, so it takes `M: CausalBlock`. The
+  ticket does not list the file, but the bench does not compile without this bound.
+- `src/mamba3/rotation/tests.rs`: `quaternion_bidi_forward_runs` also builds a
+  `MambaBidiLayersConfig`. It moves to `NetworkShape::new(1)` and the `Mean` merge. Its
+  doc said that the old stack gave double-SSD caches to a quaternion block. No code of
+  `BidiBlock` or of the Mamba-3 cache does this, so the doc now states what the test
+  checks.
+- The crate root exports `BidiBlockConfig` and `OutputMergeConfig` by name, as the
+  ticket asks. The `burn_stack::prelude::*` of the same `prelude` also exports them.
+- The contract runner has one trait for each group: `ContractOnBlock` and
+  `ContractOnCausalBlock`. `on_each_setting` runs a contract on `Block` on the block
+  settings and on the bidirectional settings. `on_each_causal_setting` runs a contract
+  on `CausalBlock` on the block settings.
+- The bidirectional settings come from the `MambaBlock` settings, through
+  `Setting::in_bidi_block`. The tied setting of each family gets `CatLinear`. The
+  untied Mamba-3 setting (`DtBias`, `D`) gets `shared_block` and `Mean`. So the untied
+  contract also runs on a bidirectional block with one inner block.
+- The JSON test uses the `stack()` of `src/family/tests/config.rs`. It sets each knob of
+  `NetworkShape` away from its default: the layer schedule, the horizon, the
+  feed-forward and the init policy. Its block is
+  `BidiBlockConfig::new(…, CatLinear).with_shared_block(true)`.
+- `mnist-ae`: `AeConfig::stack_block` gives the block config of both stacks, and
+  `muon_plan` takes the specs of that config. These are the specs of BASE: those of the
+  Mamba-3 block and `CatLinear.weight`. The default of `n_virtual_layers` goes from 6 to
+  3. So the default depth stays 3 bidirectional blocks.
+- The glossary of burn-stack lists "bidirectional pair" and "bidirectional layer" under
+  _Avoid_. So the docs of `mnist-ae` say "a layer stack of bidirectional blocks". A
+  layer count counts layers, and each layer holds one bidirectional block.
+- `docs/agents/testing.md` and the header of `src/family/tests/mod.rs` name the
+  bidirectional settings of the runner.
+
+### Mutation result
+
+Each changed test passed at its first run. Each break ran once, and then I undid it.
+`rg MUTATION src benches examples Cargo.toml` finds nothing. The logs are
+`tmp/t27/mutation-M<n>.log`.
+
+| break | the tests that fail |
+|---|---|
+| M1. `CausalBlock::block_step` of `Mamba2` adds 1 to its output. | `forward_equals_step_unrolled` on the 6 Mamba-2 settings, `untied_stack_equals_the_stack_of_its_application_views_in_the_step` on the untied Mamba-2 setting, and `hnet_mixes_stage_and_main_family` and `prime_and_class_tokens_through_the_enum` of `block.rs` |
+| M2. The Mamba-3 arm of `CausalBlock::block_step` of `MambaBlock` gives its incoming cache. | `forward_equals_step_unrolled` on the 2 `MambaBlock` Mamba-3 settings, the untied contract in the step on the untied one, and the same two tests of `block.rs` |
+| M3. `CausalBlock::block_forward_packed` of `Mamba3` takes its incoming cache as the origin. | `packed_segments_equal_each_segment_alone` on the 22 Mamba-3 settings that take packed rows |
+| M4. `Block::block_forward` of `MambaBlock` ignores its padding mask. | `padded_rows_equal_each_row_alone` on the 4 `MambaBlock` settings and on the 4 bidirectional settings |
+| M5. `MambaBidiLayersConfig::muon_plan` gives no spec. | `each_family_gives_a_fixed_count_of_muon_specs` |
+| M6. `Block::zero_cache` of `Mamba3` gives one row too many. | `quaternion_bidi_forward_runs` |
+| M7. The serde of `BidiBlockConfig` skips `shared_block` (burn-stack). | `bidi_layers_config_survives_a_json_round_trip`: `parsed.block.shared_block` is `false` |
+| M8. The Mamba-2 arm of `CausalBlock::block_step` of `MambaBlock` adds a random draw to its output. | On the `MambaBlock` Mamba-2 setting: `forward_equals_step_unrolled` and the four step halves `record_round_trip_keeps_the_block_in_the_step`, `json_round_trip_keeps_the_config_in_the_step`, `cache_traversal_moves_every_field_in_the_step` and `cut_keeps_the_outputs_and_the_caches_in_the_step`. Also the same two tests of `block.rs`. |
+
+M1 to M5 and M8 ran the tests of `src/family/`. M6 and M7 ran only the test of their row,
+so their rows do not list the other tests that they can fail.
+
+M7 is in burn-stack, because the JSON test reaches no other new code that can lose a
+field. Another session was open, so M7 did not change `../burn-stack`. It ran on a
+`git archive` of `8c07cc3` in `tmp/t27/burn-stack-m7`, through a `[patch]` to that
+path. A copy restored `Cargo.lock`.
+
+**A gap that this ticket did not add.** A first M4 made `MambaBlock::untied_params`
+give no parameter. No test failed (`tmp/t27/mutation-M4-untied-params.log`). Each untied
+contract returns early when `untied_params` is empty. The tables of
+`src/family/tests/untied.rs` test the `untied_params` of each family, not of the enum.
+
+At BASE, the doc of `mamba_block_settings` said that the untied setting checks the
+untied parameters of the enum. The doc now states the limit. A test that compares the
+untied parameters of `MambaBlock` with those of its block closes the gap. This ticket
+does not add it.
+
+### mnist-ae result
+
+- BASE: `num_params` is 3842 (`tmp/t27/num-params-base.txt`).
+- After the change: 3830 in both runs, 12 fewer.
+- `cargo run --example mnist-ae -- --training --inference --max-batches 20
+  --artifacts-path tmp/t27/mnist-ae`: no panic, exit 0
+  (`tmp/t27/run-mnist-ae.log`).
+- The same command with `--sgd` and `--artifacts-path tmp/t27/mnist-ae-sgd`: no panic,
+  exit 0 (`tmp/t27/run-mnist-ae-sgd.log`). The second path keeps the run from the
+  optimizer record of the first run.
+- The saved `model_config.json` holds `n_enc_layers` 1, `n_dec_layers` 1 and
+  `n_virtual_layers` 2.
+
+### Review
+
+`/mattpocock-skills:code-review` ran on `git diff e20fe71f`, with one Standards agent and
+then one Spec agent. The reports are `tmp/t27/review-standards.md` and
+`tmp/t27/review-spec.md`. The Spec agent found no missing requirement and no wrong
+implementation.
+
+Fixed:
+
+- Stale docs. The header of `src/family/tests/reset_align.rs` names
+  `CausalBlock::reset_align`. The header of `src/family/config.rs` names the
+  bidirectional block config. The headers of `src/family/adapters.rs` and
+  `src/family/tests/mod.rs`, ADR-0009 and the File Map of `CLAUDE.md` name
+  `CausalBlock` or the bidirectional settings.
+- The two comments "first input (before flip)" of `mnist-ae` lose "(before flip)". The
+  flip is inside each bidirectional block.
+- The doc of `mamba_block_settings` states the limit of the untied setting (see the gap
+  above).
+- The failure message of the runner says "these settings", because it also lists the
+  bidirectional settings.
+- The runner has no tuple type `MambaBlockCase` and no `named_settings`. Each function
+  gives `Setting`s, and `Setting::in_bidi_block` makes a bidirectional setting.
+- The doc of `MambaBidiLayersConfig` loses a sentence that the header of
+  `src/family/config.rs` also holds.
+- The doc of `quaternion_bidi_forward_runs` names the two inner blocks.
+- M8 fails the four step halves. No other break failed them.
+- `tmp/t27/check-all-targets.log` records `cargo check --all-targets` with the bench.
+  `scripts/check.sh` does not build the bench.
+- `tmp/t27.discard` tags the ticket directory.
+
+Not changed:
+
+- `on_each_setting` and `on_each_causal_setting` repeat four `run_on` lines. Each
+  runner takes the contract trait of its group, so one function cannot serve both
+  without more code.
+- `AeConfig::muon_plan` takes the specs of the block config, not
+  `NetworkShape::muon_plan`. BASE has the same form, and neither stack has a
+  feed-forward. A change of the Muon plan of `mnist-ae` is out of scope.
+- The default of `n_virtual_layers` goes from 6 to 3, as the Spec agent noted. So the
+  default depth stays 3 bidirectional blocks.
+
+### Coverage result
+
+`./scripts/check.sh --coverage-base tmp/t27/coverage-base.json`. The base report is the
+`--save` report of BASE `e20fe71f`. The log is `tmp/t27/check.log`.
+
+| measure | BASE | working tree |
+|---|---|---|
+| lines | 6965 of 7032 (99.0%) | 6965 of 7032 (99.0%) |
+| branches | 181 of 194 (93.3%) | 181 of 194 (93.3%) |
+| conditions | 84 of 97 (86.6%) | 84 of 97 (86.6%) |
+
+Lost items: 0 lines, 0 branches, 0 conditions.
+
+### Test results
+
+- `cargo test --lib -- --test-threads=1`: 329 passed, 0 failed, 3 ignored.
+- `cargo test --examples -j 1 -- --test-threads=1`: 56 passed, 0 failed, 2 ignored.
+- `cargo check` (also each family alone) and both `cargo doc` runs: no warnings.
+- `./scripts/check.sh --coverage-base tmp/t27/coverage-base.json`: it passes, after the
+  fixes of the review (`tmp/t27/check.log`). The first run found 3 new hard STE
+  findings, and the second run found 3 unresolved doc links. Both are fixed.
