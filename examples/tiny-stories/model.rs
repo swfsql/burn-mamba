@@ -71,10 +71,13 @@ pub fn model_config() -> MambaVocabNetConfig {
         // layer, used again by each virtual pass.
         .with_residuals(ResidualsConfig::MultiGate {
             n_stream: 4,
-            // Start every stream on an equal, unbiased gate, and let training
-            // break the symmetry. The accumulation phase (the first
-            // `n_stream − 1` layers append and do not mix) makes the streams
-            // distinct, so they need no carry bias.
+            // `0.0` starts each gate at `σ(0) = 0.5`. The accumulation phase
+            // (the first `n_stream − 1` joins append a stream and do not
+            // lerp) makes the streams distinct. A carry bias is a separate
+            // choice: it keeps the sum of the increments of the layers `O(1)`
+            // at the start of training.
+            // `MultiGateResidualConfig::depth_init_bias` gives the carry bias
+            // of the Multi-Gate Residuals paper.
             init_bias: 0.0,
             init_bias_offset: 0.0,
             per_virtual_layer: false,

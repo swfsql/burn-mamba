@@ -1,6 +1,6 @@
 # 01: The depth bias of the β gate in `mnist-class`
 
-Status: ready-for-agent
+Status: resolved
 
 Priority: low
 
@@ -180,3 +180,126 @@ usize) -> f64`, which returns `−ln( √(L/21)·(e³+1) − 1 )`, in burn-stack
 - "The burn-stack pin" of `docs/agents/issue-tracker.md`.
 - The module header of `multi_gate` in burn-stack, after the blocker: the
   derivation of the depth bias and the count of `L`.
+
+### Implementation notes
+
+- **The pin:** commit `895fcdd5` moves both `rev` values to burn-stack `24c66f8`
+  (0.50.0), and the version of this crate to 0.93.0.
+- **The workspace:** `tmp/mgr-init-bias-depth/` holds the scripts, the build info,
+  the run directories (`runs/<name>/`) and the table. The paths below are relative
+  to the repo.
+- **The build:** `tmp/mgr-init-bias-depth/build.sh` builds `mnist-class` in release
+  mode with `--features default,backend-cuda`. That build also holds flex, so
+  `tmp/mgr-init-bias-depth/run.sh` sets `BURN_DEVICE=cuda`. The timing run and the
+  A/B used the build `v0.93.0-895fcdd5`. The 4-epoch run used
+  `v0.93.0-895fcdd5-dirty-2d019b73`: commit `895fcdd5` plus the uncommitted diff of
+  this ticket. The `build.txt` of each run directory holds its build info.
+- **The timing run** (`t100-a-s1`): 180 ms for each mini-batch, 12 s for the full
+  validation, 63 s of wall time. At 100 mini-batches, the model did not learn yet
+  (11.35%, loss 2.3039). Step 100 is inside the LR warm-up of 187 steps. A check run
+  of 400 mini-batches (`t400-a-s1`) gave 44.33%. Its time gave the estimate: 401 s
+  for each run of 2000 mini-batches, about 40 min for the 6 runs.
+- **The device of the timing run:** `run.sh` did not set `BURN_DEVICE` yet for
+  `t100-a-s1`, so its `args.txt` does not show it. Its time for each mini-batch
+  (180 ms) is the same as that of `t400-a-s1` (179.5 ms), which ran with
+  `BURN_DEVICE=cuda`.
+- **Arm B:** `tmp/mgr-init-bias-depth/cfg/b-model_config.json` is a copy of the
+  `model_config.json` of `t100-a-s1`. `tmp/mgr-init-bias-depth/cfg/b-model_config.diff`
+  shows one changed line, `init_bias`.
+- **The last validation:** after the last mini-batch of the budget,
+  `mnist-class` runs `epoch_valid` with no batch cap. So the default
+  `--valid-every` (100) and `--valid-batches` (10) give a last validation of the
+  full test set. Each run shows `n = 625`.
+
+### A/B result
+
+`tmp/mgr-init-bias-depth/table.py` reads the `metrics.jsonl` of each run
+(`tmp/mgr-init-bias-depth/table.txt`). Each run has 2000 mini-batches. The loss is the cross-entropy, and
+the accuracy is in %. Both come from the last validation, on the 10 000 test images.
+
+| run    | init_bias             | seed | ms per mini-batch | loss   | acc   |
+| ------ | --------------------- | ---- | ----------------- | ------ | ----- |
+| `a-s1` | `0.0`                 | 1    | 172.1             | 0.5632 | 78.53 |
+| `a-s2` | `0.0`                 | 2    | 165.3             | 1.0328 | 63.39 |
+| `a-s3` | `0.0`                 | 3    | 172.6             | 0.5230 | 81.36 |
+| `b-s1` | `-1.2812786143199872` | 1    | 167.3             | 0.6389 | 78.57 |
+| `b-s2` | `-1.2812786143199872` | 2    | 170.3             | 0.6538 | 77.48 |
+| `b-s3` | `-1.2812786143199872` | 3    | 165.2             | 1.4462 | 47.91 |
+
+| arm | loss mean | loss min | loss max | acc mean | acc min | acc max |
+| --- | --------- | -------- | -------- | -------- | ------- | ------- |
+| A   | 0.7063    | 0.5230   | 1.0328   | 74.43    | 63.39   | 81.36   |
+| B   | 0.9130    | 0.6389   | 1.4462   | 67.99    | 47.91   | 78.57   |
+
+**The rule holds:** `mean_acc(B) = 67.99 ≥ 74.43 − (81.36 − 63.39) = 56.46`. So
+`model.rs` takes `MultiGateResidualConfig::depth_init_bias(L)`, with
+`L = N_VIRTUAL_LAYERS − (N_STREAM − 1) = 1`.
+
+The two runs of one seed share the init (except the bias) and the order of the
+data. The differences B − A of the accuracy are +0.04 (seed 1), +14.09 (seed 2)
+and −33.45 (seed 3). Three seeds do not separate the arms. The rule holds because
+the spread of arm A is 17.97 points.
+
+The low run of arm B is a divergence, not a slow start. The training loss of
+`b-s3` (the mean of each 250 mini-batches) falls to 1.17 at mini-batch 1000. Then
+it rises to 2.13 at mini-batch 1750, and it is 1.72 at the end. The LR is near its
+peak there.
+
+No run of arm A has such a rise. The low run of arm A (`a-s2`) is slow, but its
+loss falls in each window. Three seeds cannot show whether the depth bias causes
+the divergence.
+
+### 4-epoch result
+
+`e4-default`: the default training config (seed 0, 4 epochs, batch 16, 15 000
+mini-batches), with the depth bias of `model.rs`. The A/B gave its estimate:
+15 000 mini-batches at about 170 ms, plus the validations, about 45 min. That is
+less than 1 hour, so the run needed no question. Its wall time was 2669 s. Its
+full validations:
+
+| after epoch | loss   | acc   |
+| ----------- | ------ | ----- |
+| 1           | 0.5957 | 79.37 |
+| 2           | 0.4207 | 86.29 |
+| 3           | 0.3351 | 88.72 |
+| 4           | 0.3206 | 89.17 |
+
+The training loss (the mean of each 1500 mini-batches) falls in each window, from
+1.35 to 0.33. This ticket has no 4-epoch run at `init_bias: 0.0` to compare.
+
+89.17% is 0.83 points under 90. Commit `a6aa1da3` set the "~90%" of the README
+from a line of 90% at the end of epoch 4 (90.66%). That commit counts 89.77% as
+under the line. So the stop rule of step 7 applied, and the agent asked the
+maintainer before the commit. **The maintainer accepts 89.17% as the "~90%"**, so
+the README keeps that value.
+
+### Review
+
+Two review agents read `git diff b581f646`, one after the other.
+
+- **Standards:** one hard finding: some paths of this ticket were relative to
+  `tmp/mgr-init-bias-depth/`, not to the repo. Five judgement calls on the words of
+  the comments:
+  - the subject of "lerps one join less",
+  - "do not mix" against "do not lerp",
+  - "the source" for the Multi-Gate Residuals paper,
+  - the plural of "β gates",
+  - the casing of "Multi-Gate Residuals".
+
+  The fixes cover all six.
+- **Spec:** the stop rule of step 7 (see the 4-epoch result). Three small gaps: the
+  4-epoch estimate, the source of the A/B estimate (the 400 run), and the device of
+  `t100-a-s1`. The implementation notes and the 4-epoch result record them. The
+  agent also names the edit of `CLAUDE.md` (`fbee3a53`) as work outside this
+  ticket. `check.sh` needed it.
+
+### Test results
+
+- `./scripts/check.sh` passes (`tmp/mgr-init-bias-depth/check.log`). Its first run
+  failed at the prose step: a paragraph of this ticket and the **Commits** bullet of
+  `CLAUDE.md` were over the cap of 6 sentences. Commit `fbee3a53` splits that bullet.
+- `cargo test --lib -- --test-threads=1`: 330 passed, 0 failed, 3 ignored.
+- `cargo test --examples -j 1 -- --test-threads=1`: 56 passed, 0 failed, 2 ignored.
+- `cargo check` (also each family alone), `cargo check --examples` and both
+  `cargo doc` runs: no warnings.
+- `rg -n 'need no carry bias' examples` finds nothing.

@@ -4,7 +4,7 @@
 
 use burn_mamba::prelude::{
     ClassLatent, LatentShape, LayerUntied, Mamba3Config, Mamba3Untied, MambaBlockConfig,
-    MambaLatentNetConfig, NetworkShape, ResidualsConfig, RotationKind,
+    MambaLatentNetConfig, MultiGateResidualConfig, NetworkShape, ResidualsConfig, RotationKind,
 };
 use burn_stack::utils::{GradHorizon, Schedule};
 
@@ -12,6 +12,11 @@ use burn_stack::utils::{GradHorizon, Schedule};
 /// Virtual layers reuse the weights of the real layer (except its untied
 /// tensors, see [`model_config`]), so depth costs compute, not parameters.
 const N_VIRTUAL_LAYERS: usize = 4;
+
+/// The count of the residual streams of the Multi-Gate Residuals. The first
+/// `N_STREAM − 1` virtual layers append a stream. Each later virtual layer
+/// lerps the streams through their β gates.
+const N_STREAM: usize = 4;
 
 /// Back-propagate only the last `K` applications of **each real layer**
 /// ([`GradHorizon::Depth`], counted per real layer). Everything below runs on
@@ -65,6 +70,12 @@ pub fn model_config() -> MambaLatentNetConfig {
             Mamba3Untied::OutNorm,
         ]);
 
+    // `L`, the count of the residual joins that lerp, for the depth init of
+    // the β gate. Each virtual layer is one join. The first `N_STREAM − 1`
+    // joins append a stream and do not lerp. With a suppressed first or last
+    // skip (below), one join less lerps, but this stack keeps both.
+    let n_mixing_layers = N_VIRTUAL_LAYERS - (N_STREAM - 1);
+
     // one real layer, applied `N_VIRTUAL_LAYERS` times
     let stack = NetworkShape::new(1)
         .with_n_virtual_layers(Some((N_VIRTUAL_LAYERS, Schedule::Stretched)))
@@ -78,8 +89,11 @@ pub fn model_config() -> MambaLatentNetConfig {
         // the input of each layer, instead of one additive skip
         // (`ResidualsConfig::Standard`).
         .with_residuals(ResidualsConfig::MultiGate {
-            n_stream: 4,
-            init_bias: 0.0,
+            n_stream: N_STREAM,
+            // The depth init of the β gate, the carry bias of the Multi-Gate
+            // Residuals paper. Each gate starts at `β₀(L) = σ(−3)·√(21/L)`,
+            // biased towards carry.
+            init_bias: MultiGateResidualConfig::depth_init_bias(n_mixing_layers),
             init_bias_offset: 0.0,
             // one gate module per real layer, reused by its virtual passes
             per_virtual_layer: false,

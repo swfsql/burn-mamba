@@ -19,7 +19,7 @@ the prediction. Training writes the same PNGs into
 - one real layer, applied as 4 virtual layers,
 - a quaternion transition rotation,
 - one B/C group per head,
-- multi-gate residuals.
+- multi-gate residuals, with the depth init of the β gate.
 
 A comment at each knob explains it. With the training config of `main.rs`
 (batch 16, fp32, one cosine LR schedule over 4 epochs), it gets ~90% validation
