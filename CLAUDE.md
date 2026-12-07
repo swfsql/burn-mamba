@@ -124,6 +124,10 @@ scripts/compare_reports.py BASE --changed 'GLOB'...
   body, and it ends with the `Co-Authored-By:` trailer. A ticket that breaks
   the public API bumps the minor version of this crate in its first breaking
   commit. A pin move to a new minor version of burn-stack is such a break.
+  A skill that writes or changes ticket files in `.scratch/` (for example
+  `/mattpocock-skills:triage`) commits them at its end, with no question to the
+  user. That commit holds only those files. In a change of both repos, commit
+  the ticket files of each repo in that repo.
 - **Pushes**: push the current branch to `origin` when a ticket is complete and
   reviewed, or when the user tells you to. Ask the user before a force-push or
   a tag.
