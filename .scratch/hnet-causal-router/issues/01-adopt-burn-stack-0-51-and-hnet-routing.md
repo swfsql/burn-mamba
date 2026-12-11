@@ -26,3 +26,26 @@ defaults unchanged.
   routers.
 - [ ] Run `./scripts/check.sh` (including `cargo test --lib` and
   `cargo test --examples`) with zero warnings.
+
+## Context
+
+Final ticket of Direction 1. Starts after `burn-stack` tickets `01` to `04` are
+resolved and pushed. Follow the burn-stack pin procedure in
+`docs/agents/issue-tracker.md` before committing.
+
+## Names that stay
+
+- Fixed-length scan wording in `src/family/tests/` ("chunk boundary" between
+  fixed SSD scan chunks) stays unchanged. Rename only H-Net's `chunk_boundary_bs`
+  in `examples/hnet-stories/inference.rs`.
+
+## References
+
+- Consumer call sites: `examples/hnet-stories/inference.rs`,
+  `examples/hnet-stories/model.rs`, `src/family/tests/block.rs`,
+  `src/family/tests/config.rs`.
+- Test seams (`docs/agents/testing.md`): family tests in `src/family/tests/`
+  and example tests (`cargo test --examples -j 1 -- --test-threads=1`).
+- Verification commands: `cargo test --lib -- --test-threads=1`,
+  `cargo test --examples -j 1 -- --test-threads=1` and `./scripts/check.sh`.
+
