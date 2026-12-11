@@ -46,6 +46,8 @@ Feature flags (`Cargo.toml` holds the full list):
 - `../burn-stack/AGENTS.md`: containers. `examples/README.md`: examples.
 - `../burn-stack/docs/burn/autodiff-semantics.md`: Burn autodiff, parameter,
   cache and gradient rules and traps.
+- `../burn-stack/docs/burn/config-semantics.md`: Burn `#[derive(Config)]`
+  defaults, JSON serialization rules and traps.
 - `docs/agents/`: skill wiring: `issue-tracker.md` (`.scratch/<feature>/` and
   two-repo pin rules), `triage-labels.md`, `domain.md`, `testing.md` (seams,
   coverage and bench gates), `agent-brief.md` and `code-review.md`.
