@@ -78,7 +78,7 @@ run keeps it:
 `--inference` prints one story per temperature and a continuation of each
 prompt (`-- --prompt <TEXT>`, repeatable).
 
-- `-- --show-chunks` marks each kept character: before the character in
+- `-- --show-chunks` marks each kept position: before the character in
   `start` mode and after it in `end` mode (`|` for one stage, `‖` for two).
 - `-- --step-mode masked` (the default) steps the inner H-Net of a stage on
   every row. It keeps the old inner state on rows whose position is not kept.

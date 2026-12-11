@@ -19,7 +19,8 @@
 //! **The chunk view** (`-- --show-chunks`). `forward` from a cache equals
 //! `step` unrolled, so the decisions of the decode are those of one `forward`
 //! over the finished story. [`show_chunks`] runs that `forward` and marks each
-//! kept character: before it in `Start` mode and after it in `End` mode.
+//! kept position: before the character in `Start` mode and after it in `End`
+//! mode.
 
 use crate::AppArgs;
 use crate::dataset::{VOCAB, pair};
@@ -185,7 +186,7 @@ fn tokens(tokens: &[u8], device: &Device) -> Tensor<3, Int> {
 }
 
 /// `text` (generated after `prompt_tokens`), with a mark at each kept
-/// character. Stages in `Start` mode mark before the character (chunk start),
+/// position. Stages in `Start` mode mark before the character (chunk start),
 /// and stages in `End` mode mark after it (chunk end). The mark is `|` for one
 /// stage, `‖` for two stages, and `⦀` for deeper stacks.
 ///

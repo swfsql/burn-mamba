@@ -1,6 +1,6 @@
 # 01: Adopt burn-stack 0.51.0, kept_bs and hnet-stories routing controls
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: `../burn-stack/.scratch/hnet-causal-router/issues/01-paired-routing-mode-and-kept-bs.md`, `../burn-stack/.scratch/hnet-causal-router/issues/02-per-stage-router-kind.md`, `../burn-stack/.scratch/hnet-causal-router/issues/03-relax-hnet-forward-to-block.md`, `../burn-stack/.scratch/hnet-causal-router/issues/04-optional-decoder-and-forward-main.md`
 
@@ -13,18 +13,18 @@ Spec: `../spec.md`
 CLI and config options for routing mode and router kind while keeping existing
 defaults unchanged.
 
-- [ ] Push the completed `burn-stack` 0.51.0 commits, update both `burn-stack`
+- [x] Push the completed `burn-stack` 0.51.0 commits, update both `burn-stack`
   `rev` pins in `burn-mamba` (leaving `[patch]` commented out), and update the
   lockfile.
-- [ ] Update `hnet-stories` and any other `burn-mamba` references from
+- [x] Update `hnet-stories` and any other `burn-mamba` references from
   `chunk_boundary_bs` to `kept_bs`.
-- [ ] Expose routing mode (`Start` default, `End`) and router kind (`Cosine`
+- [x] Expose routing mode (`Start` default, `End`) and router kind (`Cosine`
   default, `Predictor`) in `hnet-stories` config and CLI flags without breaking
   default runs.
-- [ ] Add family tests checking `MambaHNetVocabNet` config round-trip and
+- [x] Add family tests checking `MambaHNetVocabNet` config round-trip and
   forward-versus-step parity in `End` mode with `Cosine` and `Predictor`
   routers.
-- [ ] Run `./scripts/check.sh` (including `cargo test --lib` and
+- [x] Run `./scripts/check.sh` (including `cargo test --lib` and
   `cargo test --examples`) with zero warnings.
 
 ## Context
@@ -48,4 +48,15 @@ resolved and pushed. Follow the burn-stack pin procedure in
   and example tests (`cargo test --examples -j 1 -- --test-threads=1`).
 - Verification commands: `cargo test --lib -- --test-threads=1`,
   `cargo test --examples -j 1 -- --test-threads=1` and `./scripts/check.sh`.
+
+## Comments
+
+### Mutation result
+
+- `show_chunks_marks_before_in_start_mode_and_after_in_end_mode` failed first
+  before updating `show_chunks` (`"hell|o"` instead of `"hello|"`).
+- Defaulting `routing_mode` to `End` and removing the `End`-mode guards in
+  `ModelFlags::parse` plus omitting stage routing setters in `model_config`
+  failed `default_model_flags_preserve_start_cosine_config`,
+  `invalid_routing_flags_panic`, and `routing_flags_configure_end_mode_and_knobs`.
 

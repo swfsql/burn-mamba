@@ -17,7 +17,7 @@
 //!   a separator character. So an unprompted sample needs no seed character.
 //! - Inference prefills an optional prompt with one chunkwise `forward`, then
 //!   samples one character per `step`. `-- --show-chunks` marks each kept
-//!   character.
+//!   position.
 //!
 //! The example's own flags ([`cli`]) go after the trailing `--`. The run
 //! writes the H-Net recipe into the `model_config.json` of the artifacts. The

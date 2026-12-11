@@ -64,8 +64,8 @@
   - the bits of whole long stories (`-- --long-stories`).
 - **`hnet-stories`** ([`hnet-stories/README.md`](hnet-stories/README.md), work
   in progress): a character-level H-Net of Mamba-3 stacks on the same corpus.
-  The model learns where its chunks start: the stages run on the characters,
-  and the main stack runs on the chunks. The example also takes
+  The model learns where its chunks start or end: the stages run on the
+  characters, and the main stack runs on the chunks. The example also takes
   `-- --context-use` and `-- --long-stories`, the measures of `tiny-stories`.
   Its README covers these topics:
   - the stages,

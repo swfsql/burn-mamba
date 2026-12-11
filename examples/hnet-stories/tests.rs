@@ -60,8 +60,8 @@ fn tiny_settings(n_stages: usize) -> Settings {
     }
 }
 
-/// `show_chunks` places marks before kept characters in `Start` mode and after
-/// kept characters in `End` mode, stacking `‖` when two stages keep the same
+/// `show_chunks` places marks before kept positions in `Start` mode and after
+/// kept positions in `End` mode, stacking `‖` when two stages keep the same
 /// position.
 #[test]
 fn show_chunks_marks_before_in_start_mode_and_after_in_end_mode() {
