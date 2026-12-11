@@ -7,7 +7,7 @@ Issues and specs for this repo are markdown files in `.scratch/`.
 - Each feature has one directory: `.scratch/<feature-slug>/`.
 - The spec is `.scratch/<feature-slug>/spec.md`. It has no `Status:` line.
 - Each implementation ticket is one file: `.scratch/<feature-slug>/issues/<NN>-<slug>.md`. The numbers start at `01`. Never put all the tickets in one combined file.
-- A `Status:` line near the top of each issue file records the triage state. `triage-labels.md` gives the role strings.
+- A `Status:` line near the top of each issue file records the triage state. `triage-labels.md` gives the role strings. When a ticket finishes review and its commits land, set `Status: resolved`.
 - Every `ready-for-agent` ticket (from `/to-tickets` or `/triage`) includes the applicable sections of `docs/agents/agent-brief.md`.
 - Large third-party research clones live in `tmp/<feature-slug>/` with a `.discard` tag. Keep only small cited artifacts in `.scratch/<feature-slug>/downloads/`.
 - Comments and conversation history go at the bottom of the file, under a `## Comments` heading.

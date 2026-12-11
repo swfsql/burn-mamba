@@ -9,7 +9,7 @@ The skills use five canonical triage roles, plus one closed state. This file map
 | `ready-for-agent`          | `ready-for-agent`    | It is fully specified, ready for an AFK agent |
 | `ready-for-human`          | `ready-for-human`    | A human must implement it                     |
 | `wontfix`                  | `wontfix`            | No one will do it                             |
-| `resolved` (wayfinder)     | `resolved`           | It is complete, or its question has an answer |
+| `resolved`                 | `resolved`           | It is complete, or its question has an answer |
 
 When a skill names a role (for example, "apply the AFK-ready triage label"), use the string of that role from this table.
 

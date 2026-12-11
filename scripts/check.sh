@@ -5,15 +5,21 @@
 # `--coverage-base BASE`: the coverage step compares the working tree with BASE,
 # a git revision or a report of `coverage.py --save`. A path is relative to the
 # repo. With no BASE, the step gives the coverage alone.
+# `--no-coverage`: skip the coverage step (for fast pre-review runs).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 coverage_base=""
+run_coverage=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --coverage-base)
             coverage_base="${2:?--coverage-base takes a git revision or a report}"
             shift 2
+            ;;
+        --no-coverage)
+            run_coverage=0
+            shift
             ;;
         *)
             echo "error: unknown argument \`$1\`." >&2
@@ -132,6 +138,15 @@ if [ -z "${CI:-}" ]; then
     check_prose
 fi
 
+if git grep -n -E 'Device::default\(\)' -- src/; then
+    echo "error: use burn-stack's test_device() instead of Device::default() in src/." >&2
+    exit 1
+fi
+if git grep -n -E '\.try_to_vec\(' -- src/; then
+    echo "error: use try_into_vec_as instead of try_to_vec in src/." >&2
+    exit 1
+fi
+
 python3 scripts/compare_reports.py --selftest
 python3 scripts/kernels_report.py --selftest
 
@@ -142,7 +157,9 @@ for family in mamba1 mamba2 mamba3; do
     no_warnings cargo check --tests --no-default-features --features "$family,backend-flex"
 done
 cargo test --lib -- --test-threads=1
-check_coverage
+if [ "$run_coverage" -eq 1 ]; then
+    check_coverage
+fi
 cargo test --examples -j 1 -- --test-threads=1
 # The deployed docs hold the private items. The public docs run last, so
 # `target/doc` keeps them.
