@@ -1,12 +1,12 @@
 # Agent briefs
 
-`/mattpocock-skills:triage` writes an agent brief from the template of its
-`AGENT-BRIEF.md`. A brief in burn-mamba or in burn-stack also has the sections below,
-each one when its condition holds.
+`/mattpocock-skills:triage` and `/mattpocock-skills:to-tickets` produce
+`ready-for-agent` tickets. A ticket in burn-mamba or in burn-stack also carries
+the sections below, each one when its condition holds.
 
-The implementer of a brief starts cold. It has the ticket, `CLAUDE.md` and the repos,
-but not the triage conversation. So the brief holds each fact and each reason that the
-conversation found.
+The implementer of a ticket starts cold. It has the ticket, `AGENTS.md`,
+`CODING_STANDARDS.md` and the repos, but not the design conversation. So the
+ticket holds each fact and each reason that the conversation found.
 
 | Section | When | What it holds |
 |---|---|---|

@@ -147,7 +147,7 @@ makes no claim about that source.
 
 ### Letters with another meaning in a source
 
-A letter in the Notation table of `CLAUDE.md` can have another meaning in a source.
+A letter in `docs/notation.md` can have another meaning in a source.
 A port can bind the letter to the wrong axis or tensor. The port can still pass the
 shape checks when two dimensions have equal sizes. The letters of H-Net and
 Multi-Gate Residuals are in `../burn-stack/docs/source-terms.md`.

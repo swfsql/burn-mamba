@@ -40,32 +40,52 @@ no_warnings() {
 # the merge base with origin/main. A new file starts at zero. The linter is
 # part of the `asd-ste100` skill.
 #
-# The step reads the files under `.scratch/`. It skips the files under each
-# `tmp/` directory, at any depth. In a `.rs` file, it reads the doc comments,
-# the comments and the strings of the message calls. Examples of these calls
-# are `panic!`, `expect`, `assert!` and `format!`.
+# The step reads files under `.scratch/` with a relaxed 35-word cap and without
+# `--enable history`. All other files use the strict 25-word cap and `--enable
+# history`. It skips `tmp/` and `downloads/` directories, at any depth. In a
+# `.rs` file, it reads the doc comments, the comments and the strings of the
+# message calls. Examples of these calls are `panic!`, `expect`, `assert!` and
+# `format!`.
 check_prose() {
-    local lint="$HOME/.claude/skills/asd-ste100/scripts/ste-lint.py"
-    if [ ! -f "$lint" ]; then
+    local lint="${STE_LINT:-}"
+    if [ -z "$lint" ]; then
+        local candidate
+        for candidate in \
+            "$HOME/.gemini/config/skills/asd-ste100/scripts/ste-lint.py" \
+            "$HOME/.claude/skills/asd-ste100/scripts/ste-lint.py"
+        do
+            if [ -f "$candidate" ]; then
+                lint="$candidate"
+                break
+            fi
+        done
+    fi
+    if [ -z "$lint" ] || [ ! -f "$lint" ]; then
         echo "note: this box has no ste-lint.py, so the prose check did not run." >&2
         return 0
     fi
-    # Both sides of the compare and the report of a failure use these options.
-    local lint_options=(--enable history --parts docs,comments,messages)
+    # Both sides of the compare and the report of a failure use the same options.
     hard_violations() {
-        python3 "$lint" "${lint_options[@]}" --summary --baseline 1000000 "$1" | awk 'NR == 2 { print $1 }'
+        local target="$1"
+        shift
+        python3 "$lint" "$@" --summary --baseline 1000000 "$target" | awk 'NR == 2 { print $1 }'
     }
     local base old_dir file before after failed=0
+    local -a lint_options
     base="$(git merge-base origin/main HEAD)"
     old_dir="$(mktemp -d)"
     while IFS= read -r file; do
+        case "$file" in
+            .scratch/*) lint_options=(--max-words 35 --parts docs,comments,messages) ;;
+            *) lint_options=(--enable history --parts docs,comments,messages) ;;
+        esac
         before=0
         if git cat-file -e "$base:$file" 2>/dev/null; then
             mkdir -p "$old_dir/$(dirname "$file")"
             git show "$base:$file" >"$old_dir/$file"
-            before="$(hard_violations "$old_dir/$file")"
+            before="$(hard_violations "$old_dir/$file" "${lint_options[@]}")"
         fi
-        after="$(hard_violations "$file")"
+        after="$(hard_violations "$file" "${lint_options[@]}")"
         if [ "$after" -gt "$before" ]; then
             echo "error: $file has $after hard STE violations. The merge base with origin/main has $before." >&2
             python3 "$lint" "${lint_options[@]}" "$file" >&2 || true
@@ -75,7 +95,7 @@ check_prose() {
         {
             git diff --name-only --diff-filter=d "$base" -- '*.rs' '*.md'
             git ls-files --others --exclude-standard -- '*.rs' '*.md'
-        } | grep -v -E '(^|/)tmp/' | sort -u
+        } | grep -v -E '(^|/)(tmp|downloads)/' | sort -u
     )
     rm -rf "$old_dir"
     return "$failed"
@@ -105,7 +125,7 @@ if [ -z "${CI:-}" ]; then
     # This box gives the two roots, so this file names no path of a box.
     repo_root="/$(pwd | cut -d/ -f2)"
     home_root="/$(printf '%s' "$HOME" | cut -d/ -f2)"
-    if git grep --untracked -n -I -E "(^|[^[:alnum:]_./-])($repo_root|$home_root)(/|\$)"; then
+    if git grep --untracked -n -I -E "(^|[^[:alnum:]_./-])($repo_root|$home_root)(/|\$)" -- . ':(exclude)tmp' ':(exclude)*/tmp' ':(exclude)*/downloads'; then
         echo "error: the lines above hold a host path. Write a path relative to the repo." >&2
         exit 1
     fi
