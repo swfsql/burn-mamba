@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 ## What This Project Is
 
@@ -148,7 +148,7 @@ scripts/compare_reports.py BASE --changed 'GLOB'...
 - `info/`: standalone derivation notes. Each note has a float64 `numpy` check
   in `scripts/`, with check numbers that match its sections. Cite a note. Do
   not restate it.
-- `../burn-stack/`: the containers. Start from its `CLAUDE.md`.
+- `../burn-stack/`: the containers. Start from its `AGENTS.md`.
   `examples/README.md`: the examples.
 - `../burn-stack/docs/burn/autodiff-semantics.md`: the rules of Burn for devices,
   autodiff, gradients, parameters and caches, with their traps. Read it before you
