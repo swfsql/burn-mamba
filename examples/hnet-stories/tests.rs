@@ -1,0 +1,184 @@
+//! Unit tests for `hnet-stories`: `show_chunks` marker placement, CLI routing
+//! flags, and model config wiring.
+
+use crate::cli::ModelFlags;
+use crate::dataset::VOCAB_SIZE;
+use crate::inference::show_chunks;
+use crate::model::{HNetStoriesConfig, model_config};
+use crate::training::Settings;
+use burn::config::{Config, config_to_json};
+use burn::module::Module;
+use burn_mamba::prelude::{Mamba3Config, MambaBlockConfig, MambaHNetVocabNet, MambaHNetVocabNetConfig, MambaScanOptions};
+use burn_stack::modules::NetworkShape;
+use burn_stack::modules::hnet::{HNetShape, HNetStageShape, HNetVocabShape, RouterKind, RoutingMode, StepMode};
+use burn_stack::utils::test_helpers::test_device;
+use pico_args::Arguments;
+use std::ffi::OsString;
+use std::panic::catch_unwind;
+
+/// Build a tiny Mamba-3 H-Net vocab network with `n_stages` stages and no
+/// start embeddings, for deterministic `show_chunks` checks.
+fn tiny_hnet(
+    n_stages: usize,
+    routing_mode: RoutingMode,
+    router_kind: RouterKind,
+    force_last: bool,
+) -> MambaHNetVocabNet {
+    let device = test_device();
+    let block = || {
+        MambaBlockConfig::Mamba3(
+            Mamba3Config::new(16).with_expand(2).with_per_head_dim(4).with_state_rank(4),
+        )
+    };
+    let stack = || NetworkShape::new(1);
+    let stages = (0..n_stages)
+        .map(|_| {
+            HNetStageShape::with_stacks(stack(), stack())
+                .with_routing_mode(routing_mode)
+                .with_router_kind(router_kind)
+                .with_force_last(force_last)
+        })
+        .collect();
+    let shape = HNetVocabShape::new(HNetShape::new(stages, stack()), VOCAB_SIZE)
+        .with_pad_vocab_size_multiple(1)
+        .with_missing_lm_head(true)
+        .with_n_start_embeddings(0);
+    let config = MambaHNetVocabNetConfig::new(shape, vec![block(); n_stages], block());
+    config.init(&device)
+}
+
+fn tiny_settings(n_stages: usize) -> Settings {
+    Settings {
+        scan_options: (MambaScanOptions::mamba3_default(), MambaScanOptions::mamba3_default()),
+        step_mode: StepMode::Masked,
+        capture: false,
+        show_chunks: true,
+        chunk_log: 0,
+        ratio_targets: vec![4.0; n_stages],
+        ratio_weight: 0.3,
+        lr_multipliers: vec![1.0; n_stages + 1],
+    }
+}
+
+/// `show_chunks` places marks before kept characters in `Start` mode and after
+/// kept characters in `End` mode, stacking `‖` when two stages keep the same
+/// position.
+#[test]
+fn show_chunks_marks_before_in_start_mode_and_after_in_end_mode() {
+    let device = test_device();
+
+    // Start mode forces position 0 kept on a fresh row, so the first mark
+    // must precede the first character.
+    let start_net = tiny_hnet(1, RoutingMode::Start, RouterKind::Cosine, false);
+    let start_out = show_chunks(&start_net, &tiny_settings(1), &device, &[], "hello");
+    assert!(
+        start_out.starts_with('|'),
+        "Start mode must mark before position 0, got {start_out:?}",
+    );
+
+    // At init, Predictor gives p = 0.5 everywhere (not kept), and `force_last`
+    // forces only the last position kept. End mode must mark after that character.
+    let end1 = tiny_hnet(1, RoutingMode::End, RouterKind::Predictor, true);
+    let end1_out = show_chunks(&end1, &tiny_settings(1), &device, &[], "hello");
+    assert_eq!(end1_out, "hello|", "1-stage End mode must mark after the chunk end");
+
+    // With 2 stages, stage 0 keeps only the last character and stage 1 receives
+    // length 1 with `force_last`, so both stages keep the last character (`‖`).
+    let end2 = tiny_hnet(2, RoutingMode::End, RouterKind::Predictor, true);
+    let end2_out = show_chunks(&end2, &tiny_settings(2), &device, &[], "hello");
+    assert_eq!(end2_out, "hello‖", "2-stage End mode must stack marks after the chunk end");
+}
+
+fn parse_model_flags(args: &[&str]) -> ModelFlags {
+    let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let mut pargs = Arguments::from_vec(os_args);
+    let flags = ModelFlags::parse(&mut pargs);
+    assert!(pargs.finish().is_empty(), "unexpected leftover flags");
+    flags
+}
+
+fn json_round_trip(config: &HNetStoriesConfig) -> HNetStoriesConfig {
+    let json = config_to_json(config);
+    let parsed = HNetStoriesConfig::load_binary(json.as_bytes()).expect("config JSON must parse");
+    assert_eq!(config_to_json(&parsed), json);
+    parsed
+}
+
+/// Default CLI flags keep 1 stage, `Start` mode, `Cosine` router, and disabled
+/// `End`-mode options.
+#[test]
+fn default_model_flags_preserve_start_cosine_config() {
+    let device = test_device();
+    let flags = parse_model_flags(&[]);
+    assert_eq!(flags.stages, 1);
+    assert_eq!(flags.routing_mode, RoutingMode::Start);
+    assert_eq!(flags.router_kind, RouterKind::Cosine);
+    assert!(!flags.learnable_init_smooth);
+    assert!(!flags.force_end_on_start);
+
+    let config = model_config(&flags);
+    let parsed = json_round_trip(&config);
+    assert_eq!(parsed.model.shape.hnet.stages.len(), 1);
+    let stage = &parsed.model.shape.hnet.stages[0];
+    assert_eq!(stage.routing_mode, RoutingMode::Start);
+    assert_eq!(stage.router_kind, RouterKind::Cosine);
+    assert!(!stage.learnable_init_smooth);
+    assert!(!parsed.model.shape.force_end_on_start);
+    assert_eq!(parsed.model.init(&device).num_params(), config.model.init(&device).num_params());
+}
+
+/// Routing CLI flags configure `End` mode, `Cosine` or `Predictor` routers,
+/// learnable initial smooth, and forced end on start across all stages.
+#[test]
+fn routing_flags_configure_end_mode_and_knobs() {
+    let device = test_device();
+
+    let end_cosine = parse_model_flags(&["--routing-mode", "end"]);
+    assert_eq!(end_cosine.routing_mode, RoutingMode::End);
+    assert_eq!(end_cosine.router_kind, RouterKind::Cosine);
+    assert!(!end_cosine.learnable_init_smooth);
+    assert!(!end_cosine.force_end_on_start);
+    let parsed_cosine = json_round_trip(&model_config(&end_cosine));
+    assert_eq!(parsed_cosine.model.shape.hnet.stages[0].routing_mode, RoutingMode::End);
+    assert_eq!(parsed_cosine.model.shape.hnet.stages[0].router_kind, RouterKind::Cosine);
+
+    let end_pred = parse_model_flags(&[
+        "--stages",
+        "2",
+        "--routing-mode",
+        "end",
+        "--router-kind",
+        "predictor",
+        "--learnable-init-smooth",
+        "--force-end-on-start",
+    ]);
+    assert_eq!(end_pred.stages, 2);
+    assert_eq!(end_pred.routing_mode, RoutingMode::End);
+    assert_eq!(end_pred.router_kind, RouterKind::Predictor);
+    assert!(end_pred.learnable_init_smooth);
+    assert!(end_pred.force_end_on_start);
+
+    let config = model_config(&end_pred);
+    let parsed = json_round_trip(&config);
+    assert_eq!(parsed.model.shape.hnet.stages.len(), 2);
+    for stage in &parsed.model.shape.hnet.stages {
+        assert_eq!(stage.routing_mode, RoutingMode::End);
+        assert_eq!(stage.router_kind, RouterKind::Predictor);
+        assert!(stage.learnable_init_smooth);
+    }
+    assert!(parsed.model.shape.force_end_on_start);
+    assert_eq!(parsed.model.init(&device).num_params(), config.model.init(&device).num_params());
+}
+
+/// Invalid routing flag values and incompatible combinations panic on parse.
+#[test]
+fn invalid_routing_flags_panic() {
+    for bad in [
+        &["--router-kind", "predictor"][..],
+        &["--force-end-on-start"][..],
+        &["--routing-mode", "invalid"][..],
+        &["--router-kind", "invalid"][..],
+    ] {
+        assert!(catch_unwind(|| parse_model_flags(bad)).is_err(), "expected panic for {bad:?}");
+    }
+}

@@ -15,7 +15,7 @@ use crate::common::{parse_pathway, parse_ssd_chunk_len, parse_ssd_path};
 use crate::common::tiny_stories::lm::Overrides;
 use crate::inference::{PROMPT_TEMPERATURE, Prompting};
 use burn_mamba::prelude::{Mamba3ScanOptions, MambaScanOptions};
-use burn_stack::modules::hnet::StepMode;
+use burn_stack::modules::hnet::{RouterKind, RoutingMode, StepMode};
 
 /// `-- --help`, below the corpus knobs.
 const HELP: &str = concat!(
@@ -26,8 +26,12 @@ const HELP: &str = concat!(
     "    --main-ssd-chunk-len <L>  The chunk length of the main stack, in write positions (default: that of --ssd-chunk-len)\n",
     "    --main-pathway <P>     The pathway of the main stack (default: that of --pathway)\n",
     "    --stages <N>           A new model: the number of stages, 1 or 2 (default 1)\n",
-    "    --step-mode <M>        How a decode step runs the inner H-Net of a stage: masked (default, capturable) or gathered (only the rows that start a chunk, read on the host)\n",
-    "    --show-chunks          Mark the chunk starts in each sample: | where stage 0 starts a chunk, ‖ where stage 1 also does\n",
+    "    --routing-mode <M>     A new model: routing mode of every stage, start (default) or end\n",
+    "    --router-kind <K>      A new model: router kind of every stage, cosine (default) or predictor (requires end mode)\n",
+    "    --learnable-init-smooth  A new model: use a learnable zero-initialized initial smooth vector in every stage\n",
+    "    --force-end-on-start   A new model: force a chunk end on the last start embedding at stage 0 (requires end mode)\n",
+    "    --step-mode <M>        How a decode step runs the inner H-Net of a stage: masked (default, capturable) or gathered (only rows with a kept position, read on the host)\n",
+    "    --show-chunks          Mark kept positions in each sample: before the character in start mode, after in end mode (| for one stage, ‖ for two)\n",
     "    --chunk-log <N>        Print the chunk ratios of each stage once per N training windows (default 100, 0 never)\n",
     "    --prompt <TEXT>        At inference, continue TEXT instead of the built-in prompts. Give the flag again for each prompt\n",
     "    --continuations <N>    At inference, the number of continuations of each prompt, each with its own seed (default 1)\n",
@@ -39,10 +43,53 @@ const HELP: &str = concat!(
 );
 
 /// The shape of a new model (a saved model config ignores these).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelFlags {
     /// `--stages`.
     pub stages: usize,
+    /// `--routing-mode`: `Start` (default) or `End`.
+    pub routing_mode: RoutingMode,
+    /// `--router-kind`: `Cosine` (default) or `Predictor`.
+    pub router_kind: RouterKind,
+    /// `--learnable-init-smooth`: learnable fresh-row initial smooth vector.
+    pub learnable_init_smooth: bool,
+    /// `--force-end-on-start`: force a chunk end on the last start embedding.
+    pub force_end_on_start: bool,
+}
+
+impl ModelFlags {
+    /// Parse the new-model flags from `pargs`.
+    pub fn parse(pargs: &mut pico_args::Arguments) -> Self {
+        let stages = pargs.opt_value_from_str("--stages").unwrap().unwrap_or(1);
+        assert!(matches!(stages, 1 | 2), "--stages must be 1 or 2");
+        let routing_mode = pargs
+            .opt_value_from_fn("--routing-mode", |value: &str| match value {
+                "start" => Ok(RoutingMode::Start),
+                "end" => Ok(RoutingMode::End),
+                other => Err(format!("--routing-mode must be 'start' or 'end', got {other:?}")),
+            })
+            .unwrap()
+            .unwrap_or_default();
+        let router_kind = pargs
+            .opt_value_from_fn("--router-kind", |value: &str| match value {
+                "cosine" => Ok(RouterKind::Cosine),
+                "predictor" => Ok(RouterKind::Predictor),
+                other => Err(format!("--router-kind must be 'cosine' or 'predictor', got {other:?}")),
+            })
+            .unwrap()
+            .unwrap_or_default();
+        let learnable_init_smooth = pargs.contains("--learnable-init-smooth");
+        let force_end_on_start = pargs.contains("--force-end-on-start");
+        assert!(
+            router_kind != RouterKind::Predictor || routing_mode == RoutingMode::End,
+            "--router-kind predictor requires --routing-mode end",
+        );
+        assert!(
+            !force_end_on_start || routing_mode == RoutingMode::End,
+            "--force-end-on-start requires --routing-mode end",
+        );
+        Self { stages, routing_mode, router_kind, learnable_init_smooth, force_end_on_start }
+    }
 }
 
 /// The parsed flags.
@@ -106,8 +153,7 @@ impl Cli {
             Mamba3ScanOptions::new(main_ssd_path).with_chunk_len(main_chunk_len).with_pathway(main_pathway);
         let scan_options =
             (MambaScanOptions::Mamba3(stage_scan_options), MambaScanOptions::Mamba3(main_scan_options));
-        let model = ModelFlags { stages: pargs.opt_value_from_str("--stages").unwrap().unwrap_or(1) };
-        assert!(matches!(model.stages, 1 | 2), "--stages must be 1 or 2");
+        let model = ModelFlags::parse(&mut pargs);
         let step_mode = pargs
             .opt_value_from_fn("--step-mode", |value: &str| match value {
                 "masked" => Ok(StepMode::Masked),

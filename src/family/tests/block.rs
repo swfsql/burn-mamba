@@ -313,7 +313,7 @@ fn hnet_mixes_stage_and_main_family() {
     let wide = MambaBlockConfig::Mamba3(m3());
     let narrow = MambaBlockConfig::Mamba2(m2_of_width(8));
     let stack = || NetworkShape::new(2);
-    let shape = HNetShape::new(vec![HNetStageShape::new(stack(), stack())], stack());
+    let shape = HNetShape::new(vec![HNetStageShape::with_stacks(stack(), stack())], stack());
     let config = MambaHNetVocabNetConfig::new(
         HNetVocabShape::new(shape, VOCAB).with_missing_lm_head(true),
         vec![narrow],
@@ -341,6 +341,117 @@ fn hnet_mixes_stage_and_main_family() {
     let loss = whole.sum() + routing[0].ratio_loss(3.0).sum();
     let grads = GradientsParams::from_grads(loss.backward(), &net);
     let _net = optim.step(1e-3, net, grads);
+}
+
+/// In `End` mode with `Cosine` or `Predictor` routers, `forward` matches
+/// `step` unrolled across both step modes, and `forward_opened` matches
+/// `prime` followed by `step`.
+#[test]
+#[cfg(all(feature = "mamba2", feature = "mamba3", feature = "optim"))]
+fn hnet_end_mode_matches_step_for_cosine_and_predictor() {
+    use burn::optim::{AdamWConfig, GradientsParams};
+    use burn_stack::modules::hnet::{
+        HNetShape, HNetStageShape, HNetVocabShape, Router, RouterKind, RoutingMode, StepMode,
+    };
+    use burn_stack::optim::FallbackConfig;
+
+    const VOCAB: usize = 11;
+    const BATCH: usize = 2;
+    const SEQ: usize = 8;
+    let device = test_device().autodiff();
+    device.seed(42);
+    let scan_options = (MambaScanOptions::mamba2_default(), MambaScanOptions::mamba3_default());
+    let pairs: Vec<i64> = (0..(BATCH * SEQ) as i64).flat_map(|i| [(i * 7 + 3) % VOCAB as i64, i % 2]).collect();
+    let x = Tensor::<1, Int>::from_ints(pairs.as_slice(), &device).reshape([BATCH, SEQ, 2]);
+
+    for (tag, router_kind) in [("Cosine", RouterKind::Cosine), ("Predictor", RouterKind::Predictor)] {
+        let wide = MambaBlockConfig::Mamba3(m3());
+        let narrow = MambaBlockConfig::Mamba2(m2_of_width(8));
+        let stack = || NetworkShape::new(2);
+        let stage_shape = HNetStageShape::with_stacks(stack(), stack())
+            .with_routing_mode(RoutingMode::End)
+            .with_router_kind(router_kind)
+            .with_learnable_init_smooth(true);
+        let hnet_shape = HNetShape::new(vec![stage_shape], stack());
+        let config = MambaHNetVocabNetConfig::new(
+            HNetVocabShape::new(hnet_shape, VOCAB)
+                .with_missing_lm_head(true)
+                .with_n_start_embeddings(2)
+                .with_force_end_on_start(true),
+            vec![narrow],
+            wide,
+        );
+        let mut net: MambaHNetVocabNet = config.init(&device);
+        // Draw non-zero predictor and initial-smooth weights so both kept and
+        // non-kept positions run through the inner Mamba-3 main stack.
+        if let Router::Predictor(pred) = &mut net.hnet.stages[0].router {
+            pred.proj.weight = pred.proj.weight.clone().map(|w| {
+                Tensor::random(w.shape(), Distribution::Normal(0.0, 0.8), &w.device())
+                    .set_require_grad(w.is_require_grad())
+            });
+            pred.proj.bias = pred.proj.bias.clone().map(|b| {
+                b.map(|t| Tensor::full(t.shape(), 0.15, &t.device()).set_require_grad(t.is_require_grad()))
+            });
+        }
+        if let Some(init_smooth) = &mut net.hnet.stages[0].init_smooth {
+            *init_smooth = init_smooth.clone().map(|v| {
+                Tensor::random(v.shape(), Distribution::Normal(0.0, 0.2), &v.device())
+                    .set_require_grad(v.is_require_grad())
+            });
+        }
+
+        let (whole, caches_fwd, routing) = net.forward(x.clone(), None, scan_options.clone(), None);
+        let fwd_kept: Vec<i64> = routing[0].kept_bs.clone().int().into_data().try_into_vec_as().unwrap();
+        assert!(
+            fwd_kept.iter().any(|&v| v != 0) && fwd_kept.iter().any(|&v| v == 0),
+            "{tag}: test must exercise both kept and non-kept positions",
+        );
+
+        for mode in [StepMode::Masked, StepMode::Gathered] {
+            let mut caches = None;
+            let mut step_kept = vec![0i64; BATCH * SEQ];
+            for t in 0..SEQ {
+                let (y, c, r) = net.step(x.clone().narrow(1, t, 1).squeeze_dim(1), caches, mode);
+                caches = Some(c);
+                let d = max_rel_diff(y, whole.clone().narrow(1, t, 1).squeeze_dim(1));
+                assert!(d < dtype_tol(TOL), "{tag}/{mode:?}: position {t} differs by {d}");
+                let k_b: Vec<i64> = r[0].kept_bs.clone().int().into_data().try_into_vec_as().unwrap();
+                for b in 0..BATCH {
+                    step_kept[b * SEQ + t] = k_b[b];
+                }
+            }
+            assert_eq!(step_kept, fwd_kept, "{tag}/{mode:?}: kept_bs mismatch");
+            let cd = cache_diff(caches_fwd.clone(), caches.unwrap());
+            assert!(cd < dtype_tol(TOL), "{tag}/{mode:?}: final caches differ by {cd}");
+        }
+
+        // `forward_opened` matches `prime` followed by `step` under `force_end_on_start`.
+        let (opened, caches_opened, _) = net.forward_opened(x.clone(), scan_options.clone(), None);
+        let n_start = net.n_start();
+        let (primed, mut caches) = net.prime(BATCH, StepMode::Masked).expect("start embeddings exist");
+        let pd = max_rel_diff(primed, opened.clone().narrow(1, n_start - 1, 1).squeeze_dim(1));
+        assert!(pd < dtype_tol(TOL), "{tag}: prime differs by {pd}");
+        for t in 0..SEQ {
+            let (y, c, _) = net.step(x.clone().narrow(1, t, 1).squeeze_dim(1), Some(caches), StepMode::Masked);
+            caches = c;
+            let d = max_rel_diff(y, opened.clone().narrow(1, n_start + t, 1).squeeze_dim(1));
+            assert!(d < dtype_tol(TOL), "{tag}: opened step {t} differs by {d}");
+        }
+        let cd = cache_diff(caches_opened, caches);
+        assert!(cd < dtype_tol(TOL), "{tag}: opened final caches differ by {cd}");
+
+        let plan = config.muon_plan();
+        let report = plan.describe(&net);
+        assert!(report.contains("muon["), "{tag}: {report}");
+        assert!(
+            !report.lines().any(|line| line.contains("muon[") && (line.contains("router") || line.contains("init_smooth"))),
+            "{tag}: router and init_smooth must stay on the fallback optimizer:\n{report}",
+        );
+        let mut optim = plan.build(&FallbackConfig::AdamW(AdamWConfig::new()), &muon_config(0.0));
+        let loss = whole.sum() + routing[0].ratio_loss(3.0).sum();
+        let grads = GradientsParams::from_grads(loss.backward(), &net);
+        let _net = optim.step(1e-3, net, grads);
+    }
 }
 
 // ---------------------------------------------------------------------------

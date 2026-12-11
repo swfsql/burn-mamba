@@ -19,7 +19,7 @@
 //! **The chunk view** (`-- --show-chunks`). `forward` from a cache equals
 //! `step` unrolled, so the decisions of the decode are those of one `forward`
 //! over the finished story. [`show_chunks`] runs that `forward` and marks each
-//! character where a stage starts a chunk.
+//! kept character: before it in `Start` mode and after it in `End` mode.
 
 use crate::AppArgs;
 use crate::dataset::{VOCAB, pair};
@@ -28,7 +28,7 @@ use crate::training::Settings;
 use burn::prelude::*;
 use burn_mamba::prelude::MambaHNetVocabNet;
 use burn_stack::examples::tiny_stories::sample::decode;
-use burn_stack::modules::hnet::StepMode;
+use burn_stack::modules::hnet::{RoutingMode, StepMode};
 use burn_stack::utils::ClassCursors;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -184,13 +184,13 @@ fn tokens(tokens: &[u8], device: &Device) -> Tensor<3, Int> {
     Tensor::<1, Int>::from_ints(pairs.as_slice(), device).reshape([1, tokens.len(), 2])
 }
 
-/// `text` (generated after `prompt_tokens`), with a mark before each
-/// character where a stage starts a chunk. The mark is `|` for stage 0, `‖`
-/// where stage 1 also starts one, and `⦀` deeper.
+/// `text` (generated after `prompt_tokens`), with a mark at each kept
+/// character. Stages in `Start` mode mark before the character (chunk start),
+/// and stages in `End` mode mark after it (chunk end). The mark is `|` for one
+/// stage, `‖` for two stages, and `⦀` for deeper stacks.
 ///
 /// It runs one `forward_opened` over the start embeddings, the prompt and the
-/// text. Stage `s + 1` routes the positions where stage `s` started a chunk. So
-/// the depth of a character is the number of stages that start a chunk at it.
+/// text. Stage `s + 1` routes the positions that stage `s` kept.
 pub fn show_chunks(
     model: &MambaHNetVocabNet,
     settings: &Settings,
@@ -207,23 +207,31 @@ pub fn show_chunks(
     let n_start = model.n_start();
     // The positions (of the whole opened sequence) that each stage routes.
     let mut positions: Vec<usize> = (0..n_start + all.len()).collect();
-    let mut depth = vec![0usize; positions.len()];
-    for r in &routing {
-        let chunk_boundary: Vec<bool> = r.chunk_boundary_bs.clone().int().into_data().iter::<i64>().map(|v| v != 0).collect();
-        positions = positions.iter().zip(&chunk_boundary).filter(|(_, b)| **b).map(|(&p, _)| p).collect();
+    let mut start_depth = vec![0usize; positions.len()];
+    let mut end_depth = vec![0usize; positions.len()];
+    for (stage, r) in model.hnet.stages.iter().zip(&routing) {
+        let kept: Vec<bool> = r.kept_bs.clone().int().into_data().iter::<i64>().map(|v| v != 0).collect();
+        positions = positions.iter().zip(&kept).filter(|(_, b)| **b).map(|(&p, _)| p).collect();
+        let depth = match stage.routing_mode {
+            RoutingMode::Start => &mut start_depth,
+            RoutingMode::End => &mut end_depth,
+        };
         for &p in &positions {
             depth[p] += 1;
         }
     }
+    let push_mark = |out: &mut String, d: usize| match d {
+        0 => {}
+        1 => out.push('|'),
+        2 => out.push('‖'),
+        _ => out.push('⦀'),
+    };
     let mut out = String::new();
     for (i, &token) in text_tokens.iter().enumerate() {
-        match depth[n_start + prompt_tokens.len() + i] {
-            0 => {}
-            1 => out.push('|'),
-            2 => out.push('‖'),
-            _ => out.push('⦀'),
-        }
+        let idx = n_start + prompt_tokens.len() + i;
+        push_mark(&mut out, start_depth[idx]);
         out.push_str(&VOCAB.decode(&[token]));
+        push_mark(&mut out, end_depth[idx]);
     }
     out
 }

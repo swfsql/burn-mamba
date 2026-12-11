@@ -6,10 +6,10 @@ example. This example is a work in progress: its sizes and hyperparameters
 are placeholders until a parameter search.
 
 An H-Net does not read a fixed tokenization. Each **stage** runs a stack at
-the resolution of its input, and a router decides where a chunk starts. The
-stage keeps only the positions that start a chunk, its inner H-Net runs on
-that shorter sequence, and the stage expands the result back. The innermost
-stack is the **main stack**. The H-Net itself is block-generic and lives in
+the resolution of its input, and a router marks each chunk start or chunk end.
+The stage keeps only the marked positions, its inner H-Net runs on that shorter
+sequence, and the stage expands the result back. The innermost stack is the
+**main stack**. The H-Net itself is block-generic and lives in
 `burn_stack::modules::hnet` (its module header holds the math). This example
 selects the families through `MambaHNetVocabNet`.
 
@@ -41,6 +41,13 @@ cargo run --release --example hnet-stories --features backend-flex -- --inferenc
   of the last start embedding predicts the first character. So an unprompted
   sample needs no seed character. The stacks of an H-Net take no class
   latents.
+- For a new model, `-- --routing-mode <start|end>` selects chunk-start
+  (`start`, default) or chunk-end (`end`) routing on every stage, and
+  `-- --router-kind <cosine|predictor>` selects the cosine (`cosine`, default)
+  or single-position predictor (`predictor`, requires `end` mode) router.
+  `-- --learnable-init-smooth` enables a learnable initial smooth vector per
+  stage, and `-- --force-end-on-start` forces a chunk end on the last start
+  embedding at stage 0 (requires `end` mode).
 
 ## The training recipe
 
@@ -71,13 +78,13 @@ run keeps it:
 `--inference` prints one story per temperature and a continuation of each
 prompt (`-- --prompt <TEXT>`, repeatable).
 
-- `-- --show-chunks` marks each character where a stage starts a chunk: `|`
-  for stage 0, `‖` where stage 1 also starts one.
+- `-- --show-chunks` marks each kept character: before the character in
+  `start` mode and after it in `end` mode (`|` for one stage, `‖` for two).
 - `-- --step-mode masked` (the default) steps the inner H-Net of a stage on
-  every row. It keeps the old inner state on the rows that start no chunk.
+  every row. It keeps the old inner state on rows whose position is not kept.
   Every step then runs the same kernels, so on CUDA the decode replays one
-  recording. `-- --step-mode gathered` steps the inner H-Net only on
-  the rows that start a chunk. It reads the decisions on the host, so it runs
+  recording. `-- --step-mode gathered` steps the inner H-Net only on rows
+  whose position is kept. It reads the decisions on the host, so it runs
   eagerly.
 
 ## Scaling up

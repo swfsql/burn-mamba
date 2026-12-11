@@ -7,7 +7,7 @@
 use crate::prelude::*;
 use burn::config::config_to_json;
 use burn::prelude::*;
-use burn_stack::modules::hnet::{HNetShape, HNetStageShape, HNetVocabShape};
+use burn_stack::modules::hnet::{HNetShape, HNetStageShape, HNetVocabShape, RouterKind, RoutingMode};
 use burn_stack::utils::test_helpers::test_device;
 
 /// One block config of each enabled family.
@@ -131,7 +131,7 @@ fn hnet_vocab_net_config_survives_a_json_round_trip() {
     for stage in block_configs() {
         for main in block_configs() {
             let stack = || NetworkShape::new(2);
-            let hnet = HNetShape::new(vec![HNetStageShape::new(stack(), stack())], stack());
+            let hnet = HNetShape::new(vec![HNetStageShape::with_stacks(stack(), stack())], stack());
             let shape = HNetVocabShape::new(hnet, 20)
                 .with_pad_vocab_size_multiple(8)
                 .with_missing_lm_head(true);
@@ -141,7 +141,45 @@ fn hnet_vocab_net_config_survives_a_json_round_trip() {
             assert_eq!(parsed.shape.vocab_size, 20);
             assert_eq!(parsed.shape.pad_vocab_size_multiple, 8);
             assert!(parsed.shape.missing_lm_head);
+            assert_eq!(parsed.shape.hnet.stages[0].routing_mode, RoutingMode::Start);
+            assert_eq!(parsed.shape.hnet.stages[0].router_kind, RouterKind::Cosine);
             assert_eq!(parsed.stage_blocks.len(), 1);
+        }
+    }
+}
+
+/// `End` routing mode with both `Cosine` and `Predictor` routers survives a
+/// JSON round trip on `MambaHNetVocabNetConfig` and builds matching networks.
+#[test]
+fn hnet_vocab_net_end_mode_configs_survive_a_json_round_trip() {
+    let device = test_device();
+    for router_kind in [RouterKind::Cosine, RouterKind::Predictor] {
+        for stage in block_configs() {
+            for main in block_configs() {
+                let stack = || NetworkShape::new(2);
+                let stage_shape = HNetStageShape::with_stacks(stack(), stack())
+                    .with_routing_mode(RoutingMode::End)
+                    .with_router_kind(router_kind)
+                    .with_learnable_init_smooth(true)
+                    .with_force_last(true);
+                let hnet = HNetShape::new(vec![stage_shape], stack());
+                let shape = HNetVocabShape::new(hnet, 20)
+                    .with_pad_vocab_size_multiple(8)
+                    .with_missing_lm_head(true)
+                    .with_n_start_embeddings(2)
+                    .with_force_end_on_start(true);
+                let config = MambaHNetVocabNetConfig::new(shape, vec![stage.clone()], main);
+                let parsed = json_round_trip(&config);
+
+                let parsed_stage = &parsed.shape.hnet.stages[0];
+                assert_eq!(parsed_stage.routing_mode, RoutingMode::End);
+                assert_eq!(parsed_stage.router_kind, router_kind);
+                assert!(parsed_stage.learnable_init_smooth);
+                assert!(parsed_stage.force_last);
+                assert_eq!(parsed.shape.n_start_embeddings, 2);
+                assert!(parsed.shape.force_end_on_start);
+                assert_eq!(parsed.init(&device).num_params(), config.init(&device).num_params());
+            }
         }
     }
 }

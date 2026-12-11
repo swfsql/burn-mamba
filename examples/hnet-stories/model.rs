@@ -101,7 +101,8 @@ fn mamba3(d: usize, state_rank: usize) -> MambaBlockConfig {
     )
 }
 
-/// The character-level H-Net, with `flags.stages` stages.
+/// The character-level H-Net, with `flags.stages` stages and the routing
+/// settings of `flags`.
 ///
 /// The layout follows the reference at a tiny size, with Mamba-3 in every
 /// stack. The reference has Mamba-2 in the stages and attention in the main
@@ -112,7 +113,14 @@ fn mamba3(d: usize, state_rank: usize) -> MambaBlockConfig {
 pub fn model_config(flags: &ModelFlags) -> HNetStoriesConfig {
     let init = || InitPolicy::new().with_residual_paths(InitPolicy::default_residual_paths());
     let outer = || NetworkShape::new(2).with_init(Some(init()));
-    let stages: Vec<HNetStageShape> = (0..flags.stages).map(|_| HNetStageShape::new(outer(), outer())).collect();
+    let stages: Vec<HNetStageShape> = (0..flags.stages)
+        .map(|_| {
+            HNetStageShape::with_stacks(outer(), outer())
+                .with_routing_mode(flags.routing_mode)
+                .with_router_kind(flags.router_kind)
+                .with_learnable_init_smooth(flags.learnable_init_smooth)
+        })
+        .collect();
     let main = NetworkShape::new(4)
         .with_mlp(Some(GatedMlpConfig::from_hidden_ratio(MAIN_WIDTH, 4)))
         .with_init(Some(init()));
@@ -122,7 +130,8 @@ pub fn model_config(flags: &ModelFlags) -> HNetStoriesConfig {
         // one table for "which character is this" and "which comes next"
         .with_missing_lm_head(true)
         .with_head_init(Some(InitPolicy::new()))
-        .with_n_start_embeddings(N_START_EMBEDDINGS);
+        .with_n_start_embeddings(N_START_EMBEDDINGS)
+        .with_force_end_on_start(flags.force_end_on_start);
     let widths = &STAGE_WIDTHS[..flags.stages];
     let targets = RATIO_TARGETS[..flags.stages].to_vec();
     HNetStoriesConfig::new(

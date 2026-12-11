@@ -2,11 +2,11 @@
 //!
 //! An auto-regressive H-Net (Hwang, Wang & Gu, 2025) over single
 //! **characters** of the [TinyStories-GPT4-clean] corpus, the corpus of the
-//! `tiny-stories` example. The model learns where its chunks start. Each
-//! stage keeps the characters where its router starts a chunk, runs its inner
-//! H-Net on that shorter sequence, and expands the result back. Every stack is
-//! Mamba-3. This example is a work in progress: its sizes and hyperparameters
-//! are placeholders until a parameter search.
+//! `tiny-stories` example. The model learns where its chunks start or end.
+//! Each stage keeps the marked positions, runs its inner H-Net on that shorter
+//! sequence, and expands the result back. Every stack is Mamba-3. This example
+//! is a work in progress: its sizes and hyperparameters are placeholders until
+//! a parameter search.
 //!
 //! [TinyStories-GPT4-clean]: https://huggingface.co/datasets/karpathy/tinystories-gpt4-clean
 //!
@@ -16,8 +16,8 @@
 //! - The first window of a story opens with learnable start embeddings, not
 //!   a separator character. So an unprompted sample needs no seed character.
 //! - Inference prefills an optional prompt with one chunkwise `forward`, then
-//!   samples one character per `step`. `-- --show-chunks` marks where each
-//!   stage starts a chunk.
+//!   samples one character per `step`. `-- --show-chunks` marks each kept
+//!   character.
 //!
 //! The example's own flags ([`cli`]) go after the trailing `--`. The run
 //! writes the H-Net recipe into the `model_config.json` of the artifacts. The
@@ -54,6 +54,9 @@ pub mod training;
 /// Shared example infrastructure (included by path).
 #[path = "../common/mod.rs"]
 pub mod common;
+
+#[cfg(test)]
+mod tests;
 
 /// Wire up the device, configs, and the train/infer flow.
 pub fn launch(app_args: &AppArgs) {

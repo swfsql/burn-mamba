@@ -82,7 +82,7 @@ pub struct Settings {
     /// Whether decode steps replay a recording (`--eager` runs them
     /// eagerly). Only a masked step can.
     pub capture: bool,
-    /// `--show-chunks`: mark the chunk starts in each sample.
+    /// `--show-chunks`: mark the kept positions in each sample.
     pub show_chunks: bool,
     /// `--chunk-log`: print the chunk ratios once per this many training
     /// windows (`0` never).
@@ -163,8 +163,8 @@ impl Settings {
     }
 }
 
-/// Print the chunk ratio `F` of each stage (the share of its positions that start
-/// a chunk), against its target `1/Nˢ`.
+/// Print the kept ratio `F` of each stage (the share of kept positions),
+/// against its target `1/Nˢ`.
 fn log_chunks(routing: &[Routing], targets: &[f64]) {
     let stages: Vec<String> = routing
         .iter()
