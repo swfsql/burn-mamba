@@ -815,8 +815,9 @@ pub struct Mamba3Config {
     #[config(default = false)]
     pub has_proj_bias: bool,
 
-    /// Fraction of `state_rank` that the transition rotation turns (must be
-    /// `0.5` or `1.0`).
+    /// Fraction of `state_rank` that the transition rotation turns (must be in
+    /// `(0.0, 1.0]`, and `rotation_dim` must be positive — and a multiple of 4
+    /// for 4D rotations).
     ///
     /// To disable the rotation, select the *kind* [`RotationKind::Real1D`], not
     /// a fraction of zero. A real transition projects no rotation channels and
@@ -1025,8 +1026,8 @@ impl Mamba3Config {
         assert!(mimo_rank >= 1, "mimo_rank must be at least 1");
         assert!(self.micro_steps >= 1, "micro_steps must be at least 1");
         assert!(
-            [0.5, 1.0].contains(&self.rotation_fraction),
-            "rotation_fraction must be 0.5 or 1.0 (for no rotation use RotationKind::Real1D)"
+            self.rotation_fraction > 0.0 && self.rotation_fraction <= 1.0,
+            "rotation_fraction must be in (0.0, 1.0] (for no rotation use RotationKind::Real1D)"
         );
         if self.rotation != RotationKind::Real1D {
             // Every rotating kind must turn something. The no-rotation

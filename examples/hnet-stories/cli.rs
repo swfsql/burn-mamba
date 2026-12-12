@@ -39,7 +39,8 @@ const HELP: &str = concat!(
     "    --context-use          Measure how much the trained model uses the earlier part of the validation stories\n",
     "    --context-batch <N>    With --context-use or --long-stories, the sequences per forward (default 4)\n",
     "    --context-stories <N>  With --context-use, read the first N validation stories (default: the stories of the validation loss)\n",
-    "    --long-stories         Score whole validation stories: those longer than 2048 characters (per segment of 1024 characters), and those of the validation loss",
+    "    --long-stories         Score whole validation stories: those longer than 2048 characters (per segment of 1024 characters), and those of the validation loss\n",
+    "    --chunk-probe          Inspect stage-0/stage-1 chunking, probabilities, and in-context repeated-name grouping on built-in probe stories",
 );
 
 /// The shape of a new model (a saved model config ignores these).
@@ -74,15 +75,25 @@ impl ModelFlags {
             .opt_value_from_fn("--router-kind", |value: &str| match value {
                 "cosine" => Ok(RouterKind::Cosine),
                 "predictor" => Ok(RouterKind::Predictor),
-                other => Err(format!("--router-kind must be 'cosine' or 'predictor', got {other:?}")),
+                "scaled-cosine" => Ok(RouterKind::ScaledCosine),
+                "linear-predictor" => Ok(RouterKind::LinearPredictor),
+                "mlp-predictor" => Ok(RouterKind::MlpPredictor),
+                "delta-mlp" => Ok(RouterKind::DeltaMlp),
+                other => Err(format!(
+                    "--router-kind must be 'cosine', 'predictor', 'scaled-cosine', 'linear-predictor', 'mlp-predictor', or 'delta-mlp', got {other:?}"
+                )),
             })
             .unwrap()
             .unwrap_or_default();
         let learnable_init_smooth = pargs.contains("--learnable-init-smooth");
         let force_end_on_start = pargs.contains("--force-end-on-start");
+        let needs_end = matches!(
+            router_kind,
+            RouterKind::Predictor | RouterKind::LinearPredictor | RouterKind::MlpPredictor
+        );
         assert!(
-            router_kind != RouterKind::Predictor || routing_mode == RoutingMode::End,
-            "--router-kind predictor requires --routing-mode end",
+            !needs_end || routing_mode == RoutingMode::End,
+            "--router-kind {router_kind:?} requires --routing-mode end",
         );
         assert!(
             !force_end_on_start || routing_mode == RoutingMode::End,
@@ -124,6 +135,9 @@ pub struct Cli {
     /// `--long-stories`: run
     /// [`long_stories`](crate::common::long_stories::long_stories).
     pub long_stories: bool,
+    /// `--chunk-probe`: inspect chunking and in-context name grouping on probe
+    /// stories.
+    pub chunk_probe: bool,
 }
 
 impl Cli {
@@ -179,6 +193,7 @@ impl Cli {
         let context_stories: Option<usize> = pargs.opt_value_from_str("--context-stories").unwrap();
         assert!(context_stories != Some(0), "--context-stories must be at least 1");
         let long_stories = pargs.contains("--long-stories");
+        let chunk_probe = pargs.contains("--chunk-probe");
         finish_extra(pargs);
         Self {
             overrides,
@@ -193,6 +208,7 @@ impl Cli {
             context_batch,
             context_stories,
             long_stories,
+            chunk_probe,
         }
     }
 }

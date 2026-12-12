@@ -1112,6 +1112,17 @@ fn quaternion_block_forward_step_parity_partial_rotation() {
 }
 
 #[test]
+fn quaternion_block_forward_step_parity_quarter_rotation() {
+    // state_rank = 16, rotation_fraction = 0.25 ⇒ 1 quaternion block + 12 real dims.
+    quaternion_forward_step_parity(0.25, 1);
+}
+
+#[test]
+fn rotor_block_forward_step_parity_quarter_rotation() {
+    quaternion_forward_step_parity_kind(RotationKind::Rotor4D, 0.25, 1);
+}
+
+#[test]
 fn quaternion_block_forward_step_parity_mimo() {
     quaternion_forward_step_parity(1.0, 2);
 }

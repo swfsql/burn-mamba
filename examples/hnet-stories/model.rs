@@ -52,6 +52,14 @@ pub struct HNetStoriesConfig {
     /// model loss (the reference value).
     #[config(default = 0.03)]
     pub ratio_weight: f64,
+    /// Optional per-stage ratio loss weights `[α⁰, α¹]`, overriding
+    /// `ratio_weight` when present.
+    #[config(default = "None")]
+    pub ratio_weights: Option<Vec<f64>>,
+    /// Optional SOMBRERO-style next-character surprisal auxiliary loss weight
+    /// on stage 0 (`0.0` disables it).
+    #[config(default = 0.0)]
+    pub cab_weight: f64,
     /// `λˢ`: the learning-rate multiplier of each stage, then of the main
     /// stack. The embedding and the heads take that of stage 0.
     pub lr_multipliers: Vec<f64>,

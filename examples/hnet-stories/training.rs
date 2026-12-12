@@ -18,11 +18,12 @@
 pub use crate::common::{cli::AppArgs, tiny_stories::lm::TinyStoriesConfig};
 use crate::cli::Cli;
 use crate::common::cli::TrainingStepFlags;
-use crate::dataset::{PackLayout, TinyStoriesBatch};
+use crate::dataset::{PackLayout, TinyStoriesBatch, VOCAB_SIZE};
 use crate::model::HNetStoriesConfig;
 use burn::lr_scheduler::module_lr_scheduler::{ModuleLearningRate, ModuleLrScheduler};
 use burn::module::ParamGroup;
 use burn::prelude::*;
+use burn::tensor::activation::softmax;
 use burn::train::ClassificationOutput;
 use burn_mamba::prelude::*;
 use burn_stack::examples::tiny_stories::lm::{self, LmExample, LmModel, LmWindow, dataloaders_for, train_epochs};
@@ -89,8 +90,10 @@ pub struct Settings {
     pub chunk_log: usize,
     /// `Nˢ` of each stage.
     pub ratio_targets: Vec<f64>,
-    /// `α`.
-    pub ratio_weight: f64,
+    /// Per-stage ratio loss weights `[α⁰, …]`.
+    pub ratio_weights: Vec<f64>,
+    /// Optional SOMBRERO-style next-character surprisal auxiliary loss weight on stage 0.
+    pub cab_weight: f64,
     /// `λˢ` of each stage, then of the main stack.
     pub lr_multipliers: Vec<f64>,
 }
@@ -102,6 +105,13 @@ impl Settings {
         let n_stages = config.model.stage_blocks.len();
         assert_eq!(config.ratio_targets.len(), n_stages, "one ratio target per stage");
         assert_eq!(config.lr_multipliers.len(), n_stages + 1, "one LR multiplier per stage, then the main stack");
+        let ratio_weights = match &config.ratio_weights {
+            Some(ws) => {
+                assert_eq!(ws.len(), n_stages, "one ratio weight per stage");
+                ws.clone()
+            }
+            None => vec![config.ratio_weight; n_stages],
+        };
         let mut blocks = config.model.stage_blocks.iter().chain([&config.model.main_block]);
         assert!(
             blocks.all(|block| matches!(block, MambaBlockConfig::Mamba3(_))),
@@ -114,19 +124,20 @@ impl Settings {
             show_chunks: cli.show_chunks,
             chunk_log: cli.chunk_log,
             ratio_targets: config.ratio_targets.clone(),
-            ratio_weight: config.ratio_weight,
+            ratio_weights,
+            cab_weight: config.cab_weight,
             lr_multipliers: config.lr_multipliers.clone(),
         }
     }
 
     /// One window of `net`: the logits, scored against the next characters,
-    /// the caches, and the routing of each stage.
+    /// the caches, the routing of each stage, and optional CAB surprisal loss.
     fn forward_lm(
         &self,
         net: &MambaHNetVocabNet,
         batch: TinyStoriesBatch,
         caches: Option<Caches>,
-    ) -> (ClassificationOutput, Caches, Vec<Routing>) {
+    ) -> (ClassificationOutput, Caches, Vec<Routing>, Option<Tensor<1>>) {
         let TinyStoriesBatch { inputs, targets, scored, packed, .. } = batch;
         assert!(packed.is_none(), "an H-Net takes no packed rows");
         let [batch_size, seq_len, 2] = inputs.dims() else { unreachable!() };
@@ -145,43 +156,65 @@ impl Settings {
         });
         // A window with no carried cache is the first of its story.
         let (logits, caches, routing) = match caches {
-            None => net.forward_opened(inputs.clone(), self.scan_options.clone(), pad),
-            Some(caches) => net.forward(inputs.clone(), Some(caches), self.scan_options.clone(), pad),
+            None => net.forward_opened(inputs.clone(), self.scan_options.clone(), pad.clone()),
+            Some(caches) => net.forward(inputs.clone(), Some(caches), self.scan_options.clone(), pad.clone()),
         };
-        (lm::lm_output(logits, inputs, targets, &scored), caches, routing)
+        let cab_loss = (self.cab_weight > 0.0).then(|| {
+            let [_, out_len, _] = logits.dims();
+            let lead = out_len - seq_len;
+            let logits_char = logits.clone().detach().narrow(1, lead, seq_len).narrow(2, 0, VOCAB_SIZE);
+            let probs_primary = softmax(logits_char, 2);
+            let target_ids = targets.clone().narrow(2, 0, 1);
+            let p_target = probs_primary.gather(2, target_ids).reshape([batch_size, seq_len]);
+            let surprisal = p_target.neg() + 1.0;
+            let p0 = routing[0].prob_bs.clone().narrow(1, lead, seq_len);
+            let sq_err = (surprisal - p0).square();
+            let loss = match &pad {
+                None => sq_err.mean(),
+                Some(pad_bs) => {
+                    let real = pad_bs.clone().bool_not().float();
+                    (sq_err * real.clone()).sum() / real.sum().clamp_min(1.0)
+                }
+            };
+            loss * self.cab_weight
+        });
+        (lm::lm_output(logits, inputs, targets, &scored), caches, routing, cab_loss)
     }
 
-    /// `α · Σₛ L_ratioˢ`, `[1]`.
+    /// `Σₛ αˢ · L_ratioˢ`, `[1]`.
     fn ratio_loss(&self, routing: &[Routing]) -> Tensor<1> {
         routing
             .iter()
             .zip(&self.ratio_targets)
-            .map(|(r, &target)| r.ratio_loss(target))
+            .zip(&self.ratio_weights)
+            .map(|((r, &target), &weight)| r.ratio_loss(target) * weight)
             .reduce(|a, b| a + b)
             .expect("an H-Net of this example has at least one stage")
-            * self.ratio_weight
     }
 }
 
 /// Print the kept ratio `F` of each stage (the share of kept positions),
-/// against its target `1/Nˢ`.
-fn log_chunks(routing: &[Routing], targets: &[f64]) {
+/// against its target `1/Nˢ`, plus mean kept positions per story.
+fn log_chunks(window: u64, routing: &[Routing], targets: &[f64]) {
     let stages: Vec<String> = routing
         .iter()
         .zip(targets)
         .enumerate()
         .map(|(s, (r, target))| {
             let (f, g) = r.fractions();
+            let [batch, _] = r.kept_bs.dims();
+            let kept_per_row = r.kept_bs.clone().float().sum().into_scalar::<f32>() / batch as f32;
             format!(
-                "L{}/L{s} = {:.3} (target {:.3}, mean p {:.3})",
+                "L{}/L{s} = {:.3} (target {:.3}, mean p {:.3}, kept/row {:.1})",
                 s + 1,
                 f.into_scalar::<f32>(),
                 1.0 / target,
-                g.into_scalar::<f32>()
+                g.into_scalar::<f32>(),
+                kept_per_row,
             )
         })
         .collect();
-    println!("chunks: {}", stages.join(", "));
+    println!("chunks@{window}: {}", stages.join(", "));
 }
 
 impl LmExample for Settings {
@@ -202,12 +235,18 @@ impl LmExample for Settings {
         _class: &mut ClassCursors,
         window: Option<u64>,
     ) -> LmWindow<Caches> {
-        let (output, caches, routing) = self.forward_lm(net, batch, caches);
-        if window.is_some_and(|w| self.chunk_log > 0 && w % self.chunk_log as u64 == 0) {
-            log_chunks(&routing, &self.ratio_targets);
+        let (output, caches, routing, cab_loss) = self.forward_lm(net, batch, caches);
+        if let Some(w) = window
+            && self.chunk_log > 0
+            && w % self.chunk_log as u64 == 0
+        {
+            log_chunks(w, &routing, &self.ratio_targets);
         }
-        let extra_loss = Some(self.ratio_loss(&routing));
-        LmWindow { output, extra_loss, caches }
+        let mut extra = self.ratio_loss(&routing);
+        if let Some(cab) = cab_loss {
+            extra = extra + cab;
+        }
+        LmWindow { output, extra_loss: Some(extra), caches }
     }
 
     /// The rate `lr · λˢ` for the parameters of each stage, and `lr · λᴹ` for
