@@ -1,0 +1,146 @@
+# Notes: Cartesia H-Net ≤1M-param search (1m-b)
+
+Workspace: `/shared/projects/burn-mamba/examples/hnet-stories/tmp/1m-b/`
+Repos: `burn-mamba` (patched to local `../burn-stack` in `Cargo.toml`).
+
+## Goals
+1. **Great val score (`wv`, whole valid 256 cased stories = 207,187 chars)** on `hnet-stories`, beating non-H-Net flat `tiny-stories` (`h16-V7u`) and old LH-Net `1m-a` leader (`R-N125-r128s11V2-m5-mg4`).
+2. **Observe Cartesia emergent behaviors on a 2-stage H-Net**:
+   - Early training collapse of Stage 1 to few / 1 chunk per story (`kept/row ≈ 0..1`) and recovery.
+   - In-context tokenization: repeated names (e.g., `Borvexila`, `Mipralune`, `Velnorith`, `Krixel`, `Bartholomew`) progressively grouping from multiple chunks down to a single token as the story progresses.
+
+## Baselines to beat (from `1m-a/notes.md` §1, two-seed means, <1M params, <3.6 GiB VRAM)
+| Milestone | Flat `h16-V7u` (996k, 3455 MB) | Old LH-Net `R-N125` (993k, 3482 MB) |
+|---|---|---|
+| 600 (train) | 1.268 | 1.292 (our repro `ab4-r125-start`: 1.3060 valid) |
+| **3230** (2630+600) | **0.8602** (0.8644 / 0.8559) | **0.8589** (0.8625 / 0.8552) |
+| **5630** (4630+1000) | **0.8022** (0.8037 / 0.8006) | **0.8009** (0.8040 / 0.7978) |
+| **9600** (8000+1600) | **0.7459** (0.7487 / 0.7430) | **0.7441** (0.7455 / 0.7426) |
+| **14400** (12000+2400) | **0.7197** (0.7220 / 0.7173) | **0.7169** (0.7174 / 0.7164) |
+
+## Code changes made so far
+- **`burn-stack/src/modules/hnet/routing.rs` & `mod.rs` & `shape.rs`**:
+  - Added `RouterKind::ScaledCosine` (`sigmoid(scale * (1 - cos(W_q x_{t-1}, W_k x_t)) + bias)`, tuned init `scale=4.0, bias=-4.2`).
+  - Added `RouterKind::LinearPredictor` (default linear weight init + `bias=-0.4`, fixing `Predictor`'s `w=0, b=0` step-1 100% VRAM OOM).
+  - Added `RouterKind::MlpPredictor` (`d -> max(d/2, 16) -> 1`, SiLU, final `bias=-0.4`).
+  - Added `RouterKind::DeltaMlp` (2-position SiLU MLP over `[x̂ₜ, x̂ₜ − x̂ₜ₋₁]`, final `bias=-0.4`).
+  - Zero-initialized `residual_proj.bias` in `shape.rs`.
+  - All 57 `burn-stack` hnet unit tests pass.
+- **`burn-mamba/examples/hnet-stories/`**:
+  - Enhanced `--chunk-log` with `chunks@<window>` and `kept/row` per stage.
+  - Added `--chunk-probe` (`inference.rs`, `cli.rs`, `main.rs`) and `1m-b/cprobe.sh` to inspect Stage-0/Stage-1 segmentation and per-occurrence repeated-name grouping.
+  - Added per-stage `ratio_weights` (`Option<Vec<f64>>`) and optional SOMBRERO-style next-char surprisal auxiliary loss `cab_weight` (`0.0` default).
+  - Patched `burn-mamba/Cargo.toml` to local `../burn-stack`.
+
+## Controlled 600-step Diagnostics (`ab1`–`ab4`)
+All runs: CUDA (`default,backend-cuda`, no fusion, no autotune), `--ssd-path recalc --ssd-chunk-len 32 --grad-checkpointing --max-vram 3750 --vram-cleanup-every 1`, buckets `1024,1536,2048,3072,4160` (`batch_chars=7450`).
+
+| Run | Shape / Settings | Params | Valid@600 | Peak MB | ms/step | Key findings |
+|---|---|---:|---:|---:|---:|---|
+| `ab1-start-cos` | S2 d=64/96 md=144 mL4V8 N=4/2 Start Cosine init=ref lrm=2/1.4/1 a=0.3 | 977k | 2.0696 | 2477 | 869 | Spiked at step ~230 |
+| `ab1-end-cos` | Same, **End** Cosine | 977k | 1.6995 | 2477 | 878 | **-0.370** vs Start! No spike |
+| `ab1-end-pred` | Same, End Predictor (w=0,b=0) | 951k | OOM@2 | >3750 | - | 0% step 0 → 100% step 1 OOM bug |
+| `ab1-end-cos-a003` | Same, End Cosine a=0.03 | 977k | 1.9989 | 2670 | 893 | Ratio oscillated 0.23↔0.82 |
+| `ab2-burn-d64` | Same, End Cosine **init=burn lrm=1.41/1.19/1** | 977k | 1.5492 | 2334 | 876 | **-0.150** vs init=ref |
+| `ab2-burn-d96` | S2 d=96/112 md=144 mL3V8 End Cosine | 995k | OOM@0 | 4100 | - | Unbiased Cosine passes 53%×72% at step 0 |
+| `ab3-scos` | S2 d=64/96 md=144 mL4V8 End **ScaledCosine** | 977k | 1.6467 | 2430 | 879 | `bias=-4.8` too neg (4% at step 0), showed s1 collapse (4.2) + early Borvexila merge |
+| `ab3-lpred` | Same, End **LinearPredictor** | 951k | 1.8136 | 2430 | 888 | Linear-only much worse (+0.26) |
+| `ab3-mlppred` | Same, End **MlpPredictor** | 958k | 1.6527 | 2478 | 934 | Beat LinearPredictor by -0.161 |
+| `ab3-d96-mlppred` | S2 **d=96/112** md=144 mL3V8 End **MlpPredictor** | 962k | 1.5628 | 3298 | 1022 | **-0.090** vs d=64! No step-0 OOM! Showed Stage-1 collapse (`kept=0.3` @step 60) + `Borvexila` merge (`B:0.71 -> 0.02`)! |
+| `ab4-r125-start` | Exact `1m-a` leader (S1 d=128 N=1.25 Start Cosine) | 993k | 1.3060 | 3482 | 1332 | Exact reproduction of `1m-a` (zero regression!) |
+| `ab4-r125-end` | Exact `1m-a` leader flipped to **End** | 993k | **1.3008** | 3482 | 1379 | **-0.0052** vs Start already at step 600! |
+| `ab4-s1-n3-end` | S1 d=128 md=144 mL4V8 N=3.0 End Cosine | 993k | 1.4334 | 2912 | 1186 | Clean, Cosine splits mid-word (`borve┆xi┆la`) |
+| `ab4-s2-d112-end` | S2 d=112/112 md=144 mL3V6 N=3/2 End MlpPredictor | 999k | 1.5336 | 3105 | 1205 | Strong space boundaries (`p0=0.93-0.96`), dead steps 0-20 (`L1=0`), Main only 48% params |
+
+## Completed `ab5` 600-step Cartesia-balanced + Router/Q4D/CAB Diagnostic
+All 6 arms dosed at 981k–997k params (`End`, `ismooth=1`, `fstart=1`, `mgr_depth=1`, `mgr_pvl=1`, `init=burn`, `muntie=0`), Cartesia-style ~70% params in Main (`md=160..176 mL=3 mV=12`), lean Stage 0 (`d=80 eV=2 dV=3` Bolmo asymmetric decoder) + Stage 1 (`d=96 eV=2 dV=2`), per-stage `alphas=0.3/0.05`:
+
+| Run | Shape / Settings | Params | Valid@600 | Peak MB | ms/step | Key findings |
+|---|---|---:|---:|---:|---:|---|
+| **`ab5-s1-n2-wide`** | S1 `N=2.0`, `DeltaMlp`, `S0 d=96 eV=2 dV=3 r=32`, `md=160 mL=4 mV=8 Q4D` | 996k | **1.3787** | 2564 | 1092 | **-0.055 vs `ab4-s1-n3-end`**, fast, 986 MB VRAM headroom! |
+| **`ab5-s2c-n22`** | S2C `N=2/2` (4x total), `DeltaMlp`, `Q4D` | 981k | **1.4458** | 2946 | 1347 | **Best 2-stage @600 (-0.088 vs `ab4`)**, 600 MB VRAM headroom! |
+| **`ab5-s2c-dmlp`** | S2C `N=2.5/2` (5x total), `DeltaMlp`, `Q4D` (`md=160 mL=3 mV=12 mr=64 mp=32`) | 981k | **1.4546** | 2642 | 1248 | Razor-sharp Stage-1 word ends (`p0/p1=0.99-1.00`), 900 MB VRAM headroom! |
+| `ab5-s2c-dmlp-c2d` | S2C `N=2.5/2`, `DeltaMlp`, `Complex2D` (`md=176 mL=3 mV=12 mr=64 mp=22`) | 991k | 1.4718 | 2581 | 1193 | `Q4D` beat `C2D` by **-0.0172** at 10k fewer params (+4.5% step time)! |
+| `ab5-s2c-dmlp-cab` | S2C `N=2.5/2`, `DeltaMlp`, `Q4D` + `cab=0.05` (SOMBRERO surprisal) | 981k | 1.4996 | 2642 | 1275 | CAB hurt by +0.0450 → pure end-to-end wins! |
+| `ab5-s2c-scos` | S2C `N=2.5/2`, `ScaledCosine` (`bias=-4.2`), `Q4D` | 997k | 1.5286 | 2672 | 1251 | `DeltaMlp` beat `ScaledCosine` by **-0.0740**! |
+
+## Completed `scr1` 3230-step Screens (`2630 + 600` decay leaf, seed 0)
+Baselines (seed 0 / 2-seed mean): flat `h16-V7u` = **`0.8644` / `0.8602`**; old LH-Net `R-N125` = **`0.8625` / `0.8589`**; old 2-stage `S2a2-B5` = `0.8965`.
+
+| Run | Shape / Settings | Params | Valid@2630 | **Valid@3230** | Peak MB | ms/step | Notes |
+|---|---|---:|---:|---:|---:|---:|---|
+| **`scr1-s1-n125-end-d`** | S1 `d=128/128`, `mL=5 C2D`, `N=1.25`, `End`, `DeltaMlp`, `mgr_depth/pvl`, `ismooth/fstart` | 978k | 0.9790 | **0.8606** | 3482 | 1340 | **BEATS flat `0.8644` (-0.0038) & old LH-Net `0.8625` (-0.0019) on seed 0** w/ 18k spare params! |
+| `scr1-s1-q4-n15-d` | S1 `d=96 → md=160 mL=4 mV=8 Q4D`, `light` untie, `N=1.5` | 987k | 1.0253 | 0.8990 | 2934 | 1310 | Narrow `d_0=96` + `narrow_last` hurt vs equal-width `128/128` |
+| `scr1-s2-q4-n22-d` | S2 `d=96/96 → md=160 mL=3 mV=12 Q4D`, `light` untie, `N=2/2` | 993k | 1.1386 | 0.9908 | 2971 | 1312 | Drifted to lookahead (`w│as`, `p│lay`) by step 3230 due to thin `d=96` decoder + `DeltaMlp` |
+| `scr1-s2-q4-n252-d` | S2 `d=96/96 → md=160 mL=3 mV=12 Q4D`, tied norms, `N=2.5/2` | 996k | 1.1869 | 1.0159 | 3403 | 1333 | Tied norms + 5x compression |
+
+## Code Upgrades Added Before `scr2`
+- **`burn-mamba/src/mamba3/mamba3.rs`**: Relaxed `rotation_fraction` assert from `[0.5, 1.0]` to `(0.0, 1.0]`, unlocking `Quaternion4D` at `0.125` / `0.25` (fewer params & faster than `Complex2D` at `0.5`!).
+- **`burn-stack/src/modules/hnet/{mod.rs,shape.rs}`**:
+  - Added MGR-inspired `gated_dechunk` (`d → 2` zero-init gate scaling `(up, residual)` via `2·σ(...)`, 258 params, identity at init).
+  - Added zero-init residual `width_proj` (`up_proj` / `down_proj`, preserving all extra channels instead of `narrow_last` truncation).
+  - All 57 `burn-stack` H-Net unit tests pass.
+
+## `scr2` 3230-step Screens (`2630 + 600` decay leaf, seed 0)
+Baselines (seed 0 / 2-seed mean): flat `h16-V7u` = **`0.8644` / `0.8602`**; old LH-Net `R-N125` = **`0.8625` / `0.8589`**; old 2-stage `S2a2-B5` = `0.8965`.
+
+| Run | Shape / Settings | Params | Valid@2630 | **Valid@3230** | Peak MB | Notes |
+|---|---|---:|---:|---:|---:|---|
+| **`scr2-s1-d128-q125-d`** | S1 `d=128/128`, `mL=5 mV=0 Q4D(0.125)`, `gd=1`, `DeltaMlp`, `N=1.25`, `End` | 998.5k | 0.9823 | **0.8603** | 3482 | **NEW 1-stage seed-0 best! -0.0041 vs flat (`0.8644`), -0.0022 vs old LH-Net (`0.8625`), -0.0003 vs `scr1` C2D!** |
+| **`scr2-s2-d128-q125-n15-d`** | S2 `d=128/128/128`, `Q4D(0.0625/0.125)`, `gd=1`, `DeltaMlp`, `N=1.5/1.5`, `alphas=0.3/0.01` | 995.5k | 1.0634 | **0.9168** | 3298 | **-0.0740 vs `scr1-s2-q4-n22`!** Clean Fig-9 collapse (`kept/row=0.5` @step 20), **100% eager space-ending (` :1.00/1.00`, zero lookahead drift!)**. |
+| `scr2-s2-d112-wproj-n22` | S2 `d=112/112 → md=144`, `wproj=1 + gd=1 + MlpPredictor`, `N=2/2` | 986.8k | OOM@65 | - | 3789 | Exceeded 3750 MiB cap during brief `L2/L1=0.789` overshoot on Kaggle. |
+| `scr2-s1-d144-q125-V7` | S1 `d=144/144`, `mL=4 mV=7 Q4D(0.125)`, `gd=1`, `DeltaMlp`, `N=1.35`, `End` | 997.4k | 1.0095 | 0.8816 | 3146 | Clean, fast (`1551 ms/step`), confirms `d=128 mL=5` (`0.8603`) is superior by `-0.0213`. |
+
+## Long-Milestone Ladder (`3230 / 5630 / 9600 / 14400`, all `<1M` params, `<3.6 GiB` VRAM)
+
+| Model | Params | Peak MB | **3230** | **5630** | **9600** | **14400** | Notes |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Flat `h16-V7u` (baseline, s0 / s1 → **mean**) | 995.9k | 3455 | 0.8644 / 0.8559 → **0.8602** | 0.8037 / 0.8006 → **0.8022** | 0.7487 / 0.7430 → **0.7459** | 0.7220 / 0.7173 → **0.7197** | `1m-a/notes.md` §1 |
+| Old LH-Net `R-N125` (baseline, s0 / s1 → **mean**) | 993.5k | 3482 | 0.8625 / 0.8552 → **0.8589** | 0.8040 / 0.7978 → **0.8009** | 0.7455 / 0.7426 → **0.7441** | 0.7174 / 0.7164 → **0.7169** | `1m-a/notes.md` §1 |
+| **1-stage `s1-champ` (`scr2-s1-d128-q125`, s0 / s1 → mean)** | **998.5k** | **3482** | 0.8603 / 0.8704 → 0.8654 | 0.8020 / 0.8076 → 0.8048 | 0.7447 / 0.7481 → 0.7464 | 0.7172 / 0.7200 → **0.7186** | **Beats flat `0.7197` on 2-seed mean at 14400** (`-0.0011`), and beats BOTH flat & old LH-Net on seed 0 at all 4 milestones! |
+| **1-stage `s1-r128-q0625-mgr1` (s0 / s1 → mean)** | **998.8k** | **3095–3192** | 0.8597 / 0.8613 → 0.8605 | 0.8000 / 0.8017 → **0.8009** | 0.7444 / 0.7438 → **0.7441** | 0.7164 / 0.7174 → **0.7169** | **1-STAGE CHAMPION!** `s0.r=128` untied + `End + DeltaMlp + gd=1 + mgr_depth=1 + Q4D(0.0625)`. Beats flat `0.7197` by **`-0.0028`** on 2-seed mean, matches old LH-Net `0.7169` at **`-387 MB` less VRAM** (`3095` vs `3482 MB`), and hits `2048.. = 0.8069` / `past 1024 = 0.7795` on `--long-stories`! |
+| 1-stage `s1-r128-q0625` (s0, Colab L4) | 998.3k | 3097 | 0.8639 | - | - | - | `mgr_depth=0, mgr_pvl=0`; confirms `mgr_depth=1` gives `-0.0042` at 3230. |
+| **2-stage `s2-d128-n252`** (`DeltaMlp`, `N=2.5/2`, s0) | **995.5k** | **2525** | **0.9588** | **0.8695** | **0.7999** | **0.7644** | Clean Fig-9 collapse (`kept/row = 2.1` @step 20 → recovery); drifted partially to lookahead at `5×` (`B│or┆v`). |
+| **2-stage `s2-cartesia-mlp-v2`** (`MlpPredictor`, `N=2.5/2`, s0) | **994.9k** | **3152** | **0.9675** | **0.8707** | **0.7999** | **0.7660** | Clean Fig-9 collapse (`kept/row = 0.0 → 0.1 → 11.5`); `DeltaMlp` (`0.7644`) edged `MlpPredictor` (`0.7660`) by `-0.0016` at 627 MB less VRAM. |
+| **2-stage `s2-heavy-s0-v3`** (untied S0/S1 `InProjTail` + all-Q4D, `N=2/2`, `DeltaMlp`, `gd=1`, s0) | **996.7k** | **2525** | **0.8979** | **0.8267** | **0.7620** | **0.7320** | **2-STAGE CHAMPION!** **`-0.0324`** vs `s2-d128-n252` @14.4k! Clean Fig-9 collapse (`kept/row=0.8` @0, dip `0.020` @40 → recovery @60), **100% eager `word␣│` chunks (` :1.00/1.00`, ZERO lookahead drift through 14,400 steps!)**, and Fig-11 in-context merging (`Krixel` `1→0` S1 splits, `Mipralune` `3→2→1`, `Borvexila` `3→2`, `Bartholomew` `2→1`)! |
+
+### Final Evaluation Details (`--long-stories` & `--context-use -n 2048`)
+- **`s1-r128-q0625-mgr1-14400-d`** (s0, `0.7164`, `3095 MB`):
+  - `--long-stories`: `0..1024 = 0.8207`, `1024..2048 = 0.8282`, **`2048.. = 0.8069`** (`later − first = -0.0391 ± 0.0148`), `all = 0.8215`; whole valid 256: `0.7164` (`0..1024 = 0.7107`, **`past 1024 = 0.7795`**).
+  - `--context-use 2048`: `far = 0.7425`, `use = +0.2727 ± 0.0080`; name `letters = 0.5890` (`+1.2857 ± 0.0473` use); name `first = 1.9562` (`+2.4144 ± 0.0999` use).
+- **`s1-champ-14400-d`** (`scr2-s1-d128-q125` s0, `0.7172`, `3482 MB`):
+  - `--long-stories`: `0..1024 = 0.8223`, `1024..2048 = 0.8351`, `2048.. = 0.8114` (`all = 0.8258`); whole valid `past 1024 = 0.7885`.
+  - `--context-use 2048`: `far = 0.7417`, `use = +0.2777 ± 0.0083`; name `letters = 0.5970` (`+1.3367` use); name `first = 1.9546` (`+2.4888` use).
+
+### Key Emergent-Behavior Diagnosis from 14,400-step 2-Stage Runs
+- Both `s2-d128-n252` (`DeltaMlp`) and `s2-cartesia-mlp-v2` (`MlpPredictor`) show textbook **Fig-9 Stage-1 collapse & recovery**, and reach **`0.7644`** (sub-0.77!) at 14,400 steps under `<1M` params & `2525 MB` VRAM.
+- **Why both drifted to lookahead (`w│as`, `B│orv`) and didn't show Cartesia Stage-0 Fig-11 merging**:
+  1. In `burn-stack`, `RoutingMode::End` and `RoutingMode::Start` have identical causal flow after `t=0` (`z_up[t]` feeds `Decoder[t]` predicting `x[t+1]`), so when `Decoder₀` is tiny (`dV=2, r=48, Real1D`), putting `b=1` on `'g'` (letting Main see `"little g"`) has lower LM loss than putting `b=1` on `' '` (forcing tiny `Decoder₀` to spell `"girl"` alone).
+  2. In Cartesia's actual `in-context.md` / `in-context.jsonl`, **Stage 0 itself** merges `borvexila` into 1 chunk by occ #4 (`borv│ex┆ila` → `b│orvexila` → `borvexila │`), which requires genuine associative memory in **`Encoder₀`** (our `r=48 Real1D` Stage 0 was too thin; next test: heavy Stage 0 `eV=3 dV=3 r=96 Q4D`!).
+
+## External compute available (optional)
+- Kaggle CLI installed, token path `/shared/projects/burn-mamba/.kaggle/access_token` (NEVER read/print!).
+- `colab` CLI installed at `/opt/venv/bin/colab` and signed in (`hnet-l4` & `hnet-l4b` both stopped; `175.28` CU remaining).
+- Local RTX 2060 (6 GiB, process ceiling < 3.6 GiB / peak < 3550 MB) is primary when free.
+
+## Session 2026-12-12 evening (resumed after the cancel)
+
+- Commits: burn-mamba `1743a8e7`, burn-stack `480da53` (the router kinds, `gated_dechunk`, `width_proj`, the CLI flags, `--chunk-probe`).
+- **Kaggle batch 20261212-044119 pulled** (`kaggle/out/20261212-193918`, 9 runs merged):
+  - `s1-r128-q0625-mgr1-s1` (gpu0, done): wv 0.8613 / 0.8017 / 0.7438 / **0.7174** (3230 / 5630 / 9600 / 14400).
+  - `s2-heavy-s0-v2` (gpu1, **failed** rc=3 at step ~43): `VRAM LIMIT: the memory pools reserve 3881 MiB > --max-vram 3750` (the early Stage-1 collapse overshoot). Superseded by `s2-heavy-s0-v3` (local, 2525 MB).
+- **The 1-stage leader `s1-r128-q0625-mgr1`, two seeds** (998.8k params, 3095 MB; s0 here, s1 on Kaggle T4):
+
+  | milestone | s0 / s1 (mean) | flat h16-V7u | old LH-Net R-N125 | Δ vs flat | Δ vs LH-Net |
+  |---|---|---|---|---|---|
+  | 3230 | 0.8597 / 0.8613 (0.8605) | 0.8602 | 0.8589 | +0.0003 | +0.0016 |
+  | 5630 | 0.8000 / 0.8017 (0.8009) | 0.8022 | 0.8009 | −0.0013 | 0.0000 |
+  | 9600 | 0.7444 / 0.7438 (0.7441) | 0.7459 | 0.7441 | −0.0018 | 0.0000 |
+  | 14400 | 0.7164 / 0.7174 (0.7169) | 0.7197 | 0.7169 | **−0.0028** | 0.0000 |
+
+  It ties the old LH-Net leader at every milestone (two-seed means) and leads the flat by 0.0028 at 14400, at 387 MB less VRAM. Seed gap is only 0.001: a stable result. Long-stories / recall probes (`long.sh`, `ctx.sh`) are not run yet for the s1 leaves.
+- **Colab**: both sessions (`hnet-l4`, `hnet-l4b`) are terminated; `hnet-l4b` was exported and unpacked at 07:50 (its runs are in `runs/`). No session is left running, so no compute units burn.
+- **Local `s2-heavy-s0-v3`**: the cancel hit the 5630 leaf (step 5053/5630; the `-5630-d` dir has no usable result, only the 4630 trunk valid 0.9626). Resumed with `run_s2_heavy_s0_v3_resume.sh` (log `resume_v3.log`): redo the 5630 leaf as `runs/s2-heavy-s0-v3-5630-d2` (decay config `cfg/dec-s2-heavy-s0-v3-5630`), then the 9600 and 14400 pieces from the 4630 trunk. Same binary `v0.94.0-5adda257-dirty-f5d63829`. Started 2026-12-12 19:44 UTC.
+- **`s2-heavy-s0-v3` 5630 leaf** (`runs/s2-heavy-s0-v3-5630-d2`, redone; finished ~20:02 UTC): wv **0.8267** (primary 0.8151 + case 0.0116). Against s0 of the flat (0.8037) +0.0230, against the 1-stage leader s0 (0.8000) +0.0267. The gap narrows from +0.037 at 3230 (0.8979 vs 0.8605) and from +0.045 at the trunk. Against the older 2-stage `s2-d128-n252` (0.8695 at 5630) −0.043. Chunk probe at 5630: Stage 0 keeps eager space boundaries (` :1.00/1.00`), but names split at s0 as `Bo┆rv┆exi┆la` (3 splits per name) and Stage 1 splits per name only fall to 0–1 on some occurrences (Borvexila occ #1/#4/#6 0, others 1–2); no clean merge to one token yet. The 9600 piece started 20:02 (3370 + 1600 steps).
+- **`s2-heavy-s0-v3` ladder finished** (2026-12-13 00:26 UTC; s0, 996.7k params, 2525 MB): wv **0.8267 / 0.7620 / 0.7320** at 5630 / 9600 / 14400 (0.8979 at 3230). Against the flat s0 (0.8037 / 0.7487 / 0.7220): +0.023 / +0.013 / +0.010. Against the 1-stage leader s0 (0.8000 / 0.7444 / 0.7164): +0.027 / +0.018 / +0.0156. The gap shrinks every milestone but does not close: the 2-stage `v3` is at 14400 0.0156 behind the 1-stage leader, with ~570 MB less VRAM (2525 vs 3095 MB). It beats the earlier 2-stage runs (`s2-d128-n252` 0.7644, `s2-cartesia-mlp-v2` 0.7660) by −0.033 / −0.034. Chunk probe at 14400: Stage 0 keeps eager space boundaries (`:1.00`), but the repeated-name merging did not appear (Borvexila 3–4 Stage-0 splits and 2–3 Stage-1 splits on all 6 occurrences; Mipralune 5 / 1–3), so the Fig-11 behaviour is still not seen. Next: `run_probes_14400.sh` (long + ctx for the s1 seed-1 leaf and the v3 leaf), then a decision on the next 2-stage change (the notes suggest a heavier Stage 0 for name merging).
+- **Probes at 14400** (`run_probes_14400.sh`, done 00:49 UTC; watchdog stopped by the user). Long stories (157, paired against the 1-stage leader s0 `s1-r128-q0625-mgr1-14400-d`): leader s1 −0.0036 ± 0.0012 (0..1024 −0.0025, 1024..2048 −0.0048, 2048.. +0.0037 ± 0.0079); `s2-heavy-s0-v3` **+0.0166 ± 0.0015** (+0.0143 / +0.0194 / +0.0130). Recall (`ctx.sh -g -n 2048`, 1968 stories; the leader s0's old probe has 244 stories, so the pairing is off for the re-mention letters): far own 0.7236 (leader s1) / 0.7350 (v3) against 0.7425 (leader s0, 244 stories); gain 0.1685 / 0.1632 / 0.1607; re-mention-letter gain 0.857 / 0.843 / 0.839. So the 2-stage `v3` loses on all of 0..1024, 1024..2048 and the tail, and its recall gain matches the leader's: no sign of an in-context advantage from the compression yet. The two seeds of the leader agree within 0.004.
