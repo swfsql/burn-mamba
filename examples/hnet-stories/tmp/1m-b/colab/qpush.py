@@ -2,11 +2,13 @@
 """Run a queue file (kaggle/kqueue.txt style, see qsrc.py) on one Colab GPU
 VM, then merge its new runs here.
 
-usage: colab/qpush.py <session> <queue-file>
+usage: colab/qpush.py [--drive] <session> <queue-file>
 
 A foreground script: launch it in the background on this host (nohup … &),
 because it holds the `colab exec` of the whole queue. The session must exist
-(a GPU runtime). The steps:
+(a GPU runtime). With `--drive`, it first runs `colab drivemount` (Drive at
+/content/drive, the cache of run_queue_fg.py). If the mount fails, the run
+goes on with no Drive cache. The steps:
 
 1. It packs the light payload: the scripts, `cfg/`, the source runs of the
    queue (qsrc.py) and the queue as `queue.txt`. It uploads the payload in
@@ -115,7 +117,13 @@ def merge(out_dir):
 
 
 def main():
-    session, queue = sys.argv[1], sys.argv[2]
+    args = sys.argv[1:]
+    mount = args[:1] == ["--drive"]
+    if mount:
+        args = args[1:]
+    if len(args) != 2:
+        sys.exit("usage: colab/qpush.py [--drive] <session> <queue-file>")
+    session, queue = args
     lines = jobs(queue)
     if not lines:
         sys.exit(f"{queue} has no job lines")
@@ -141,6 +149,9 @@ def main():
         tar.add(os.path.join(stage, "queue.txt"), arcname="queue.txt")
     say(f"batch {batch}, tag {tag}, light payload {os.path.getsize(light) // 1024} KB, sources: {srcs or 'none'}")
     upload_parts(session, light, f"/content/qpay-{batch}/light")
+    if mount:
+        r = colab("drivemount", "-s", session)
+        say("drive: mounted" if r.returncode == 0 else f"drive: mount failed, no cache: {r.stderr.strip() or r.stdout.strip()}")
 
     job = {"batch": batch, "tag": tag, "phase": "probe"}
     probe, rc = exec_job(session, stage, job, stream=True)

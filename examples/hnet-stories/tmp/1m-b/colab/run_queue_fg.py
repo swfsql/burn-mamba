@@ -19,8 +19,8 @@ VM. qpush.py uploads /content/qjob.json and runs this file with
      into /content/qout-<batch>.tgz. Then it prints `OUT_ARCHIVE=<path>`
      (and `DRIVE_COPY=<path>` when it copies the archive to Drive).
 
-The Drive cache is used only if Drive is mounted already (/content/drive/
-MyDrive). This file does not mount it. Cache layout (under
+The Drive cache is used only if Drive is mounted (/content/drive/MyDrive):
+`qpush.py --drive` mounts it with `colab drivemount`. Cache layout (under
 MyDrive/hnet-1m-b/): `bin/<tag>/hn-cuda{,.txt}`, `corpus/*.txt`, `out/`.
 
 The process prints a heartbeat line every 60 s while a job runs: a Colab
