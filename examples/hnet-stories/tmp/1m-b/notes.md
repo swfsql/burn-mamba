@@ -144,3 +144,39 @@ Baselines (seed 0 / 2-seed mean): flat `h16-V7u` = **`0.8644` / `0.8602`**; old 
 - **`s2-heavy-s0-v3` 5630 leaf** (`runs/s2-heavy-s0-v3-5630-d2`, redone; finished ~20:02 UTC): wv **0.8267** (primary 0.8151 + case 0.0116). Against s0 of the flat (0.8037) +0.0230, against the 1-stage leader s0 (0.8000) +0.0267. The gap narrows from +0.037 at 3230 (0.8979 vs 0.8605) and from +0.045 at the trunk. Against the older 2-stage `s2-d128-n252` (0.8695 at 5630) −0.043. Chunk probe at 5630: Stage 0 keeps eager space boundaries (` :1.00/1.00`), but names split at s0 as `Bo┆rv┆exi┆la` (3 splits per name) and Stage 1 splits per name only fall to 0–1 on some occurrences (Borvexila occ #1/#4/#6 0, others 1–2); no clean merge to one token yet. The 9600 piece started 20:02 (3370 + 1600 steps).
 - **`s2-heavy-s0-v3` ladder finished** (2026-12-13 00:26 UTC; s0, 996.7k params, 2525 MB): wv **0.8267 / 0.7620 / 0.7320** at 5630 / 9600 / 14400 (0.8979 at 3230). Against the flat s0 (0.8037 / 0.7487 / 0.7220): +0.023 / +0.013 / +0.010. Against the 1-stage leader s0 (0.8000 / 0.7444 / 0.7164): +0.027 / +0.018 / +0.0156. The gap shrinks every milestone but does not close: the 2-stage `v3` is at 14400 0.0156 behind the 1-stage leader, with ~570 MB less VRAM (2525 vs 3095 MB). It beats the earlier 2-stage runs (`s2-d128-n252` 0.7644, `s2-cartesia-mlp-v2` 0.7660) by −0.033 / −0.034. Chunk probe at 14400: Stage 0 keeps eager space boundaries (`:1.00`), but the repeated-name merging did not appear (Borvexila 3–4 Stage-0 splits and 2–3 Stage-1 splits on all 6 occurrences; Mipralune 5 / 1–3), so the Fig-11 behaviour is still not seen. Next: `run_probes_14400.sh` (long + ctx for the s1 seed-1 leaf and the v3 leaf), then a decision on the next 2-stage change (the notes suggest a heavier Stage 0 for name merging).
 - **Probes at 14400** (`run_probes_14400.sh`, done 00:49 UTC; watchdog stopped by the user). Long stories (157, paired against the 1-stage leader s0 `s1-r128-q0625-mgr1-14400-d`): leader s1 −0.0036 ± 0.0012 (0..1024 −0.0025, 1024..2048 −0.0048, 2048.. +0.0037 ± 0.0079); `s2-heavy-s0-v3` **+0.0166 ± 0.0015** (+0.0143 / +0.0194 / +0.0130). Recall (`ctx.sh -g -n 2048`, 1968 stories; the leader s0's old probe has 244 stories, so the pairing is off for the re-mention letters): far own 0.7236 (leader s1) / 0.7350 (v3) against 0.7425 (leader s0, 244 stories); gain 0.1685 / 0.1632 / 0.1607; re-mention-letter gain 0.857 / 0.843 / 0.839. So the 2-stage `v3` loses on all of 0..1024, 1024..2048 and the tail, and its recall gain matches the leader's: no sign of an in-context advantage from the compression yet. The two seeds of the leader agree within 0.004.
+
+## Session 2, batch 1 (2026-12-16): Fig-11 probe of `s2-heavy-s0-v3-14400-d` and the `N=4/2`, `α₀=0.03` arms
+
+### Upgraded `--chunk-probe` on `s2-heavy-s0-v3-14400-d` (flex)
+Binary `v0.94.0-bb145daf-dirty-f267c9c4`. Output: `runs/s2-heavy-s0-v3-14400-d/cprobe-b1.txt`. New parts of the probe: 2 phrase probes (`sN_chunks` per unit), and 5 validation stories with a name of 5+ mentions (`--chunk-probe-valid`, longest names first). Every probe text also prints a trend line of the per-mention splits.
+
+- **Repeated phrases: no collapse.** Stage 1 does not merge a repeated phrase. Its chunk count stays the same or rises.
+  - `cartesia_order_numbers` (8 lines, 55 chars each): `s0_chunks = [26, 25, 25, 26, 26, 25, 25, 26]`, `s1_chunks = [11, 11, 13, 13, 13, 12, 13, 13]`. Cartesia's stage 1 falls from about 7 marks on line 1 to 1–2 marks on each line from line 4 on (17.1 bytes per stage-1 chunk). Our model keeps about 4.4 chars per stage-1 chunk on every line: `The │order┆ │nu┆mber │tha┆t │i┆s │rea┆dy┆ │for │colle┆c┆ti│on┆ │i┆s │10┆0┆2│.│⏎│`.
+  - `ts_blue_bird_refrain` (8 refrains): `s0_chunks = [37, 37, 37, 36, 33, 36, 34, 36]` and `s1_chunks = [14, 17, 18, 17, 18, 17, 16, 17]`. Stage 1 cuts more after the first refrain (`gree│n│`, `s┆on┆g│`, `bl│u│e`).
+- **Validation names (in distribution): the same as the synthetic names.** Stage 0 splits each mention as much as the first. Stage 1 keeps 1–2 inner splits, with no trend over the story.
+
+  | story | name (mentions) | `s0_splits` | `s1_splits` |
+  |---|---|---|---|
+  | `valid#4000` | Hurricane (7) | 3 3 3 3 3 3 3 | 2 2 2 2 2 2 2 |
+  | `valid#9966` | Elizabeth (5) | 6 6 5 5 5 | 2 2 2 2 2 |
+  | `valid#49` | Whiskers (11) | 4 3 3 3 3 2 2 3 2 3 3 | 1 1 1 1 2 1 0 1 1 1 2 |
+  | `valid#998` | Isabella (11) | 4 ×11 | 2 2 2 2 1 1 1 2 1 2 2 |
+  | `valid#2919` | Bullseye (9) | 3 3 3 4 4 3 3 3 4 | 2 1 2 2 2 1 1 2 2 |
+
+- Synthetic names (no change from the 14400 probe above): Borvexila `s0 = 4 3 3 3 3 3`, `s1 = 3 2 2 2 3 2`. Mipralune `s0 = 5 ×6`, `s1 = 3 2 2 2 2 1`. Krixel `s1 = 1 0 0 0 0`. Bartholomew `s0 = 5 5 4 5 5 4`, `s1 = 2 1 1 1 2 1`. Lily is one chunk at stage 1 (`s1 = 0`).
+- **Reading.** Stage 0 cuts about every 2 chars (`1.76–2.16 ch/chk` over the 13 texts) and stage 1 about every 4 chars (`3.56–4.44`), on all texts, predictable or not. Stage-1 cuts fall on spaces (`word␣│`). Stage-0 chunks are sub-word (`li┆tt┆l┆e │`). The `N=2/2` targets with the strong `α₀=0.3` hold each stage near its mean rate on every text. This leaves no room to spend fewer chunks on a predictable span. Cartesia's in-context run has 3.8 (new words) and 4.7 (repeated formats) bytes per stage-0 chunk. This is the reason for the batch-1 arms: `N=4/2` and a weak `α₀=0.03`, so that the ratio loss allows local variation.
+
+### Batch-1 arms (configs ready, not run yet)
+All from `cfg/s2-heavy-s0-v3/args.txt`. `lrm=1.2/1.1/1.0` is kept. Stage 0 and Stage 1 are identical to `v3` in all 3 arms (no stage trims). Params from `./params.sh` (flex).
+
+| cfg | change from `v3` | params |
+|---|---|---:|
+| `s2-heavy-s0-v3` (baseline) | (none) | 996,683 |
+| `s2-n42-a003` | `N=4/2 alphas=0.03/0.01` | 996,683 |
+| `s2-n42-a003-beefmain` | also Main `mV=5→15 mr=48→64 mp=16→32 mrf=0.084→0.0625` | 994,755 |
+| `s2-n32-a003-beefmain` | the same with `N=3/2` | 994,755 |
+
+- `mV=15` is an exact 5× cycle of `mL=3`. `mrf=0.0625` keeps one Q4D block (`64 · 0.0625 = 4`). `mp=32` (8 Main heads of 32, as in the stages) pays for `mr=64`. Each +16 of `mr` costs ~14k params, and each virtual pass ~0.56k.
+- Scripts:
+  - `run_b1_smoke.sh`: 150 steps per arm, `--profile 50 --chunk-log 10`, to `runs/<cfg>-smoke`. It prints the max `prof` peak. Run it first. If a beefmain arm peaks near `--max-vram 3750`, regenerate it with `mV=12`.
+  - `run_b1_screen.sh`: `2630 + 600` per arm, with `--chunk-log 10` on the trunk and on the leaf, then `summ.py` and `cprobe.sh` on each `-d` leaf. A failed arm does not stop the next arm.

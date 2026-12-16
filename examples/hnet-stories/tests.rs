@@ -3,7 +3,9 @@
 
 use crate::cli::ModelFlags;
 use crate::dataset::VOCAB_SIZE;
-use crate::inference::show_chunks;
+use crate::inference::{
+    PhraseUnits, ProbeRouting, phrase_units, repeated_names, show_chunks, valid_probe_picks, word_occurrences,
+};
 use crate::model::{HNetStoriesConfig, model_config};
 use crate::training::Settings;
 use burn::config::{Config, config_to_json};
@@ -55,7 +57,8 @@ fn tiny_settings(n_stages: usize) -> Settings {
         show_chunks: true,
         chunk_log: 0,
         ratio_targets: vec![4.0; n_stages],
-        ratio_weight: 0.3,
+        ratio_weights: vec![0.3; n_stages],
+        cab_weight: 0.0,
         lr_multipliers: vec![1.0; n_stages + 1],
     }
 }
@@ -181,4 +184,71 @@ fn invalid_routing_flags_panic() {
     ] {
         assert!(catch_unwind(|| parse_model_flags(bad)).is_err(), "expected panic for {bad:?}");
     }
+}
+
+/// `Lines` units keep each `\n` and skip empty lines. `Sentences` units run
+/// from the key to the end of the sentence, plus the space after it.
+#[test]
+fn phrase_units_cut_lines_and_key_sentences() {
+    let lines = "ab.\ncd.\n\nef";
+    let cut: Vec<&str> = phrase_units(lines, PhraseUnits::Lines).into_iter().map(|r| &lines[r]).collect();
+    assert_eq!(cut, ["ab.\n", "cd.\n", "ef"]);
+
+    let text = "One day, the bird sang. Mia ran. Then the bird sang loud! The bird sang";
+    let cut: Vec<&str> =
+        phrase_units(text, PhraseUnits::Sentences("bird sang")).into_iter().map(|r| &text[r]).collect();
+    assert_eq!(cut, ["bird sang. ", "bird sang loud! ", "bird sang"]);
+}
+
+/// A name occurrence is a whole word: `Tim` does not match inside `Timmy`.
+#[test]
+fn word_occurrences_match_whole_words() {
+    assert_eq!(word_occurrences("Tim met Timmy. Tim's hat. ATim", "Tim"), [0, 15]);
+}
+
+/// `repeated_names` keeps a name with enough mentions inside sentences. It
+/// drops words that start sentences (`She`), words that also occur in lower
+/// case (`The`), and words with too few mentions.
+#[test]
+fn repeated_names_select_character_names() {
+    let story = "Mia had a cat named Bob. She loved Bob. The cat saw Mia. Then Bob ran to Mia. \
+                 She said, \"Bob!\" The end. Mia and Bob hid in the box. She hugged Mia.";
+    // Mentions: Bob 5 (4 inside sentences), Mia 5 (3 inside), She 3 (0 inside),
+    // The 2 (also as `the`).
+    assert_eq!(repeated_names(story, 5), [("Bob".to_owned(), 5), ("Mia".to_owned(), 5)]);
+    assert_eq!(repeated_names(story, 6), Vec::<(String, usize)>::new());
+}
+
+/// `valid_probe_picks` puts the longest names first and keeps each name once.
+#[test]
+fn valid_probe_picks_prefer_long_distinct_names() {
+    let story = |name: &str| format!("{name} ran. I saw {name}. We met {name}. Go to {name}. Hi {name}.");
+    let stories = vec![story("Tom"), story("Clementine"), story("Tom"), "No names here.".to_owned(), story("Lily")];
+    let picks = valid_probe_picks(&stories, 2);
+    assert_eq!(picks, [(1, "Clementine".to_owned(), 5), (4, "Lily".to_owned(), 5)]);
+    let picks = valid_probe_picks(&stories, 10);
+    assert_eq!(picks.iter().map(|p| p.0).collect::<Vec<_>>(), [1, 4, 0]);
+}
+
+/// `ProbeRouting` counts the kept positions of a range. It counts the
+/// boundaries inside a word, but not on its last character in `End` mode. It
+/// marks `┆` for stage 0 only and `│` for stage 1.
+#[test]
+fn probe_routing_counts_and_marks_end_mode() {
+    // "ab cd " with stage 0 keeping `a`, ` ` (2) and ` ` (5), and stage 1
+    // keeping the last space only.
+    let r = ProbeRouting {
+        chars: "ab cd ".chars().map(String::from).collect(),
+        modes: vec![RoutingMode::End, RoutingMode::End],
+        kept: vec![
+            vec![true, false, true, false, false, true],
+            vec![false, false, false, false, false, true],
+        ],
+        prob: vec![vec![None; 6]; 2],
+    };
+    assert_eq!(r.render(0..6), "a┆b ┆cd │");
+    assert_eq!((r.kept_in(0, 0..6), r.kept_in(1, 0..6)), (3, 1));
+    // The word `ab` (0..2): stage 0 cuts it after `a`. The word `cd` (3..5):
+    // no stage cuts it.
+    assert_eq!((r.splits_in(0, 0..2), r.splits_in(0, 3..5), r.splits_in(1, 0..2)), (1, 0, 0));
 }

@@ -1,5 +1,6 @@
-//! Sampling from the trained H-Net, the chunk view, the context-use measure
-//! ([`context_use`]) and the long-story bits ([`long_stories`]).
+//! Sampling from the trained H-Net, the chunk view, the chunk probe
+//! ([`chunk_probe`]), the context-use measure ([`context_use`]) and the
+//! long-story bits ([`long_stories`]).
 //!
 //! [`generate`] opens a story in one of two ways:
 //!
@@ -21,9 +22,16 @@
 //! over the finished story. [`show_chunks`] runs that `forward` and marks each
 //! kept position: before the character in `Start` mode and after it in `End`
 //! mode.
+//!
+//! **The chunk probe** (`-- --chunk-probe`). [`chunk_probe`] runs one
+//! `forward` over each probe text and marks the kept positions of each stage.
+//! It counts the boundaries inside each mention of a repeated name, and the
+//! chunks of each repetition of a repeated phrase (Cartesia Fig 11). It also
+//! probes validation stories that repeat a character name
+//! (`-- --chunk-probe-valid <N>`).
 
 use crate::AppArgs;
-use crate::dataset::{VOCAB, pair};
+use crate::dataset::{Split, VOCAB, pair, stories};
 use crate::model::HNetStoriesConfig;
 use crate::training::Settings;
 use burn::prelude::*;
@@ -33,6 +41,8 @@ use burn_stack::modules::hnet::{RoutingMode, StepMode};
 use burn_stack::utils::ClassCursors;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 /// Load the trained H-Net and measure its context use over the first
 /// `n_stories` validation stories, `batch` sequences per `forward` (see
@@ -272,154 +282,411 @@ const CHUNK_PROBE_STORIES: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
-/// Inspect stage-0 and stage-1 chunking, per-character probabilities, and
-/// repeated-name grouping on built-in probe stories.
+/// How [`phrase_units`] cuts a phrase probe text into the units that the probe
+/// counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhraseUnits {
+    /// Each line that is not empty, with its `\n`.
+    Lines,
+    /// Each occurrence of the key. A unit starts at the key and stops at the
+    /// end of its sentence (`.`, `!` or `?`). It includes the space or `\n`
+    /// after that mark.
+    Sentences(&'static str),
+}
+
+/// Built-in probe texts that repeat one phrase (Cartesia Fig 11, "Repeated
+/// formats"). Each entry is `(label, text, units)`. At each repetition, stage 1
+/// can merge the phrase into fewer chunks. The probe counts the chunks of each
+/// unit.
+const PHRASE_PROBE_STORIES: &[(&str, &str, PhraseUnits)] = &[
+    (
+        // The first 8 lines of the "Repeated formats" text of
+        // `../papers/hnet/cartesia/data/chunks/in-context.md`.
+        "cartesia_order_numbers",
+        "The order number that is ready for collection is 1000.\n\
+         The order number that is ready for collection is 1001.\n\
+         The order number that is ready for collection is 1005.\n\
+         The order number that is ready for collection is 1002.\n\
+         The order number that is ready for collection is 1004.\n\
+         The order number that is ready for collection is 1003.\n\
+         The order number that is ready for collection is 1002.\n\
+         The order number that is ready for collection is 1008.\n",
+        PhraseUnits::Lines,
+    ),
+    (
+        // A refrain in the TinyStories style, 8 times. The words before the
+        // refrain change, and two refrains change one word (`sad`, `happy`).
+        "ts_blue_bird_refrain",
+        "Once upon a time, the little blue bird sang a sweet song in the tall green tree. \
+         Every morning, the little blue bird sang a sweet song in the tall green tree. \
+         A kind girl named Mia heard it and smiled. \
+         When the sun came up, the little blue bird sang a sweet song in the tall green tree. \
+         The next day, the little blue bird sang a sweet song in the tall green tree. \
+         One rainy day, the little blue bird sang a sad song in the tall green tree. \
+         Mia gave it some seeds, and the little blue bird sang a sweet song in the tall green tree. \
+         Then the sun came out, and the little blue bird sang a happy song in the tall green tree. \
+         At night, the little blue bird sang a sweet song in the tall green tree. \
+         Mia and the little blue bird were best friends.",
+        PhraseUnits::Sentences("little blue bird sang a "),
+    ),
+];
+
+/// The validation stories that [`chunk_probe`] reads without a
+/// `--chunk-probe-valid` flag.
+pub const CHUNK_PROBE_VALID: usize = 5;
+
+/// The validation probe selects a story only if a name in it has at least this
+/// number of mentions.
+const MIN_NAME_MENTIONS: usize = 5;
+
+/// The minimum number of letters in a name of the validation probe.
+const MIN_NAME_LEN: usize = 3;
+
+/// The maximum length (in characters) of a story of the validation probe. This
+/// keeps the printed stories short.
+const MAX_VALID_PROBE_CHARS: usize = 1500;
+
+/// The cuts of `text` into units (see [`PhraseUnits`]), as byte ranges.
+pub fn phrase_units(text: &str, units: PhraseUnits) -> Vec<Range<usize>> {
+    let bytes = text.as_bytes();
+    match units {
+        PhraseUnits::Lines => {
+            let mut out = Vec::new();
+            let mut start = 0;
+            for (k, &b) in bytes.iter().enumerate() {
+                if b == b'\n' {
+                    if k > start {
+                        out.push(start..k + 1);
+                    }
+                    start = k + 1;
+                }
+            }
+            if start < bytes.len() {
+                out.push(start..bytes.len());
+            }
+            out
+        }
+        PhraseUnits::Sentences(key) => text
+            .match_indices(key)
+            .map(|(start, _)| {
+                let stop = bytes[start..]
+                    .iter()
+                    .position(|b| matches!(b, b'.' | b'!' | b'?'))
+                    .map_or(bytes.len(), |k| start + k + 1);
+                let end = match bytes.get(stop) {
+                    Some(b' ' | b'\n') => stop + 1,
+                    _ => stop,
+                };
+                start..end
+            })
+            .collect(),
+    }
+}
+
+/// The words of `text`: `(start, word)` for each maximal run of ASCII letters.
+fn letter_words(text: &str) -> Vec<(usize, &str)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < bytes.len() {
+        if !bytes[k].is_ascii_alphabetic() {
+            k += 1;
+            continue;
+        }
+        let start = k;
+        while k < bytes.len() && bytes[k].is_ascii_alphabetic() {
+            k += 1;
+        }
+        out.push((start, &text[start..k]));
+    }
+    out
+}
+
+/// The start of each occurrence of `word` in `text` as a whole word. A letter
+/// before or after an occurrence cancels it, so `Tim` does not match `Timmy`.
+pub fn word_occurrences(text: &str, word: &str) -> Vec<usize> {
+    letter_words(text).into_iter().filter(|&(_, w)| w == word).map(|(start, _)| start).collect()
+}
+
+/// The character names of `story` with at least `min_count` mentions, as
+/// `(name, mentions)`. The names with the most mentions come first. A name is
+/// a word of at least [`MIN_NAME_LEN`] letters: one upper-case letter, then
+/// only lower-case letters. Two more rules remove the words that start a
+/// sentence, such as `The` and `She`:
+///
+/// 1. The word never occurs in lower case in the story.
+/// 2. At least 2 mentions are inside a sentence. A mention is at the start of
+///    a sentence if it starts the story, or if the last character before it
+///    (spaces excluded) is `.`, `!`, `?`, `"` or `\n`.
+pub fn repeated_names(story: &str, min_count: usize) -> Vec<(String, usize)> {
+    let bytes = story.as_bytes();
+    let words = letter_words(story);
+    let lower: HashSet<&str> =
+        words.iter().filter(|(_, w)| w.bytes().all(|b| b.is_ascii_lowercase())).map(|&(_, w)| w).collect();
+    // `(mentions, mentions inside a sentence)` of each capitalized word.
+    let mut counts: HashMap<&str, (usize, usize)> = HashMap::new();
+    for &(start, w) in &words {
+        let mut letters = w.bytes();
+        let capitalized = w.len() >= MIN_NAME_LEN
+            && letters.next().is_some_and(|b| b.is_ascii_uppercase())
+            && letters.all(|b| b.is_ascii_lowercase());
+        if !capitalized {
+            continue;
+        }
+        let before = bytes[..start].iter().rev().find(|&&b| b != b' ');
+        let inside = before.is_some_and(|&b| !matches!(b, b'.' | b'!' | b'?' | b'"' | b'\n'));
+        let entry = counts.entry(w).or_default();
+        entry.0 += 1;
+        entry.1 += inside as usize;
+    }
+    let mut out: Vec<(String, usize)> = counts
+        .into_iter()
+        .filter(|(w, (n, inside))| *n >= min_count && *inside >= 2 && !lower.contains(w.to_ascii_lowercase().as_str()))
+        .map(|(w, (n, _))| (w.to_owned(), n))
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.len().cmp(&a.0.len())).then(a.0.cmp(&b.0)));
+    out
+}
+
+/// The stories of the validation probe, as `(story index, name, mentions)`.
+/// Each story has at most [`MAX_VALID_PROBE_CHARS`] characters and a name of
+/// at least [`MIN_NAME_MENTIONS`] mentions (its first name of
+/// [`repeated_names`]). The longest names come first, because a long name
+/// starts with more chunks and so can merge more. A name occurs only once in
+/// the result. Returns at most `n` stories.
+pub fn valid_probe_picks(stories: &[String], n: usize) -> Vec<(usize, String, usize)> {
+    let mut picks: Vec<(usize, String, usize)> = stories
+        .iter()
+        .enumerate()
+        .filter(|(_, story)| story.len() <= MAX_VALID_PROBE_CHARS)
+        .filter_map(|(k, story)| {
+            let first = repeated_names(story, MIN_NAME_MENTIONS).into_iter().next();
+            first.map(|(name, count)| (k, name, count))
+        })
+        .collect();
+    picks.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(b.2.cmp(&a.2)).then(a.0.cmp(&b.0)));
+    let mut seen = HashSet::new();
+    picks.into_iter().filter(|(_, name, _)| seen.insert(name.clone())).take(n).collect()
+}
+
+/// The routing of one probe text, on the positions of the text (without the
+/// start embeddings).
+pub struct ProbeRouting {
+    /// The characters of the text, one per position.
+    pub chars: Vec<String>,
+    /// The routing mode of each stage.
+    pub modes: Vec<RoutingMode>,
+    /// `kept[s][c]`: stage `s` keeps position `c`.
+    pub kept: Vec<Vec<bool>>,
+    /// `prob[s][c]`: the boundary probability of stage `s` at position `c`.
+    /// It is `None` where stage `s` does not route `c` (an earlier stage did
+    /// not keep `c`).
+    pub prob: Vec<Vec<Option<f32>>>,
+}
+
+impl ProbeRouting {
+    /// Run one `forward_opened` over the start embeddings and `text`. Stage
+    /// `s + 1` routes the positions that stage `s` keeps.
+    fn route(model: &MambaHNetVocabNet, settings: &Settings, device: &Device, text: &str) -> Self {
+        let text_tokens = VOCAB.encode_cased(text);
+        let chars: Vec<String> = text_tokens.iter().map(|&t| VOCAB.decode(&[t])).collect();
+        let (_, _, routing) = model.forward_opened(tokens(&text_tokens, device), settings.scan_options.clone(), None);
+        let n_start = model.n_start();
+        let total = n_start + chars.len();
+        let mut kept = vec![vec![false; total]; routing.len()];
+        let mut prob = vec![vec![None; total]; routing.len()];
+        // The positions (of the whole opened sequence) that stage `s` routes.
+        let mut positions: Vec<usize> = (0..total).collect();
+        for (s, r) in routing.iter().enumerate() {
+            let stage_kept: Vec<bool> = r.kept_bs.clone().int().into_data().iter::<i64>().map(|v| v != 0).collect();
+            let stage_prob: Vec<f32> = r.prob_bs.clone().into_data().iter::<f32>().collect();
+            let mut next = Vec::new();
+            for ((&p, &k), &q) in positions.iter().zip(&stage_kept).zip(&stage_prob) {
+                prob[s][p] = Some(q);
+                if k {
+                    kept[s][p] = true;
+                    next.push(p);
+                }
+            }
+            positions = next;
+        }
+        Self {
+            chars,
+            modes: model.hnet.stages.iter().map(|stage| stage.routing_mode).collect(),
+            kept: kept.into_iter().map(|k| k[n_start..].to_vec()).collect(),
+            prob: prob.into_iter().map(|p| p[n_start..].to_vec()).collect(),
+        }
+    }
+
+    /// The number of positions in `range` that stage `stage` keeps (the chunks
+    /// of the stage that end, or start, in `range`).
+    pub fn kept_in(&self, stage: usize, range: Range<usize>) -> usize {
+        self.kept[stage][range].iter().filter(|&&k| k).count()
+    }
+
+    /// The boundaries of stage `stage` inside the word at `range`. In `End`
+    /// mode the last character does not count, and in `Start` mode the first
+    /// character does not count. So 0 means that no boundary of the stage cuts
+    /// the word.
+    pub fn splits_in(&self, stage: usize, range: Range<usize>) -> usize {
+        let inner = match self.modes[stage] {
+            RoutingMode::End => range.start..range.end - 1,
+            RoutingMode::Start => range.start + 1..range.end,
+        };
+        self.kept_in(stage, inner)
+    }
+
+    /// The text of `range`, with a mark at each kept position (Cartesia
+    /// notation). The mark is `┆` if only stage 0 keeps the position, and `│`
+    /// if a deeper stage also keeps it. A `Start` stage marks before the
+    /// character, and an `End` stage marks after it.
+    pub fn render(&self, range: Range<usize>) -> String {
+        let mark = |depth: usize| match depth {
+            0 => "",
+            1 => "┆",
+            _ => "│",
+        };
+        let mut out = String::new();
+        for c in range {
+            let (mut start_depth, mut end_depth) = (0, 0);
+            for (s, mode) in self.modes.iter().enumerate() {
+                if self.kept[s][c] {
+                    match mode {
+                        RoutingMode::Start => start_depth += 1,
+                        RoutingMode::End => end_depth += 1,
+                    }
+                }
+            }
+            out.push_str(mark(start_depth));
+            out.push_str(&self.chars[c]);
+            out.push_str(mark(end_depth));
+        }
+        out
+    }
+}
+
+/// Print the header line of a probe text (its length, and the chunks and
+/// characters per chunk of each stage), then the marked text.
+fn print_probe_text(label: &str, r: &ProbeRouting) {
+    let len = r.chars.len();
+    let counts: Vec<String> = (0..r.kept.len())
+        .map(|s| {
+            let c = r.kept_in(s, 0..len);
+            let ratio = if c > 0 { format!("{:.2}", len as f64 / c as f64) } else { "inf".into() };
+            format!("s{s}={c} ({ratio} ch/chk)")
+        })
+        .collect();
+    println!("=== chunk-probe: {label} ({len} chars; {}) ===", counts.join(", "));
+    println!("{}", r.render(0..len));
+}
+
+/// Print one line for each mention of `name`. The line shows the marked name
+/// and the character after it, and the boundaries of each stage inside the
+/// name (`sN_splits`). It also shows the probabilities of stage 0 and stage 1
+/// on each character. Then print the `sN_splits` of each stage over all the
+/// mentions.
+fn print_name_mentions(r: &ProbeRouting, name: &str) {
+    let n_stages = r.kept.len();
+    let mut per_mention: Vec<Vec<usize>> = vec![Vec::new(); n_stages];
+    println!("  name={name}:");
+    for (k, start) in word_occurrences(&r.chars.concat(), name).into_iter().enumerate() {
+        let end = start + name.len();
+        let splits: Vec<usize> = (0..n_stages).map(|s| r.splits_in(s, start..end)).collect();
+        let show_end = (end + 1).min(r.chars.len());
+        let probs: Vec<String> = (start..show_end)
+            .map(|c| {
+                let p0 = r.prob[0][c].map_or("-".into(), |v| format!("{v:.2}"));
+                let p1 = match n_stages > 1 {
+                    true => r.prob[1][c].map_or(String::new(), |v| format!("/{v:.2}")),
+                    false => String::new(),
+                };
+                format!("{}:{p0}{p1}", r.chars[c])
+            })
+            .collect();
+        let split_str: Vec<String> = splits.iter().enumerate().map(|(s, n)| format!("s{s}_splits={n}")).collect();
+        let seg = r.render(start..show_end);
+        println!("    occ#{} [@{start:3}]: \"{seg}\"  ({})  [{}]", k + 1, split_str.join(" "), probs.join(" "));
+        for (s, n) in splits.into_iter().enumerate() {
+            per_mention[s].push(n);
+        }
+    }
+    let summary: Vec<String> = per_mention.iter().enumerate().map(|(s, v)| format!("s{s}_splits={v:?}")).collect();
+    println!("    per occurrence: {}", summary.join(" "));
+}
+
+/// Print one line for each unit of a phrase probe. The line shows the chunks
+/// of each stage that end (or start) in the unit (`sN_chunks`), and the marked
+/// unit (`⏎` for `\n`). Then print the `sN_chunks` of each stage over all the
+/// units.
+fn print_phrase_units(r: &ProbeRouting, units: &[Range<usize>]) {
+    let n_stages = r.kept.len();
+    let mut per_unit: Vec<Vec<usize>> = vec![Vec::new(); n_stages];
+    for (k, range) in units.iter().enumerate() {
+        let counts: Vec<usize> = (0..n_stages).map(|s| r.kept_in(s, range.clone())).collect();
+        let count_str: Vec<String> = counts.iter().enumerate().map(|(s, c)| format!("s{s}_chunks={c:2}")).collect();
+        let seg = r.render(range.clone()).replace('\n', "⏎");
+        println!("  unit#{} [@{:3}] {:2} ch  {}  \"{seg}\"", k + 1, range.start, range.len(), count_str.join(" "));
+        for (s, c) in counts.into_iter().enumerate() {
+            per_unit[s].push(c);
+        }
+    }
+    let summary: Vec<String> = per_unit.iter().enumerate().map(|(s, v)| format!("s{s}_chunks={v:?}")).collect();
+    println!("    per unit: {}", summary.join(" "));
+}
+
+/// Load the trained H-Net and print the chunks of each stage on the probe
+/// texts:
+///
+/// 1. The built-in name stories ([`CHUNK_PROBE_STORIES`]): the boundaries
+///    inside each mention of each name.
+/// 2. The built-in phrase stories ([`PHRASE_PROBE_STORIES`]): the chunks of
+///    each repetition of the phrase.
+/// 3. `valid_stories` validation stories that repeat a character name (see
+///    [`valid_probe_picks`]): the boundaries inside each mention of the name.
+///    0 skips this part.
 pub fn chunk_probe(
     model_config: HNetStoriesConfig,
     device: Device,
     app_args: &AppArgs,
     settings: &Settings,
+    valid_stories: usize,
 ) {
     let model: MambaHNetVocabNet = app_args
         .load_model(&model_config, &device)
         .expect("no trained model in the artifacts directory: train first (--training)");
-    let n_stages = model.hnet.stages.len();
-    let n_start = model.n_start();
+    let route = |text: &str| ProbeRouting::route(&model, settings, &device, text);
 
     for &(label, text, names) in CHUNK_PROBE_STORIES {
-        let text_tokens = VOCAB.encode_cased(text);
-        let decoded: Vec<String> = text_tokens.iter().map(|&t| VOCAB.decode(&[t])).collect();
-        let len = text_tokens.len();
-        let (_, _, routing) = model.forward_opened(tokens(&text_tokens, &device), settings.scan_options.clone(), None);
-
-        // Track per-stage kept flags and probabilities mapped back to the full
-        // opened sequence `[0 .. n_start + len)`.
-        let total_len = n_start + len;
-        let mut stage_kept: Vec<Vec<bool>> = vec![vec![false; total_len]; n_stages];
-        let mut stage_prob: Vec<Vec<Option<f32>>> = vec![vec![None; total_len]; n_stages];
-        let mut positions: Vec<usize> = (0..total_len).collect();
-        for (s, r) in routing.iter().enumerate() {
-            let kept: Vec<bool> = r.kept_bs.clone().int().into_data().iter::<i64>().map(|v| v != 0).collect();
-            let probs: Vec<f32> = r.prob_bs.clone().into_data().iter::<f32>().collect();
-            let mut next_pos = Vec::new();
-            for ((&pos, &k), &p) in positions.iter().zip(&kept).zip(&probs) {
-                stage_prob[s][pos] = Some(p);
-                if k {
-                    stage_kept[s][pos] = true;
-                    next_pos.push(pos);
-                }
-            }
-            positions = next_pos;
-        }
-
-        // Count kept positions inside the story text (excluding start embeddings).
-        let text_counts: Vec<usize> = (0..n_stages)
-            .map(|s| stage_kept[s][n_start..].iter().filter(|&&b| b).count())
-            .collect();
-        let counts_str: Vec<String> = text_counts
-            .iter()
-            .enumerate()
-            .map(|(s, &c)| {
-                let ratio = if c > 0 { format!("{:.2}", len as f64 / c as f64) } else { "inf".into() };
-                format!("s{s}={c} ({ratio} ch/chk)")
-            })
-            .collect();
-
-        // Render segmented text (Cartesia notation: `┆` stage-0 only, `│` stage-1+).
-        let mut rendered = String::new();
-        for (i, ch) in decoded.iter().enumerate() {
-            let idx = n_start + i;
-            let mut start_d = 0usize;
-            let mut end_d = 0usize;
-            for (s, stage) in model.hnet.stages.iter().enumerate() {
-                if stage_kept[s][idx] {
-                    match stage.routing_mode {
-                        RoutingMode::Start => start_d += 1,
-                        RoutingMode::End => end_d += 1,
-                    }
-                }
-            }
-            match start_d {
-                0 => {}
-                1 => rendered.push('┆'),
-                _ => rendered.push('│'),
-            }
-            rendered.push_str(ch);
-            match end_d {
-                0 => {}
-                1 => rendered.push('┆'),
-                _ => rendered.push('│'),
-            }
-        }
-        println!("=== chunk-probe: {label} ({len} chars; {}) ===", counts_str.join(", "));
-        println!("{rendered}");
-
-        // Analyze each target name's occurrences in the decoded text.
-        let full_decoded: String = decoded.concat();
+        let r = route(text);
+        print_probe_text(label, &r);
         for &name in names {
-            let mut search_from = 0usize;
-            let mut occ = 0usize;
-            println!("  name={name}:");
-            while let Some(rel) = full_decoded[search_from..].find(name) {
-                let start_char = search_from + rel;
-                let end_char = start_char + name.len();
-                occ += 1;
-                // Count internal kept marks strictly inside the name (excluding
-                // the last char in End mode, or excluding the first char in Start
-                // mode, so 0 internal marks means the whole name is 1 chunk!).
-                let mut internal_counts = Vec::new();
-                for (s, stage) in model.hnet.stages.iter().enumerate() {
-                    let span = match stage.routing_mode {
-                        RoutingMode::End => start_char..end_char.saturating_sub(1),
-                        RoutingMode::Start => (start_char + 1)..end_char,
-                    };
-                    let internal = span.filter(|&c| stage_kept[s][n_start + c]).count();
-                    internal_counts.push(internal);
-                }
-                // Build short marked slice of the name + 1 trailing char (space/punct).
-                let show_end = (end_char + 1).min(len);
-                let mut seg = String::new();
-                let mut probs_desc = Vec::new();
-                for c in start_char..show_end {
-                    let idx = n_start + c;
-                    let mut start_d = 0usize;
-                    let mut end_d = 0usize;
-                    for (s, stage) in model.hnet.stages.iter().enumerate() {
-                        if stage_kept[s][idx] {
-                            match stage.routing_mode {
-                                RoutingMode::Start => start_d += 1,
-                                RoutingMode::End => end_d += 1,
-                            }
-                        }
-                    }
-                    if start_d == 1 {
-                        seg.push('┆');
-                    } else if start_d >= 2 {
-                        seg.push('│');
-                    }
-                    seg.push_str(&decoded[c]);
-                    if end_d == 1 {
-                        seg.push('┆');
-                    } else if end_d >= 2 {
-                        seg.push('│');
-                    }
-                    let p0 = stage_prob[0][idx].map_or("-".into(), |v| format!("{v:.2}"));
-                    let p1 = if n_stages > 1 {
-                        stage_prob[1][idx].map_or("".into(), |v| format!("/{v:.2}"))
-                    } else {
-                        String::new()
-                    };
-                    probs_desc.push(format!("{}:{p0}{p1}", decoded[c]));
-                }
-                let ic: Vec<String> = internal_counts
-                    .iter()
-                    .enumerate()
-                    .map(|(s, &n)| format!("s{s}_splits={n}"))
-                    .collect();
-                println!("    occ#{occ} [@{start_char:3}]: \"{seg}\"  ({})  [{}]", ic.join(" "), probs_desc.join(" "));
-                search_from = end_char;
-            }
+            print_name_mentions(&r, name);
         }
+        println!();
+    }
+
+    for &(label, text, units) in PHRASE_PROBE_STORIES {
+        let r = route(text);
+        print_probe_text(label, &r);
+        print_phrase_units(&r, &phrase_units(&r.chars.concat(), units));
+        println!();
+    }
+
+    if valid_stories == 0 {
+        return;
+    }
+    let all = stories(Split::Valid, Split::Valid.capacity());
+    let picks = valid_probe_picks(&all, valid_stories);
+    println!(
+        "=== valid-probe: {} of {} validation stories (at most {MAX_VALID_PROBE_CHARS} chars, a name with \
+         {MIN_NAME_MENTIONS}+ mentions, the longest names first) ===\n",
+        picks.len(),
+        all.len(),
+    );
+    for (index, name, count) in picks {
+        let r = route(&all[index]);
+        print_probe_text(&format!("valid#{index} {name} ({count} mentions)"), &r);
+        print_name_mentions(&r, &name);
         println!();
     }
 }

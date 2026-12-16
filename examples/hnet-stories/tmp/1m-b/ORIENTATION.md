@@ -60,8 +60,8 @@ Read this file first for **goals, constraints, code layout, and tooling**, then 
   - `rotation/tests.rs`: Added quarter-rotation (`0.25`) forward==step parity tests for `Quaternion4D` and `Rotor4D` (**8/8 pass**).
 - **`/shared/projects/burn-mamba/examples/hnet-stories/`**:
   - `cli.rs`, `model.rs`, `training.rs`, `inference.rs`, `main.rs`:
-    - Added `--router-kind` variants (`scaled-cosine`, `linear-predictor`, `mlp-predictor`, `delta-mlp`), per-stage `ratio_weights: Option<Vec<f64>>`, optional `cab_weight: f64` (default `0.0`), `chunks@<w>` with `kept/row` in `--chunk-log`, and `--chunk-probe` (6 built-in repeated-name stories printing `┆`/`│` boundaries and per-occurrence splits/probabilities).
-  - Installed CUDA binary: `bin/hn-cuda` (`v0.94.0-5adda257-dirty-f5d63829`).
+    - Added `--router-kind` variants (`scaled-cosine`, `linear-predictor`, `mlp-predictor`, `delta-mlp`), per-stage `ratio_weights: Option<Vec<f64>>`, optional `cab_weight: f64` (default `0.0`), `chunks@<w>` with `kept/row` in `--chunk-log`, and `--chunk-probe`. The probe prints `┆`/`│` boundaries on 6 built-in repeated-name stories (per-occurrence `sN_splits` and probabilities) and 2 repeated-phrase texts (Cartesia order numbers, a TinyStories refrain: per-unit `sN_chunks`). It also prints `--chunk-probe-valid <N>` (default 5) validation stories with a name of 5+ mentions.
+  - Installed CUDA binary: `bin/hn-cuda` (`v0.94.0-bb145daf-dirty-f267c9c4`).
 
 ---
 

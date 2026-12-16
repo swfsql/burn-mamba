@@ -142,7 +142,7 @@ pub fn launch(app_args: &AppArgs) {
     }
 
     if cli.chunk_probe {
-        inference::chunk_probe(model_config, device, app_args, &settings);
+        inference::chunk_probe(model_config, device, app_args, &settings, cli.chunk_probe_valid);
     }
 
     if !app_args.inference && !app_args.training && !cli.context_use && !cli.long_stories && !cli.chunk_probe {

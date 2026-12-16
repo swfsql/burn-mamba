@@ -13,7 +13,7 @@ use crate::common::cli::{AppArgs, TrainingStepFlags, finish_extra};
 use crate::common::context::BATCH;
 use crate::common::{parse_pathway, parse_ssd_chunk_len, parse_ssd_path};
 use crate::common::tiny_stories::lm::Overrides;
-use crate::inference::{PROMPT_TEMPERATURE, Prompting};
+use crate::inference::{CHUNK_PROBE_VALID, PROMPT_TEMPERATURE, Prompting};
 use burn_mamba::prelude::{Mamba3ScanOptions, MambaScanOptions};
 use burn_stack::modules::hnet::{RouterKind, RoutingMode, StepMode};
 
@@ -40,7 +40,8 @@ const HELP: &str = concat!(
     "    --context-batch <N>    With --context-use or --long-stories, the sequences per forward (default 4)\n",
     "    --context-stories <N>  With --context-use, read the first N validation stories (default: the stories of the validation loss)\n",
     "    --long-stories         Score whole validation stories: those longer than 2048 characters (per segment of 1024 characters), and those of the validation loss\n",
-    "    --chunk-probe          Inspect stage-0/stage-1 chunking, probabilities, and in-context repeated-name grouping on built-in probe stories",
+    "    --chunk-probe          Inspect stage-0/stage-1 chunking, probabilities, and in-context repeated-name grouping on built-in probe stories\n",
+    "    --chunk-probe-valid <N>  With --chunk-probe, also probe N validation stories that repeat a character name (default 5, 0 skips them)",
 );
 
 /// The shape of a new model (a saved model config ignores these).
@@ -138,6 +139,9 @@ pub struct Cli {
     /// `--chunk-probe`: inspect chunking and in-context name grouping on probe
     /// stories.
     pub chunk_probe: bool,
+    /// `--chunk-probe-valid`: the validation stories that `--chunk-probe`
+    /// probes (`0`: none).
+    pub chunk_probe_valid: usize,
 }
 
 impl Cli {
@@ -194,6 +198,8 @@ impl Cli {
         assert!(context_stories != Some(0), "--context-stories must be at least 1");
         let long_stories = pargs.contains("--long-stories");
         let chunk_probe = pargs.contains("--chunk-probe");
+        let chunk_probe_valid =
+            pargs.opt_value_from_str("--chunk-probe-valid").unwrap().unwrap_or(CHUNK_PROBE_VALID);
         finish_extra(pargs);
         Self {
             overrides,
@@ -209,6 +215,7 @@ impl Cli {
             context_stories,
             long_stories,
             chunk_probe,
+            chunk_probe_valid,
         }
     }
 }
