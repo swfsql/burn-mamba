@@ -105,7 +105,7 @@ def install_bin(job):
         else:
             archive = join_parts(f"/content/qpay-{job['batch']}-bin_*", "/content/qbin.tgz")
             with tarfile.open(archive) as tar:
-                tar.extractall(WS)
+                tar.extractall(WS, filter="data")
             say(f"binary {tag}: from the uploaded parts")
     os.chmod(os.path.join(WS, "bin", "hn-cuda"), 0o755)
     got = tag_of(os.path.join(WS, "bin", "hn-cuda.txt"))
@@ -188,11 +188,18 @@ def run_job(line, log):
     return rc
 
 
+def machine():
+    """The system RAM, the CPU count and the free disk of /content."""
+    kib = next((int(line.split()[1]) for line in open("/proc/meminfo") if line.startswith("MemTotal:")), 0)
+    disk = shutil.disk_usage("/content")
+    return f"ram: {kib // 1024} MiB, cpus: {os.cpu_count()}, disk free: {disk.free // 2**30} GiB of {disk.total // 2**30} GiB"
+
+
 def host():
     gpu = subprocess.run(
         ["nvidia-smi", "--query-gpu=name,compute_cap,driver_version,memory.total", "--format=csv,noheader"],
         capture_output=True, text=True).stdout.strip().replace("\n", "; ")
-    return f"host: colab\ngpu: {gpu}\nstarted: {now()}\n"
+    return f"host: colab\ngpu: {gpu}\n{machine()}\nstarted: {now()}\n"
 
 
 def run(job):
@@ -200,7 +207,7 @@ def run(job):
     archive = join_parts(f"/content/qpay-{batch}-light_*", "/content/qlight.tgz")
     os.makedirs(WS, exist_ok=True)
     with tarfile.open(archive) as tar:
-        tar.extractall(WS)
+        tar.extractall(WS, filter="data")
     for path in glob.glob(os.path.join(WS, "*.sh")) + glob.glob(os.path.join(WS, "*.py")):
         os.chmod(path, 0o755)
     install_bin(job)
@@ -217,7 +224,7 @@ def run(job):
         with open(log_path, "a") as f:
             f.write(msg + "\n")
 
-    log(f"batch {batch} {host_txt.splitlines()[1]}")
+    log(f"batch {batch} {host_txt.splitlines()[1]} | {host_txt.splitlines()[2]}")
     for line in lines:
         run_job(line, log)
     log(f"empty {now()}")

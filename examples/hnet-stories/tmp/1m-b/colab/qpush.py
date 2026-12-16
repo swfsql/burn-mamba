@@ -182,7 +182,7 @@ def main():
     downloaded = r.returncode == 0 and os.path.exists(local)
     if downloaded:
         with tarfile.open(local) as tar:
-            tar.extractall(out_dir)
+            tar.extractall(out_dir, filter="data")
         merged = merge(out_dir)
         say(f"merged {len(merged)} runs from {out_dir}")
         if merged:
