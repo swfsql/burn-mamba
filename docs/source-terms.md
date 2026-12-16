@@ -1,7 +1,8 @@
 # Source terms
 
-Look up a word of a Mamba paper, a Mamba blog, the official code or mamba3-minimal
-here before you port from that source. An entry gives our term and the wrong port
+Look up a source word here before you port from its source. The sources are the
+Mamba papers, a Mamba blog, the official code, mamba3-minimal and the H-Net code of
+goombalab. An entry gives our term and the wrong port
 that the word can cause. Read the cited lines before you port from an entry.
 
 `GLOSSARY.md` and `../burn-stack/GLOSSARY.md` are the authority for our words, and
@@ -24,6 +25,7 @@ our own code gives the item name.
 | `TIL/` | `../py/state-spaces/mamba/mamba_ssm/ops/tilelang/mamba3/`: the official Tilelang kernels |
 | `SSR` | `../py/state-spaces/mamba/README.md`: the official README |
 | `MM/` | `../py/VikramLex/mamba3-minimal/`: mamba3-minimal, commit `15ba998` |
+| `GH/` | `../py/goombalab/hnet/`: the H-Net code of goombalab, commit `3673fe1` |
 
 In the tables, **bold** marks a term of one of the two glossaries.
 
@@ -62,6 +64,10 @@ from the highest risk of a wrong port to the lowest. The order is a judgement.
 | "SSD algorithm", "chunked algorithm", "state-passing mode" | Mamba-2 and Mamba-3 papers: one source word covers our three SSD paths. Mamba-2 paper: "mode" also names forms with no chunks. | **SSD path**. | A port can read a "mode" with no chunks as one of our SSD paths. | `M2/efficient.tex:30`, `M2/scan.tex:113`, `M2/scan.tex:114`, `M3/structure/methods_mimo.tex:53` |
 | "Mamba variants", "Mamba-3 variants" | Mamba-3 paper: the word covers families and options: Mamba-2, Mamba-3 SISO, Mamba-3 MIMO. | **Family** for Mamba-2 and Mamba-3. **SISO** and **MIMO** for the options. | A port can add a family for a Mamba-3 option. | `M3/appendix/results.tex:46`, `M3/appendix/results.tex:175`, `M3/structure/intro.tex:45`, `M3/tables/decode_cudagraph_timing.tex:7` |
 | `pad_vocab_size_multiple` | Official code: a round-up of the vocabulary size. | No term. Not **Padding**. | A port can read the round-up as padding of a row. | `SSM/models/config_mamba.py:17`, `SSM/models/mixer_seq_simple.py:235`, `SSM/models/mixer_seq_simple.py:239` |
+| `window_size` | goombalab: the count of earlier positions that each position reads, the current position not included. flash-attn gets it as `(window_size, -1)`. `-1` means no bound. | **Sliding window**. Not **Window**. The size of a sliding window includes the current position, so `window_size = 1023` is a sliding window of 1024. | A port can set a sliding window of 1023, or read the word as the part of a sequence that one forward takes. | `GH/hnet/models/config_hnet.py:10`, `GH/hnet/modules/mha.py:30`, `GH/hnet/modules/mha.py:67`, `GH/configs/hnet_1stage_L.json:15` |
+| `RotaryEmbedding`, `rotary_emb_dim`, `rotary_emb_base`, `rotary_emb_interleaved` | goombalab: the fixed-frequency encoding of q and k. `rotary_emb_dim` is the count of turned dims of each head (48 of 96 in `hnet_1stage_L`). `rotary_emb_interleaved = False` pairs dim `n` with dim `n + rotary_emb_dim/2`. | **Rotary position embedding**. Not **Rotation** and not the **RoPE trick**. | A port can use the RoPE-trick code of Mamba-3, or the default interleaved pairs. burn-mamba-example permutes the rows of Wq and Wk at load time instead (ADR-0014). | `GH/hnet/modules/rotary.py:375`, `GH/hnet/modules/mha.py:202`, `GH/hnet/modules/mha.py:203`, `GH/hnet/modules/mha.py:229`, `GH/configs/hnet_1stage_L.json:14` |
+| `max_seqlen`, `key_value_memory_dict`, `kv_cache` | goombalab: `max_seqlen` sizes the KV cache of each layer. `key_value_memory_dict` holds the cache of every layer: the KV cache of an attention layer, and the conv and SSM states of a Mamba layer. | **Attention capacity**, **KV cache**, **Cache** | A port can read `key_value_memory_dict` as KV caches only. | `GH/hnet/modules/isotropic.py:25`, `GH/hnet/modules/isotropic.py:29`, `GH/hnet/modules/mha.py:167`, `GH/hnet/modules/block.py:22` |
+| `MHA`, `CausalMHA`, `t`, `T` (in `arch_layout`) | goombalab: `CausalMHA` is the block of an attention layer. In `arch_layout`, `t` and `T` give that block. `T` and `M` also add a feed-forward with width `d_intermediate`, and `t` and `m` do not. | **Softmax attention** with the **causal mask**. `T` is a layer with a softmax attention block and a **feed-forward**. | A port can drop the feed-forward of a `T` layer, or add one to a `t` layer. | `GH/hnet/modules/mha.py:191`, `GH/hnet/modules/block.py:50`, `GH/hnet/modules/block.py:62`, `GH/hnet/modules/isotropic.py:75` |
 
 ## Source terms with no term of ours
 

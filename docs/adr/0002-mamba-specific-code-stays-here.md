@@ -18,3 +18,5 @@ reference implementation, or a consumer.
   effect where `burn_stack::impl_backend_ext_for_burn_backends!` expands, which
   is in this crate. A backend that only one side adds loses its `BackendExt`
   impls without an error.
+- This crate also holds the softmax attention family (ADR-0013). Its code
+  stays here too, for the same reason.

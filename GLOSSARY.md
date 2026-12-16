@@ -1,11 +1,11 @@
 # burn-mamba
 
-The Mamba-1, Mamba-2 and Mamba-3 blocks for burn-stack, written only with
-portable Burn tensor ops.
+The Mamba-1, Mamba-2 and Mamba-3 blocks and the softmax attention block for
+burn-stack, written only with portable Burn tensor ops.
 
 The terms of the containers (family, sequence, token, row, cache, segment, …)
 are in the [burn-stack glossary](../burn-stack/GLOSSARY.md). The families of
-this crate are Mamba-1, Mamba-2 and Mamba-3.
+this crate are Mamba-1, Mamba-2, Mamba-3 and softmax attention.
 
 A source can use another word for a term here, or use one of our words with another
 meaning. These docs map the words of the sources to our terms:
@@ -262,3 +262,27 @@ _Avoid_: real end, window (for the read at the row end)
 The state that a segment starts from at its reset. It is the state at the start
 of a call from the origin. In single-SSD, it is the accumulator at that start.
 _Avoid_: restart state, initial state (for a start state)
+
+### Softmax attention
+
+**KV cache**:
+The part of the cache of a softmax attention block that holds the keys and
+values of the earlier positions of a row.
+_Avoid_: cache (alone, for a KV cache)
+
+**Attention capacity**:
+The count of positions that a KV cache holds for each row.
+_Avoid_: capacity (alone), max sequence length, context length
+
+**Sliding window**:
+A bound on the positions that a softmax attention block reads. At each
+position, the block reads at most the size of the sliding window. That set of
+positions moves along the sequence with the position. The mask, not the
+sliding window, decides which positions inside it the block reads.
+_Avoid_: window (alone, for a sliding window), lookback, attention span
+
+**Causal mask**:
+The mask of a softmax attention block that keeps, at each position, only that
+position and the positions before it. It chooses the set of positions that the
+block reads, not a direction. With it, the block is a causal block.
+_Avoid_: unidirectional, bidirectional (both for softmax attention)

@@ -40,8 +40,10 @@ gates, like the other examples do:
   also train through its forward with autodiff, because the later goal is to
   train hybrid stacks.
 - **Burn first.** Before we design a part of softmax attention, check what Burn
-  already gives. If a small shim is sufficient, it can go in burn-stack. The
-  family can start in burn-mamba.
+  already gives. A shim defaults to the behavior of Burn, and extends it only
+  where a burn-stack contract needs it. The quirks of goombalab are opt-ins that
+  burn-mamba-example sets (ADR-0014). The family lives in burn-mamba
+  (ADR-0013).
 - **Do not block mixed stacks.** No decision on this map may block the 2-stage
   model. That model mixes blocks inside one layer stack.
 - **Existing consumers keep working.** If a change breaks an existing consumer,
@@ -67,24 +69,36 @@ gates, like the other examples do:
 
 - [goombalab-to-ours module map for hnet_1stage_L](issues/01-goombalab-module-map.md):
   the burn-stack routing defaults match goombalab. A permutation of the Wq and
-  Wk rows lets Burn's RoPE match the checkpoint. A KV cache must keep the same
+  Wk rows lets Burn's `RotaryEncoding` match the checkpoint. A KV cache must keep the same
   shape from step to step.
 - [What Burn gives for softmax attention](issues/02-burn-softmax-attention-offer.md):
   use `module::attention` unchanged, with our own bool masks.
-  `MultiHeadAttention`, its cache and `RotaryEncoding` are not usable. The
-  half-split `apply_rope` of burn-mamba is the one candidate shim for
-  burn-stack.
+  `MultiHeadAttention` and its cache are not usable as they are, and
+  `RotaryEncoding` needs a `[batch]` start. (Ticket 03 withdrew the
+  candidate shim `apply_rope`: it is Mamba-3 code.)
+- [Where the softmax attention family lives](issues/03-softmax-attention-family-home.md):
+  in burn-mamba (`softmax-attention` feature), as a type of its own that is
+  not an arm of `MambaBlock`. No shim goes to burn-stack. It defaults to Burn
+  (interleaved pairs, the whole head dim), and the example opts in to the
+  quirks of goombalab. It has a `[batch]` start, a run-time attention capacity,
+  an opt-in sliding window, and forms with and without the causal mask. The
+  spec renames the RoPE-trick code of Mamba-3 to `rope_trick`.
 
 ## Not yet specified
 
 - **2-stage (`hnet_2stage_L`).** Its layout is
   `["m4", ["T1m4", ["T26"], "m4T1"], "m4"]`. This mixes blocks inside one layer
   stack. A layer stack must take softmax attention layers in a natural way, not
-  as an enum arm that competes with Mamba. Stage 1 uses sliding-window attention
-  (1023) and feed-forwards of 2816 on its Mamba layers too. This part can become
-  its own spec or its own map.
+  as an enum arm that competes with Mamba. This part can become its own spec or
+  its own map.
+
+  Stage 1 uses a sliding window of 1024 (goombalab `window_size` 1023), which
+  this spec gives the family. Its Mamba layers have feed-forwards of 2816.
 - **Cost of attention on long prompts.** The main stack has full attention, and
-  the KV cache grows. We do not know the limits on this machine yet.
+  its KV cache fills up to the attention capacity, which burn-mamba-example
+  chooses. In f32, the KV caches of the main stack take about 264 KiB per
+  position per row (22 × 2 × 1536 × 4 B). We do not know the limits on this
+  machine yet.
 - **Load in f16 or bf16.** This depends on the result of the load probe.
 - **A wasm build or a web view later.**
 
