@@ -1,0 +1,5 @@
+# Colab roundtrip check of colab/qpush.py: a 20 + 10-step screen on the GPU, a
+# flex chunk probe of its leaf, and a flex chunk probe of a source run
+# (s2-n42-a003-smoke, uploaded in the light payload). The outputs go into the
+# new runs rt-colab1 and rt-colab1-d, so the archive carries them back.
+./screen.sh rt-colab1 s2-n42-a003 20 10 -- --ssd-path recalc --ssd-chunk-len 32 --profile 10 --chunk-log 10 ; ./cprobe.sh rt-colab1-d --chunk-probe-valid 0 >> runs/rt-colab1-d/cprobe.txt 2>&1 ; ./cprobe.sh s2-n42-a003-smoke --chunk-probe-valid 0 >> runs/rt-colab1-d/cprobe-src.txt 2>&1
