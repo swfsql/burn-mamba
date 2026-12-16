@@ -69,6 +69,11 @@ gates, like the other examples do:
   the burn-stack routing defaults match goombalab. A permutation of the Wq and
   Wk rows lets Burn's RoPE match the checkpoint. A KV cache must keep the same
   shape from step to step.
+- [What Burn gives for softmax attention](issues/02-burn-softmax-attention-offer.md):
+  use `module::attention` unchanged, with our own bool masks.
+  `MultiHeadAttention`, its cache and `RotaryEncoding` are not usable. The
+  half-split `apply_rope` of burn-mamba is the one candidate shim for
+  burn-stack.
 
 ## Not yet specified
 
