@@ -65,6 +65,11 @@ gates, like the other examples do:
 
 ## Decisions so far
 
+- [goombalab-to-ours module map for hnet_1stage_L](issues/01-goombalab-module-map.md):
+  the burn-stack routing defaults match goombalab. A permutation of the Wq and
+  Wk rows lets Burn's RoPE match the checkpoint. A KV cache must keep the same
+  shape from step to step.
+
 ## Not yet specified
 
 - **2-stage (`hnet_2stage_L`).** Its layout is
