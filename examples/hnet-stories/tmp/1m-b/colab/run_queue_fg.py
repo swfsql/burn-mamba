@@ -9,9 +9,10 @@ VM. qpush.py uploads /content/qjob.json and runs this file with
      into /content/ws.
    - It installs the binary from the workspace, the Drive cache or the
      uploaded parts (in that order), and puts it into the Drive cache.
-   - It restores the text caches of the corpus from Drive. If Drive has none
-     of the Kaggle corpus set, it downloads the parquet in Python (the
-     Rust HTTPS client of the binary gets SIGILL on Colab Xeons).
+   - It restores the text caches of the corpus from Drive. If a cache that
+     the queue needs is still missing (CORPUS, plus the probe caches of
+     `qsrc.caches`), it downloads the parquet in Python (the Rust HTTPS
+     client of the binary gets SIGILL on Colab Xeons).
    - It runs the lines of `queue.txt` one at a time, in order, with
      `bash -c` in the workspace. It logs `start` / `done` / `fail` into
      `qqueue.log`.
@@ -102,7 +103,7 @@ def install_bin(job):
                 shutil.copy(os.path.join(cached, name), os.path.join(WS, "bin", name))
             say(f"binary {tag}: from the Drive cache")
         else:
-            archive = join_parts(f"/content/qpay-{job['batch']}/bin_*", "/content/qbin.tgz")
+            archive = join_parts(f"/content/qpay-{job['batch']}-bin_*", "/content/qbin.tgz")
             with tarfile.open(archive) as tar:
                 tar.extractall(WS)
             say(f"binary {tag}: from the uploaded parts")
@@ -119,9 +120,18 @@ def install_bin(job):
         say(f"binary {tag}: put into the Drive cache {dst}")
 
 
-def restore_corpus():
-    """Copy the text caches from Drive. Download the parquet if Drive does
-    not hold the whole Kaggle corpus set and the VM has no parquet."""
+def restore_corpus(lines):
+    """Copy the text caches from Drive. Then download the parquet if a cache
+    that the queue `lines` needs is still missing and the VM has no parquet.
+    The needed caches are CORPUS (the screens) and the caches of the probe
+    steps (`qsrc.caches`: `cprobe.sh` without `--chunk-probe-valid 0` and
+    `long.sh` read the whole validation split, `ctx.sh -n N` reads N
+    stories). With the parquet, the binary builds a missing cache with no
+    download (its HTTPS client gets SIGILL on Colab Xeons). save_corpus
+    then puts the new cache into the Drive cache."""
+    sys.path.insert(0, WS)
+    from qsrc import caches  # the copy of the payload
+
     os.makedirs(CACHE, exist_ok=True)
     d = drive()
     if d:
@@ -130,10 +140,11 @@ def restore_corpus():
             if not os.path.exists(dst):
                 shutil.copy(src, dst)
                 say(f"corpus: {os.path.basename(src)} from Drive")
-    have_corpus = all(os.path.exists(os.path.join(CACHE, name)) for name in CORPUS)
+    needed = sorted(set(CORPUS) | set(caches(lines)))
+    missing = [name for name in needed if not os.path.exists(os.path.join(CACHE, name))]
     pq = os.path.join(CACHE, PARQUET)
-    if not have_corpus and (not os.path.exists(pq) or os.path.getsize(pq) < 600_000_000):
-        say("corpus: downloading the parquet")
+    if missing and (not os.path.exists(pq) or os.path.getsize(pq) < 600_000_000):
+        say(f"corpus: {', '.join(missing)} missing, downloading the parquet")
         urllib.request.urlretrieve(PARQUET_URL, pq)
         say(f"corpus: parquet {os.path.getsize(pq) // (1024 * 1024)} MB")
 
@@ -186,14 +197,15 @@ def host():
 
 def run(job):
     batch = job["batch"]
-    archive = join_parts(f"/content/qpay-{batch}/light_*", "/content/qlight.tgz")
+    archive = join_parts(f"/content/qpay-{batch}-light_*", "/content/qlight.tgz")
     os.makedirs(WS, exist_ok=True)
     with tarfile.open(archive) as tar:
         tar.extractall(WS)
     for path in glob.glob(os.path.join(WS, "*.sh")) + glob.glob(os.path.join(WS, "*.py")):
         os.chmod(path, 0o755)
     install_bin(job)
-    restore_corpus()
+    lines = [line for line in open(os.path.join(WS, "queue.txt")).read().splitlines() if line.strip()]
+    restore_corpus(lines)
     os.makedirs(os.path.join(WS, "runs"), exist_ok=True)
     runs_before = set(os.listdir(os.path.join(WS, "runs")))
     cfg_before = set(os.listdir(os.path.join(WS, "cfg")))
@@ -206,7 +218,6 @@ def run(job):
             f.write(msg + "\n")
 
     log(f"batch {batch} {host_txt.splitlines()[1]}")
-    lines = [line for line in open(os.path.join(WS, "queue.txt")).read().splitlines() if line.strip()]
     for line in lines:
         run_job(line, log)
     log(f"empty {now()}")
@@ -245,4 +256,7 @@ def main():
         sys.exit(f"unknown phase {job['phase']!r}")
 
 
-main()
+# `colab exec -f` runs this file in the kernel's `__main__`. An import (a
+# test) runs nothing.
+if __name__ == "__main__":
+    main()

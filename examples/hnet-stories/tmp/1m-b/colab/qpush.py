@@ -62,7 +62,9 @@ def upload(session, local, remote):
 
 
 def upload_parts(session, archive, remote_prefix):
-    """Upload `archive` in CHUNK parts as `<remote_prefix>_NN`."""
+    """Upload `archive` in CHUNK parts as `<remote_prefix>_NNN`. The parts go
+    straight into /content (a flat path), so the upload does not need a remote
+    directory that does not exist yet."""
     n = 0
     with open(archive, "rb") as f:
         while buf := f.read(CHUNK):
@@ -148,7 +150,7 @@ def main():
             tar.add(os.path.join(WS, "runs", s), arcname=f"runs/{s}")
         tar.add(os.path.join(stage, "queue.txt"), arcname="queue.txt")
     say(f"batch {batch}, tag {tag}, light payload {os.path.getsize(light) // 1024} KB, sources: {srcs or 'none'}")
-    upload_parts(session, light, f"/content/qpay-{batch}/light")
+    upload_parts(session, light, f"/content/qpay-{batch}-light")
     if mount:
         r = colab("drivemount", "-s", session)
         say("drive: mounted" if r.returncode == 0 else f"drive: mount failed, no cache: {r.stderr.strip() or r.stdout.strip()}")
@@ -163,7 +165,7 @@ def main():
         with tarfile.open(binary, "w:gz") as tar:
             for name in ("hn-cuda", "hn-cuda.txt"):
                 tar.add(os.path.join(WS, "bin", name), arcname=f"bin/{name}")
-        upload_parts(session, binary, f"/content/qpay-{batch}/bin")
+        upload_parts(session, binary, f"/content/qpay-{batch}-bin")
 
     with open(os.path.join(HERE, "qbatches.txt"), "a") as f:
         f.write(f"== {batch} {session} {tag}\n" + "\n".join(lines) + "\n")
