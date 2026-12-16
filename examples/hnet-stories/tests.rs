@@ -252,3 +252,25 @@ fn probe_routing_counts_and_marks_end_mode() {
     // no stage cuts it.
     assert_eq!((r.splits_in(0, 0..2), r.splits_in(0, 3..5), r.splits_in(1, 0..2)), (1, 0, 0));
 }
+
+/// `name_spans` and `unit_spans` give positions, not byte offsets, when a
+/// position has more than one byte (`½` has 2). `splits_in` gives 0 for a
+/// range of 0 or 1 positions, also at position 0 in `End` mode.
+#[test]
+fn probe_routing_spans_are_positions_and_short_ranges_have_no_splits() {
+    let routing = |text: &[&str], modes: Vec<RoutingMode>| ProbeRouting {
+        chars: text.iter().map(|c| c.to_string()).collect(),
+        kept: vec![vec![true; text.len()]; modes.len()],
+        prob: vec![vec![None; text.len()]; modes.len()],
+        modes,
+    };
+    let r = routing(&["½", "B", "o", "b", " ", "a", " ", "B", "o", "b", "."], vec![RoutingMode::End]);
+    assert_eq!(r.name_spans("Bob"), [1..4, 7..10]);
+    let r = routing(&["½", "a", "\n", "b", "\n"], vec![RoutingMode::End, RoutingMode::Start]);
+    assert_eq!(r.unit_spans(PhraseUnits::Lines), [0..3, 3..5]);
+    for stage in 0..2 {
+        assert_eq!([r.splits_in(stage, 0..0), r.splits_in(stage, 0..1), r.splits_in(stage, 4..5)], [0, 0, 0]);
+    }
+    // Each stage keeps every position: a 3-position word has 2 inner boundaries.
+    assert_eq!([r.splits_in(0, 0..3), r.splits_in(1, 0..3)], [2, 2]);
+}

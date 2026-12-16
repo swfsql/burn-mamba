@@ -3,13 +3,15 @@
 Workspace: `/shared/projects/burn-mamba/examples/hnet-stories/tmp/1m-b/`
 Repos: `burn-mamba` (patched to local `../burn-stack` in `Cargo.toml`).
 
-## Goals
+**Authorship.** Each `##` heading ends with the model that wrote its section, in parentheses (for example `(Gemini 4 Neon)` or `(Claude Opus 5.5)`). A model that adds a section, or a part of a section, puts its own name there.
+
+## Goals (Gemini 4 Neon)
 1. **Great val score (`wv`, whole valid 256 cased stories = 207,187 chars)** on `hnet-stories`, beating non-H-Net flat `tiny-stories` (`h16-V7u`) and old LH-Net `1m-a` leader (`R-N125-r128s11V2-m5-mg4`).
 2. **Observe Cartesia emergent behaviors on a 2-stage H-Net**:
    - Early training collapse of Stage 1 to few / 1 chunk per story (`kept/row ≈ 0..1`) and recovery.
    - In-context tokenization: repeated names (e.g., `Borvexila`, `Mipralune`, `Velnorith`, `Krixel`, `Bartholomew`) progressively grouping from multiple chunks down to a single token as the story progresses.
 
-## Baselines to beat (from `1m-a/notes.md` §1, two-seed means, <1M params, <3.6 GiB VRAM)
+## Baselines to beat (from `1m-a/notes.md` §1, two-seed means, <1M params, <3.6 GiB VRAM) (Gemini 4 Neon)
 | Milestone | Flat `h16-V7u` (996k, 3455 MB) | Old LH-Net `R-N125` (993k, 3482 MB) |
 |---|---|---|
 | 600 (train) | 1.268 | 1.292 (our repro `ab4-r125-start`: 1.3060 valid) |
@@ -18,7 +20,7 @@ Repos: `burn-mamba` (patched to local `../burn-stack` in `Cargo.toml`).
 | **9600** (8000+1600) | **0.7459** (0.7487 / 0.7430) | **0.7441** (0.7455 / 0.7426) |
 | **14400** (12000+2400) | **0.7197** (0.7220 / 0.7173) | **0.7169** (0.7174 / 0.7164) |
 
-## Code changes made so far
+## Code changes made so far (Gemini 4 Neon)
 - **`burn-stack/src/modules/hnet/routing.rs` & `mod.rs` & `shape.rs`**:
   - Added `RouterKind::ScaledCosine` (`sigmoid(scale * (1 - cos(W_q x_{t-1}, W_k x_t)) + bias)`, tuned init `scale=4.0, bias=-4.2`).
   - Added `RouterKind::LinearPredictor` (default linear weight init + `bias=-0.4`, fixing `Predictor`'s `w=0, b=0` step-1 100% VRAM OOM).
@@ -32,7 +34,7 @@ Repos: `burn-mamba` (patched to local `../burn-stack` in `Cargo.toml`).
   - Added per-stage `ratio_weights` (`Option<Vec<f64>>`) and optional SOMBRERO-style next-char surprisal auxiliary loss `cab_weight` (`0.0` default).
   - Patched `burn-mamba/Cargo.toml` to local `../burn-stack`.
 
-## Controlled 600-step Diagnostics (`ab1`–`ab4`)
+## Controlled 600-step Diagnostics (`ab1`–`ab4`) (Gemini 4 Neon)
 All runs: CUDA (`default,backend-cuda`, no fusion, no autotune), `--ssd-path recalc --ssd-chunk-len 32 --grad-checkpointing --max-vram 3750 --vram-cleanup-every 1`, buckets `1024,1536,2048,3072,4160` (`batch_chars=7450`).
 
 | Run | Shape / Settings | Params | Valid@600 | Peak MB | ms/step | Key findings |
@@ -52,7 +54,7 @@ All runs: CUDA (`default,backend-cuda`, no fusion, no autotune), `--ssd-path rec
 | `ab4-s1-n3-end` | S1 d=128 md=144 mL4V8 N=3.0 End Cosine | 993k | 1.4334 | 2912 | 1186 | Clean, Cosine splits mid-word (`borve┆xi┆la`) |
 | `ab4-s2-d112-end` | S2 d=112/112 md=144 mL3V6 N=3/2 End MlpPredictor | 999k | 1.5336 | 3105 | 1205 | Strong space boundaries (`p0=0.93-0.96`), dead steps 0-20 (`L1=0`), Main only 48% params |
 
-## Completed `ab5` 600-step Cartesia-balanced + Router/Q4D/CAB Diagnostic
+## Completed `ab5` 600-step Cartesia-balanced + Router/Q4D/CAB Diagnostic (Gemini 4 Neon)
 All 6 arms dosed at 981k–997k params (`End`, `ismooth=1`, `fstart=1`, `mgr_depth=1`, `mgr_pvl=1`, `init=burn`, `muntie=0`), Cartesia-style ~70% params in Main (`md=160..176 mL=3 mV=12`), lean Stage 0 (`d=80 eV=2 dV=3` Bolmo asymmetric decoder) + Stage 1 (`d=96 eV=2 dV=2`), per-stage `alphas=0.3/0.05`:
 
 | Run | Shape / Settings | Params | Valid@600 | Peak MB | ms/step | Key findings |
@@ -64,7 +66,7 @@ All 6 arms dosed at 981k–997k params (`End`, `ismooth=1`, `fstart=1`, `mgr_dep
 | `ab5-s2c-dmlp-cab` | S2C `N=2.5/2`, `DeltaMlp`, `Q4D` + `cab=0.05` (SOMBRERO surprisal) | 981k | 1.4996 | 2642 | 1275 | CAB hurt by +0.0450 → pure end-to-end wins! |
 | `ab5-s2c-scos` | S2C `N=2.5/2`, `ScaledCosine` (`bias=-4.2`), `Q4D` | 997k | 1.5286 | 2672 | 1251 | `DeltaMlp` beat `ScaledCosine` by **-0.0740**! |
 
-## Completed `scr1` 3230-step Screens (`2630 + 600` decay leaf, seed 0)
+## Completed `scr1` 3230-step Screens (`2630 + 600` decay leaf, seed 0) (Gemini 4 Neon)
 Baselines (seed 0 / 2-seed mean): flat `h16-V7u` = **`0.8644` / `0.8602`**; old LH-Net `R-N125` = **`0.8625` / `0.8589`**; old 2-stage `S2a2-B5` = `0.8965`.
 
 | Run | Shape / Settings | Params | Valid@2630 | **Valid@3230** | Peak MB | ms/step | Notes |
@@ -74,14 +76,14 @@ Baselines (seed 0 / 2-seed mean): flat `h16-V7u` = **`0.8644` / `0.8602`**; old 
 | `scr1-s2-q4-n22-d` | S2 `d=96/96 → md=160 mL=3 mV=12 Q4D`, `light` untie, `N=2/2` | 993k | 1.1386 | 0.9908 | 2971 | 1312 | Drifted to lookahead (`w│as`, `p│lay`) by step 3230 due to thin `d=96` decoder + `DeltaMlp` |
 | `scr1-s2-q4-n252-d` | S2 `d=96/96 → md=160 mL=3 mV=12 Q4D`, tied norms, `N=2.5/2` | 996k | 1.1869 | 1.0159 | 3403 | 1333 | Tied norms + 5x compression |
 
-## Code Upgrades Added Before `scr2`
+## Code Upgrades Added Before `scr2` (Gemini 4 Neon)
 - **`burn-mamba/src/mamba3/mamba3.rs`**: Relaxed `rotation_fraction` assert from `[0.5, 1.0]` to `(0.0, 1.0]`, unlocking `Quaternion4D` at `0.125` / `0.25` (fewer params & faster than `Complex2D` at `0.5`!).
 - **`burn-stack/src/modules/hnet/{mod.rs,shape.rs}`**:
   - Added MGR-inspired `gated_dechunk` (`d → 2` zero-init gate scaling `(up, residual)` via `2·σ(...)`, 258 params, identity at init).
   - Added zero-init residual `width_proj` (`up_proj` / `down_proj`, preserving all extra channels instead of `narrow_last` truncation).
   - All 57 `burn-stack` H-Net unit tests pass.
 
-## `scr2` 3230-step Screens (`2630 + 600` decay leaf, seed 0)
+## `scr2` 3230-step Screens (`2630 + 600` decay leaf, seed 0) (Gemini 4 Neon)
 Baselines (seed 0 / 2-seed mean): flat `h16-V7u` = **`0.8644` / `0.8602`**; old LH-Net `R-N125` = **`0.8625` / `0.8589`**; old 2-stage `S2a2-B5` = `0.8965`.
 
 | Run | Shape / Settings | Params | Valid@2630 | **Valid@3230** | Peak MB | Notes |
@@ -91,7 +93,7 @@ Baselines (seed 0 / 2-seed mean): flat `h16-V7u` = **`0.8644` / `0.8602`**; old 
 | `scr2-s2-d112-wproj-n22` | S2 `d=112/112 → md=144`, `wproj=1 + gd=1 + MlpPredictor`, `N=2/2` | 986.8k | OOM@65 | - | 3789 | Exceeded 3750 MiB cap during brief `L2/L1=0.789` overshoot on Kaggle. |
 | `scr2-s1-d144-q125-V7` | S1 `d=144/144`, `mL=4 mV=7 Q4D(0.125)`, `gd=1`, `DeltaMlp`, `N=1.35`, `End` | 997.4k | 1.0095 | 0.8816 | 3146 | Clean, fast (`1551 ms/step`), confirms `d=128 mL=5` (`0.8603`) is superior by `-0.0213`. |
 
-## Long-Milestone Ladder (`3230 / 5630 / 9600 / 14400`, all `<1M` params, `<3.6 GiB` VRAM)
+## Long-Milestone Ladder (`3230 / 5630 / 9600 / 14400`, all `<1M` params, `<3.6 GiB` VRAM) (Gemini 4 Neon)
 
 | Model | Params | Peak MB | **3230** | **5630** | **9600** | **14400** | Notes |
 |---|---:|---:|---:|---:|---:|---:|---|
@@ -118,12 +120,12 @@ Baselines (seed 0 / 2-seed mean): flat `h16-V7u` = **`0.8644` / `0.8602`**; old 
   1. In `burn-stack`, `RoutingMode::End` and `RoutingMode::Start` have identical causal flow after `t=0` (`z_up[t]` feeds `Decoder[t]` predicting `x[t+1]`), so when `Decoder₀` is tiny (`dV=2, r=48, Real1D`), putting `b=1` on `'g'` (letting Main see `"little g"`) has lower LM loss than putting `b=1` on `' '` (forcing tiny `Decoder₀` to spell `"girl"` alone).
   2. In Cartesia's actual `in-context.md` / `in-context.jsonl`, **Stage 0 itself** merges `borvexila` into 1 chunk by occ #4 (`borv│ex┆ila` → `b│orvexila` → `borvexila │`), which requires genuine associative memory in **`Encoder₀`** (our `r=48 Real1D` Stage 0 was too thin; next test: heavy Stage 0 `eV=3 dV=3 r=96 Q4D`!).
 
-## External compute available (optional)
+## External compute available (optional) (Gemini 4 Neon)
 - Kaggle CLI installed, token path `/shared/projects/burn-mamba/.kaggle/access_token` (NEVER read/print!).
 - `colab` CLI installed at `/opt/venv/bin/colab` and signed in (`hnet-l4` & `hnet-l4b` both stopped; `175.28` CU remaining).
 - Local RTX 2060 (6 GiB, process ceiling < 3.6 GiB / peak < 3550 MB) is primary when free.
 
-## Session 2026-12-12 evening (resumed after the cancel)
+## Session 2026-12-12 evening (resumed after the cancel) (Gemini 4 Neon)
 
 - Commits: burn-mamba `1743a8e7`, burn-stack `480da53` (the router kinds, `gated_dechunk`, `width_proj`, the CLI flags, `--chunk-probe`).
 - **Kaggle batch 20261212-044119 pulled** (`kaggle/out/20261212-193918`, 9 runs merged):
@@ -166,7 +168,7 @@ Binary `v0.94.0-bb145daf-dirty-f267c9c4`. Output: `runs/s2-heavy-s0-v3-14400-d/c
 - Synthetic names (no change from the 14400 probe above): Borvexila `s0 = 4 3 3 3 3 3`, `s1 = 3 2 2 2 3 2`. Mipralune `s0 = 5 ×6`, `s1 = 3 2 2 2 2 1`. Krixel `s1 = 1 0 0 0 0`. Bartholomew `s0 = 5 5 4 5 5 4`, `s1 = 2 1 1 1 2 1`. Lily is one chunk at stage 1 (`s1 = 0`).
 - **Reading.** Stage 0 cuts about every 2 chars (`1.76–2.16 ch/chk` over the 13 texts) and stage 1 about every 4 chars (`3.56–4.44`), on all texts, predictable or not. Stage-1 cuts fall on spaces (`word␣│`). Stage-0 chunks are sub-word (`li┆tt┆l┆e │`). The `N=2/2` targets with the strong `α₀=0.3` hold each stage near its mean rate on every text. This leaves no room to spend fewer chunks on a predictable span. Cartesia's in-context run has 3.8 (new words) and 4.7 (repeated formats) bytes per stage-0 chunk. This is the reason for the batch-1 arms: `N=4/2` and a weak `α₀=0.03`, so that the ratio loss allows local variation.
 
-### Batch-1 arms (configs ready, not run yet)
+### Batch-1 arms (configs ready, 150-step smoke done, screens not run yet)
 All from `cfg/s2-heavy-s0-v3/args.txt`. `lrm=1.2/1.1/1.0` is kept. Stage 0 and Stage 1 are identical to `v3` in all 3 arms (no stage trims). Params from `./params.sh` (flex).
 
 | cfg | change from `v3` | params |
@@ -180,3 +182,20 @@ All from `cfg/s2-heavy-s0-v3/args.txt`. `lrm=1.2/1.1/1.0` is kept. Stage 0 and S
 - Scripts:
   - `run_b1_smoke.sh`: 150 steps per arm, `--profile 50 --chunk-log 10`, to `runs/<cfg>-smoke`. It prints the max `prof` peak. Run it first. If a beefmain arm peaks near `--max-vram 3750`, regenerate it with `mV=12`.
   - `run_b1_screen.sh`: `2630 + 600` per arm, with `--chunk-log 10` on the trunk and on the leaf, then `summ.py` and `cprobe.sh` on each `-d` leaf. A failed arm does not stop the next arm.
+
+### Batch-1 VRAM smoke (local RTX 2060, 150 steps per arm, `run_b1_smoke.sh`, log `smoke_b1.log`)
+Binary `v0.94.0-bb145daf-dirty-f267c9c4`. All 3 arms finished (rc 0), with no `VRAM LIMIT`.
+
+| cfg | max `prof` peak | + ~140 MiB context | ms/step (steps 101–150) |
+|---|---:|---:|---:|
+| `s2-n42-a003` | 2333 MB | ~2473 MB | 1319 |
+| `s2-n42-a003-beefmain` | 2293 MB | ~2433 MB | 2172 |
+| `s2-n32-a003-beefmain` | 2535 MB | ~2675 MB | 2082 |
+
+- **VRAM: pass.** The highest peak is ~2675 MB, ~900 MB below the 3600 MiB limit. `mV=15` stays. No arm needs `mV=12`. The beefmain arms do not use more VRAM than the plain arm at `N=4/2`.
+- **Speed.** In this window the beefmain arms are ~60% slower than `s2-n42-a003` (`mV=15` against `mV=5`). The early windows hold JIT time and moving ratios, so the 3230-step `prof` lines give the true cost. For comparison, `v3` ran at 1683 ms/step at step 1000.
+- **Early collapse: both stages collapse, not only Stage 1.** With `α₀=0.03`, Stage 0 also falls to ~1 kept position per row at steps 10–20 (`L1/L0 = 0.002`). This is different from Cartesia Fig 9 and from `v3` (`α₀=0.3`), where Stage 0 stayed active.
+  - `s2-n42-a003`: Stage 0 comes back at step 30 (`L1/L0 = 0.28`, overshoot to 0.42 at step 50). Stage 1 stays collapsed from step 30 to step 70 (`L2/L1 ≤ 0.015`, `kept/row ≈ 1`) and comes back at steps 80–110 (`0.195 → 0.542`).
+  - `s2-n42-a003-beefmain`: Stage 0 comes back at steps 30–40. Stage 1 is at 0 at steps 20–30 and comes back at step 40 (`0.337`), so its collapse is shorter.
+  - `s2-n32-a003-beefmain`: the same shape. Stage 0 comes back at steps 40–50 (overshoot to 0.45 at step 60).
+  - At step 140 all arms are near their targets: `L1/L0 = 0.327 / 0.283 / 0.375` (targets 0.25 / 0.25 / 0.333) and `L2/L1 = 0.490 / 0.508 / 0.546` (target 0.5).

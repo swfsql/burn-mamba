@@ -518,6 +518,35 @@ impl ProbeRouting {
         }
     }
 
+    /// The text of the positions, and the position of each byte offset of that
+    /// text (`0..=len`). A position can have more than one byte, so a byte
+    /// offset is not always a position.
+    fn text_and_positions(&self) -> (String, Vec<usize>) {
+        let mut text = String::new();
+        let mut positions = Vec::new();
+        for (p, c) in self.chars.iter().enumerate() {
+            text.push_str(c);
+            positions.extend(std::iter::repeat_n(p, c.len()));
+        }
+        positions.push(self.chars.len());
+        (text, positions)
+    }
+
+    /// The position range of each whole-word mention of `name` (see
+    /// [`word_occurrences`]).
+    pub fn name_spans(&self, name: &str) -> Vec<Range<usize>> {
+        let (text, positions) = self.text_and_positions();
+        let spans = word_occurrences(&text, name).into_iter().map(|start| start..start + name.len());
+        spans.map(|bytes| positions[bytes.start]..positions[bytes.end]).collect()
+    }
+
+    /// The position range of each unit of the text (see [`phrase_units`]).
+    pub fn unit_spans(&self, units: PhraseUnits) -> Vec<Range<usize>> {
+        let (text, positions) = self.text_and_positions();
+        let spans = phrase_units(&text, units).into_iter();
+        spans.map(|bytes| positions[bytes.start]..positions[bytes.end]).collect()
+    }
+
     /// The number of positions in `range` that stage `stage` keeps (the chunks
     /// of the stage that end, or start, in `range`).
     pub fn kept_in(&self, stage: usize, range: Range<usize>) -> usize {
@@ -527,8 +556,11 @@ impl ProbeRouting {
     /// The boundaries of stage `stage` inside the word at `range`. In `End`
     /// mode the last character does not count, and in `Start` mode the first
     /// character does not count. So 0 means that no boundary of the stage cuts
-    /// the word.
+    /// the word. A word of 0 or 1 positions has no inner boundary.
     pub fn splits_in(&self, stage: usize, range: Range<usize>) -> usize {
+        if range.len() <= 1 {
+            return 0;
+        }
         let inner = match self.modes[stage] {
             RoutingMode::End => range.start..range.end - 1,
             RoutingMode::Start => range.start + 1..range.end,
@@ -589,8 +621,7 @@ fn print_name_mentions(r: &ProbeRouting, name: &str) {
     let n_stages = r.kept.len();
     let mut per_mention: Vec<Vec<usize>> = vec![Vec::new(); n_stages];
     println!("  name={name}:");
-    for (k, start) in word_occurrences(&r.chars.concat(), name).into_iter().enumerate() {
-        let end = start + name.len();
+    for (k, Range { start, end }) in r.name_spans(name).into_iter().enumerate() {
         let splits: Vec<usize> = (0..n_stages).map(|s| r.splits_in(s, start..end)).collect();
         let show_end = (end + 1).min(r.chars.len());
         let probs: Vec<String> = (start..show_end)
@@ -668,7 +699,7 @@ pub fn chunk_probe(
     for &(label, text, units) in PHRASE_PROBE_STORIES {
         let r = route(text);
         print_probe_text(label, &r);
-        print_phrase_units(&r, &phrase_units(&r.chars.concat(), units));
+        print_phrase_units(&r, &r.unit_spans(units));
         println!();
     }
 
