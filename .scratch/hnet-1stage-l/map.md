@@ -44,6 +44,11 @@ gates, like the other examples do:
   family can start in burn-mamba.
 - **Do not block mixed stacks.** No decision on this map may block the 2-stage
   model. That model mixes blocks inside one layer stack.
+- **Existing consumers keep working.** If a change breaks an existing consumer,
+  the change must also fix it. This includes the examples of burn-mamba
+  (hnet-stories too), burn-mamba-example and the burn-stack tests. The consumer
+  must build, and its tests must pass (`./scripts/check.sh`). The spec must
+  include each of these fixes.
 - **Memory.** This machine has a soft cap of about 10 GB of RAM, and the
   commands do not always show it. The VRAM is also small. A model takes more
   memory when it is loaded than its file size. Before you load or run a full
@@ -76,6 +81,7 @@ gates, like the other examples do:
 ## Out of scope
 
 - **hnet-stories with the hybrid architecture.** It comes after the 2-stage
-  model works in burn-mamba-example.
+  model works in burn-mamba-example. This excludes only the new hybrid option.
+  The note "Existing consumers keep working" still applies to hnet-stories.
 - **Training runs.** No training run is part of this effort. The forward must
   still support training.
