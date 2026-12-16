@@ -270,6 +270,11 @@ The part of the cache of a softmax attention block that holds the keys and
 values of the earlier positions of a row.
 _Avoid_: cache (alone, for a KV cache)
 
+**Empty KV cache**:
+A KV cache that holds no key-value pair. The fresh cache of a softmax attention
+block has an empty KV cache.
+_Avoid_: zero KV cache, fresh KV cache
+
 **Attention capacity**:
 The count of positions that a KV cache holds for each row.
 _Avoid_: capacity (alone), max sequence length, context length
@@ -279,10 +284,12 @@ A bound on the positions that a softmax attention block reads. At each
 position, the block reads at most the size of the sliding window. That set of
 positions moves along the sequence with the position. The mask, not the
 sliding window, decides which positions inside it the block reads.
-_Avoid_: window (alone, for a sliding window), lookback, attention span
+_Avoid_: window (alone, for a sliding window), lookback, attention span, full
+attention (for no sliding window)
 
 **Causal mask**:
 The mask of a softmax attention block that keeps, at each position, only that
 position and the positions before it. It chooses the set of positions that the
 block reads, not a direction. With it, the block is a causal block.
-_Avoid_: unidirectional, bidirectional (both for softmax attention)
+_Avoid_: unidirectional, bidirectional (both for softmax attention), full
+attention (for no causal mask)

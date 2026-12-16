@@ -22,7 +22,8 @@ gates, like the other examples do:
   (`../py/goombalab/hnet/configs/hnet_1stage_L.json`). The encoder and the
   decoder are four Mamba-2 layers each, at width 1024, with no feed-forward. The
   main stack is 22 layers, at width 1536. Each of these layers has a softmax
-  attention block (16 heads, full causal) and a feed-forward of 4096. Each stack
+  attention block (16 heads, causal, with no sliding window) and a
+  feed-forward of 4096. Each stack
   has one family, so `HNet<E, M>` of burn-stack fits with no change to `Layers`.
 - **Byte vocabulary.** The vocabulary is UTF-8 bytes (256). BOS is 254 and EOS
   is 255, and no valid UTF-8 text has these bytes. goombalab's
@@ -83,6 +84,14 @@ gates, like the other examples do:
   quirks of goombalab. It has a `[batch]` start, a run-time attention capacity,
   an opt-in sliding window, and forms with and without the causal mask. The
   spec renames the RoPE-trick code of Mamba-3 to `rope_trick`.
+- [The block contracts of softmax attention](issues/04-softmax-attention-block-contracts.md):
+  two types (`CausalSoftmaxAttention`, `SoftmaxAttention`) over one shared
+  core and one Burn-shaped config. The cache holds a KV ring and a per-row
+  copy of Burn's rotary state, with two counters. `zero_cache` becomes
+  `fresh_cache` in both repos. A `read_kv_cache` option gives a fast path for
+  training. Padding is a no-op, and a query with no readable pair outputs 0.
+  Overflow poisons the row with NaN and fails an assert. The gradient horizon
+  is refused for now.
 
 ## Not yet specified
 
@@ -94,8 +103,8 @@ gates, like the other examples do:
 
   Stage 1 uses a sliding window of 1024 (goombalab `window_size` 1023), which
   this spec gives the family. Its Mamba layers have feed-forwards of 2816.
-- **Cost of attention on long prompts.** The main stack has full attention, and
-  its KV cache fills up to the attention capacity, which burn-mamba-example
+- **Cost of attention on long prompts.** The main stack has no sliding window,
+  and its KV cache fills up to the attention capacity, which burn-mamba-example
   chooses. In f32, the KV caches of the main stack take about 264 KiB per
   position per row (22 × 2 × 1536 × 4 B). We do not know the limits on this
   machine yet.
@@ -109,3 +118,6 @@ gates, like the other examples do:
   The note "Existing consumers keep working" still applies to hnet-stories.
 - **Training runs.** No training run is part of this effort. The forward must
   still support training.
+- **A gradient horizon over softmax attention.** The spec refuses it with a
+  `Block` hook ([ticket 04](issues/04-softmax-attention-block-contracts.md)).
+  The destination does not need it, so it is later work.

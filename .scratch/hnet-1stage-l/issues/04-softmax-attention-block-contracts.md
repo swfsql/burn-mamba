@@ -2,7 +2,7 @@
 
 Type: grilling
 
-Status: open
+Status: resolved
 
 Blocked by: 01, 02, 03
 
@@ -45,3 +45,190 @@ Still open here:
 - The config shape and the field names.
 - The form of the two types: a marker type parameter, or two types over shared
   internals.
+
+## Answer
+
+### Two types, along the causal mask only
+
+- `CausalSoftmaxAttention` implements `Block` and `CausalBlock`. It has the
+  causal mask, the step, and an optional sliding window. With no sliding
+  window, it is the block of the hnet_1stage_L main stack: it generates one
+  byte at a time, and its KV cache fills up to the attention capacity.
+- `SoftmaxAttention` implements `Block` only. It has no causal mask, no step and
+  no sliding window setting.
+- Do not use "full" for either axis. The glossary entries **Sliding window**
+  and **Causal mask** now avoid "full attention". Say "with no sliding window"
+  or "without the causal mask".
+- **No duplication.** A shared concrete part, not a generic wrapper:
+  - `SoftmaxAttentionSettings` (a `Config`) holds every shared field.
+  - `SoftmaxAttentionCore` (a `Module`) holds the four `Linear`s, the `inv_freq`
+    constant and the two defaults. Its methods are the shared logic:
+    projections, the rotary table and its shift, the KV write, the rule for a
+    query with no readable pair, and the attention call.
+  - `CausalSoftmaxAttentionConfig { attention, sliding_window }` and
+    `SoftmaxAttentionConfig { attention }`. Each block is `{ core }`, and the
+    causal block also has its sliding window. The record paths are
+    `core.query.weight` and so on, and the example's key map absorbs that.
+  - Both types use one cache type and one `Options` type.
+
+### Config
+
+`SoftmaxAttentionSettings` follows the structure and the defaults of Burn's
+`MultiHeadAttentionConfig`, with no dropout. `min_float` and `quiet_softmax`
+are not in the interface of `module::attention`, so they are left out.
+
+| field | type, default | source |
+|---|---|---|
+| `d_model` | `usize`, required | Burn MHA |
+| `n_heads` | `usize`, required. `d_model % n_heads == 0`, and the head dim is `d_model / n_heads` | Burn MHA |
+| `query_bias`, `key_bias`, `value_bias`, `output_bias` | `bool = true` | Burn MHA |
+| `initializer` | Burn MHA's default (KaimingUniform, gain 1/√3) | Burn MHA |
+| `scale`, `softcap` | `Option<f64> = None` (a set `scale` forces the fallback on cubecl) | `module::attention` |
+| `rotary_width` | `Option<usize> = None`, which is the whole head dim. It must be even and at most the head dim | ADR-0014 |
+| `rotary_theta` | `f32 = 10000.0` (Burn's config `theta`) | Burn RoPE |
+| `default_max_window` | `usize`, required (Burn's `max_sequence_length`) | see Cache |
+| `default_attention_capacity` | `usize`, required | see Cache |
+
+`CausalSoftmaxAttentionConfig` adds `sliding_window: Option<usize> = None`.
+burn-mamba-example sets the four biases to `false`, `rotary_width: Some(48)`,
+`n_heads: 16` and the two defaults. It splits `Wqkv` into `query`, `key` and
+`value` at load time, and it permutes the rows of Wq and Wk (ticket 01).
+
+`SoftmaxAttentionOptions { read_kv_cache: bool = true }` (see Forward).
+
+### Cache
+
+The cache holds every state that decides how the block advances, so the
+caller controls it, as with the conv state of Mamba-1/2. One cache type for
+both blocks has two parts:
+
+- **KV state**: `k_bhcd` and `v_bhcd` (`c` is the attention capacity), and
+  `kv_count_b`, the count of pairs that the row wrote, including the pairs
+  that the ring later overwrote. The keys are stored after rotation. The
+  next slot is `kv_count mod c`, and `kv_fill = min(kv_count, c)` is a public
+  method.
+- **Rotary state**, as in Burn's `RotaryEncoding`, with one copy per row:
+  `rope_blw2` (Burn's `freq_complex` layout, `L` rows), `inv_freq_bi` (Burn's
+  module `theta`) and `start_b` (Burn's `start_offset`). The table is always
+  aligned to its row: row `t` is position `start_b + t`, which is the state of
+  Burn after `shift(start_b)`. After each call, each row shifts by its real
+  count `len_b`: a `gather` at `j + len_b` over `cat(table, s new rows)`. The
+  new rows are computed as Burn's `compute_rotary_frequencies` computes them.
+  So one step computes one row, as Burn's `shift` does.
+- **Two counters.** `start_b` and `kv_count_b` are equal in normal use, but
+  a caller can move each one alone. For example, a caller can continue at a
+  RoPE position with an empty KV cache.
+- **`inv_freq`** is a constant tensor on the core: it is built from the config,
+  it is not in the record, and `valid()` moves it. It is not
+  `#[module(skip)]`: the cut would not move such a tensor. `fresh_cache`
+  copies it into each row of the cache. Equal starts with the default
+  frequencies give the same f32 arithmetic as Burn.
+- **The sizes live in the cache.** `c` is the slot axis of `k`, and `L` is the
+  row axis of the table. Each call reads them from the cache.
+  `default_attention_capacity` and `default_max_window` on the block serve
+  only `fresh_cache`. A family helper `fresh_cache_with_capacity(&self,
+  batch, c, device)` gives another `c` with no new config.
+- **Rename** `zero_cache` → `fresh_cache` in burn-stack and in burn-mamba (all
+  families, the containers, the contracts, the docs and the examples). This is
+  a breaking change, so it bumps the minor version, and it moves the
+  burn-stack pin. The KV cache of a fresh cache is empty. Its rotary state is
+  at position 0, so the fresh cache is not all zeros. The glossaries gain
+  **Fresh cache** (burn-stack) and **Empty KV cache** (burn-mamba).
+
+### Sliding window
+
+A ring. Position `p` goes to slot `p mod c`, written in place, and no data
+moves. RoPE works with the ring: each key is rotated once at its absolute
+position before it goes into the KV cache, the score depends only on the
+relative position, and softmax attention sums over its pairs in any order.
+The mask reads the position of each slot from `kv_count_b`. `c ≥ w` is
+allowed: the ring holds `c` pairs, and the mask reads the last `w`. `init`
+asserts `default_attention_capacity ≥ w`, and the forward asserts it on the
+shape of the cache.
+
+### Forward and step
+
+- **General path** (`read_kv_cache = true`): the keys and the values are
+  `cat(KV cache [c], window [s])` along the position axis. One full-shape bool
+  mask holds the fill, the causal mask, the sliding window and the padding
+  (a broadcast mask hits cubecl bug #4778). The call is `module::attention`
+  with `scale` and `softcap` from the config. After it, a `gather` writes the
+  KV cache: slot `j` takes window token
+  `t = len_b − 1 − ((kv_count_b + len_b − 1 − j) mod c)` when `t ≥ 0`, else it
+  keeps its pair. This is correct also when a window wraps the ring. The cost
+  is `s × (c + s)` scores.
+- **Fast path** (`read_kv_cache = false`): each query reads only the pairs of
+  the window: `attention(q, k, v, None, None, is_causal)` (with `is_causal` on
+  the causal type only), with no mask. The cost is `s × s`, and on cubecl at
+  inference it can reach the flash kernel. It still writes its pairs into the
+  KV cache, and it advances both counters and the rotary table. So its result
+  is defined for any cache. From an empty KV cache, it equals the general path.
+  From a warm cache, it deliberately cuts the attention context. It is the
+  training path when each window starts from a fresh cache, as goombalab
+  trains. The contracts run with `true`.
+- **Step** = `block_forward` on one token with `pad = None`. So one code path
+  gives "the forward equals the step unrolled", up to the order of summation.
+- **Rotation**: window token `t` uses table row `t`. This is a static
+  `slice(0..s)`, which is Burn's `apply(x, 0)` after the shift. A forward with
+  `s > L` panics on the host.
+
+### Padding is a no-op
+
+- Burn's mask is `true` = hidden, which gives a score of −∞. A padded position
+  reads no pair, and its output is 0, the sum over no pairs. A padded pair is
+  never read and never written. Both counters and the table advance only by
+  `len_b`. So a padded input gets a gradient of exactly 0.
+- **No readable pair.** A softmax over a row of all −∞ is NaN, and a
+  `mask_where` after the op still lets `NaN × 0` into the backward. So on the
+  rows where `mask.all(-1)` holds, the block un-hides the mask before the op,
+  and it sets their output to 0 after it. The incoming gradient on those rows
+  is then exactly 0. Under the causal mask, only padded positions reach this
+  rule. The fast path also sets the outputs of padded positions to 0.
+
+### Overflow (no sliding window)
+
+A full KV cache has no correct result, so it is an error:
+
+- The forward and the step always poison the outputs of the overflowing rows
+  with NaN (and also at `start_b` or `kv_count_b ≥ 2²⁴`, where f32 stops
+  counting). So the block is correct in isolation.
+- A host assert on the shape is always on: `s ≤ c`.
+- A host assert on the counter, in the forward under `debug_assertions`,
+  reads `max(kv_count + len)`. The step does no host read, because a captured
+  step must not read back to the host. The caller checks `kv_fill` outside
+  the capture. The example does this each time it reads the sampled byte.
+
+### Cache traversal and gradient horizon
+
+- The traversal visits all six tensors. Each one is float, with the batch on
+  axis 0. The counters and the rotary state carry no gradient. Gradients go
+  through `k` and `v` across windows, and `cache_detach` cuts them.
+- **The gradient horizon is refused for now.** burn-stack gets a `Block` hook,
+  for example `fn takes_grad_horizon(&self) -> bool { true }`. `Layers` panics
+  at build when a horizon is set and a block returns `false`. The two `cut_*`
+  contracts return early on `false`, the same way the packed contract does
+  with `reset_align`. Both softmax attention types return `false`.
+- No packed rows (ticket 03).
+
+### Tests
+
+- **Contracts** on five settings (`d_model = 8`, `n_heads = 2`,
+  `default_max_window = 8`):
+  1. causal, with no sliding window, `c = 16`;
+  2. the same with `rotary_width = 2`;
+  3. causal with `sliding_window = 4` and `c = 4` (the ring wraps inside
+     each 7-token window);
+  4. the same with `c = 6`;
+  5. `SoftmaxAttention` with `c = 16` (the `Block` contracts only).
+- **Reduction to Burn**: equal starts give `RotaryEncoding::apply` after
+  `shift`.
+- **The fast path** equals the general path from an empty KV cache (outputs,
+  caches, gradients).
+- **Padding**, in `src/padding/tests.rs`, for all four families: the outputs
+  at real positions, every cache field, and the gradients of the parameters,
+  of the input and of the incoming cache equal those of each row alone. For
+  softmax attention, also: the padded inputs get a gradient of exactly 0, and
+  the padded outputs are exactly 0.
+- **No readable pair**: the output is 0, and the gradients are finite.
+- **Overflow**: the shape assert, the debug assert and the NaN poison.
+- burn-mamba-example: one test of the Wq/Wk permutation (ticket 03).
