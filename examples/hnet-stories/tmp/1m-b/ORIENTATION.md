@@ -73,10 +73,11 @@ Read this file first for **goals, constraints, code layout, and tooling**, then 
 - `screen.sh <run> <cfg> <T1> <T2> -- <args>` — Runs phase-1 trunk (`T1`) + cosine decay leaf (`T2`, saved in `runs/<run>-d`).
 - `extend.sh <src> <dst> <T1> <T2> -- <args>` — Extends an existing trunk (`runs/<src>`) for `T1` more steps + decay leaf `T2` (`runs/<dst>-d`).
 - `summ.py <run>` — Summarizes `metrics.jsonl` (train curve, all `valid@step` bit scores, wall time).
-- `cprobe.sh <run>` — Runs `--chunk-probe` on `BURN_DEVICE=flex` against a trained checkpoint.
+- `cprobe.sh <run> [flags]` — Runs `--chunk-probe` on `BURN_DEVICE=flex` against a trained checkpoint. The flags go to `--chunk-probe` (e.g. `--chunk-probe-valid 0` on an offline host).
+- Queue files (one job per line, steps joined by `&&` or `;`; `qsrc.py` finds the source runs) go to any GPU host: this host (`nohup ./lqueue.sh <queue-file> &`), Kaggle (`kaggle/kqueue.txt` + `kaggle/kpush.sh`) or Colab (`nohup colab/qpush.py <session> <queue-file> &`, which runs `colab/run_queue_fg.py` on the VM).
 - `long.sh <run>` / `ctx.sh <run>` — Evaluates `--long-stories` and `--context-use -n 2048` for final comparisons.
 - `kaggle/` — Private Kaggle `T4 × 2` runner (`kg.sh`, `kpush.sh`, `kpull.sh`, `runner.py`, `kbatches.txt`, kernel `swfsql/hnet-1m-b-runner`, corpus dataset `swfsql/hnet-corpus`).
-- `colab/` — Google Colab L4 runner scripts (`upload_l4b.py`, `run_l4b_fg.py`, `status_l4.py`). Three Colab-specific gotchas solved here:
+- `colab/` — Google Colab L4 runner scripts: the generic queue runner (`qpush.py` here, `run_queue_fg.py` on the VM, optional Drive cache of the binary and the corpus text caches under `MyDrive/hnet-1m-b/`) and the older one-off scripts (`upload_l4b.py`, `run_l4b_fg.py`, `status_l4.py`). Three Colab-specific gotchas solved here (`run_queue_fg.py` handles all three):
   1. **Keep the Jupyter kernel busy**: NEVER run a detached background daemon on Colab and leave the kernel idle (Colab's idle detector reclaims the VM). Always run via foreground `colab exec -s <name> --timeout 0 -f colab/run_l4b_fg.py` (backgrounded on the *local* side), emitting periodic stdout heartbeats (every 60s) so the session stays alive.
   2. **Avoid Rust TLS on Xeon**: download TinyStories parquet directly in Python (`urllib.request`) into `~/.cache/burn-dataset/tinystories-gpt4-clean/tinystories_gpt4_clean.parquet` before invoking `hn-cuda` (prevents SIGILL in `hn-cuda`'s HTTPS downloader on Colab Xeons).
   3. **Chunked uploads**: split large binaries/archives into 4 MB parts for `colab upload` (avoids HTTP write timeout on ~220 KB/s host uplink).

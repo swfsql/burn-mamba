@@ -199,3 +199,21 @@ Binary `v0.94.0-bb145daf-dirty-f267c9c4`. All 3 arms finished (rc 0), with no `V
   - `s2-n42-a003-beefmain`: Stage 0 comes back at steps 30–40. Stage 1 is at 0 at steps 20–30 and comes back at step 40 (`0.337`), so its collapse is shorter.
   - `s2-n32-a003-beefmain`: the same shape. Stage 0 comes back at steps 40–50 (overshoot to 0.45 at step 60).
   - At step 140 all arms are near their targets: `L1/L0 = 0.327 / 0.283 / 0.375` (targets 0.25 / 0.25 / 0.333) and `L2/L1 = 0.490 / 0.508 / 0.546` (target 0.5).
+
+### Batch-1 screens on Kaggle T4 × 2 (batch `20261216-061606`, pushed 06:16 UTC)
+Binary `v0.94.0-0b128751` (clean build of commit `0b128751`). A 4th arm keeps the two lanes balanced:
+
+| cfg | change from `v3` | params |
+|---|---|---:|
+| `s2-n42-a01` | `N=4/2 alphas=0.1/0.01` (does `α₀=0.1` avoid the Stage-0 early collapse of `α₀=0.03`?) | 996,683 |
+
+- gpu lane A: `s2-n42-a003`, then `s2-n32-a003-beefmain`. gpu lane B: `s2-n42-a01`, then `s2-n42-a003-beefmain` (the runner gives each line to the next free GPU). Each arm is `screen.sh <cfg> <cfg> 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10`.
+- The two arms of a lane are joined with `;`, not `&&`, so a failed arm does not skip the next arm. The runner logs `done` / `fail` from the last arm of the line only. The `runs/` of each arm hold its own result.
+- `cprobe.sh` does not run on Kaggle (no internet, and the validation probe needs the whole validation split). After `kaggle/kpull.sh`, run `summ.py` and `./cprobe.sh <cfg>-d >> runs/<cfg>-d/cprobe.txt` here on flex for the 4 `-d` leaves.
+
+### GPU hosts for a queue (one queue format, three hosts)
+A queue file has one job per line, with steps joined by `&&` or `;` (`qsrc.py` finds the source runs). The same file goes to any host:
+- This host: `nohup ./lqueue.sh <queue-file> &` (one job at a time, pending jobs in `lqueue.txt`, log `lqueue.log`).
+- Kaggle T4 × 2: copy the lines to `kaggle/kqueue.txt`, then `./kaggle/kpush.sh` (two lanes, one per GPU).
+- Colab (one GPU VM): `nohup colab/qpush.py <session> <queue-file> &` runs `colab/run_queue_fg.py` on the VM. If Drive is mounted on the VM (`/content/drive/MyDrive/hnet-1m-b/`), the VM caches the binary (by tag) and the corpus text caches there, so the next VM skips the binary upload and the parquet. `colab download` in `qpush.py` is not tested yet. If the download fails and Drive has no copy, the session stays up so that the outputs are not lost.
+- `cprobe.sh <run> [flags]` passes the flags to `--chunk-probe` (for example `--chunk-probe-valid 0` on a host with no validation split).

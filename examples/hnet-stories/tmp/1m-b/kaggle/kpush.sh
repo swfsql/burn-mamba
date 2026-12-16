@@ -13,22 +13,7 @@ case "$status" in
 esac
 lines=$(grep -v '^#' "$here/kqueue.txt" | grep -v '^[[:space:]]*$' || true)
 [ -n "$lines" ] || { echo "kqueue.txt has no lines"; exit 1; }
-srcs=$(python3 -c '
-import shlex, sys
-reads, makes = set(), set()
-for line in sys.stdin.read().splitlines():
-    for step in line.split("&&"):
-        w = shlex.split(step)
-        if not w:
-            continue
-        if w[0] == "./screen.sh" and len(w) > 1:
-            makes |= {w[1], w[1] + "-d"}
-        if w[0] in ("./extend.sh", "./branch.sh") and len(w) > 2:
-            makes |= {w[2], w[2] + "-d"}
-        if w[0] in ("./extend.sh", "./branch.sh", "./infer.sh", "./cprobe.sh") and len(w) > 1:
-            reads.add(w[1])
-print("\n".join(sorted(reads - makes)))
-' <<< "$lines")
+srcs=$(python3 "$ws/qsrc.py" "$here/kqueue.txt")  # the source runs (see qsrc.py)
 ts=$(date +%Y%m%d-%H%M%S)
 pay=/tmp/kaggle-push-$ts
 mkdir -p "$pay/ws/bin" "$pay/ws/runs" "$pay/data" "$pay/kernel"

@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Run a queue file (kaggle/kqueue.txt style, see qsrc.py) on one Colab GPU
+VM, then merge its new runs here.
+
+usage: colab/qpush.py <session> <queue-file>
+
+A foreground script: launch it in the background on this host (nohup … &),
+because it holds the `colab exec` of the whole queue. The session must exist
+(a GPU runtime). The steps:
+
+1. It packs the light payload: the scripts, `cfg/`, the source runs of the
+   queue (qsrc.py) and the queue as `queue.txt`. It uploads the payload in
+   4 MB parts (a large upload times out on a slow uplink).
+2. It runs colab/run_queue_fg.py in phase `probe`. If the VM or the Drive
+   cache has no binary of the tag of bin/hn-cuda.txt, it uploads bin/ in
+   parts too.
+3. It runs colab/run_queue_fg.py in phase `run` (the whole queue, with
+   heartbeats) and streams its output.
+4. It downloads the output archive into colab/out/<batch>/ and merges each
+   run (and each `cfg/` directory) that does not exist here, as
+   kaggle/kpull.sh does.
+5. It stops the session if the outputs are safe: downloaded, or copied to
+   Drive (`DRIVE_COPY=`). Else the session stays up, so that the outputs are
+   not lost: download them, then `colab stop -s <session>`.
+
+It appends `== <batch> <session>` and the queue lines to colab/qbatches.txt.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WS = os.path.dirname(HERE)
+sys.path.insert(0, WS)
+from qsrc import jobs, sources  # noqa: E402
+
+CHUNK = 4 * 1024 * 1024
+
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def colab(*args, capture=True):
+    return subprocess.run(["colab", *args], capture_output=capture, text=True)
+
+
+def upload(session, local, remote):
+    """Upload one file, with 3 tries."""
+    for attempt in range(3):
+        r = colab("upload", "-s", session, local, remote)
+        if r.returncode == 0:
+            return
+        say(f"retry {remote} ({attempt + 1}): {r.stderr.strip() or r.stdout.strip()}")
+    sys.exit(f"upload failed: {local} -> {remote}")
+
+
+def upload_parts(session, archive, remote_prefix):
+    """Upload `archive` in CHUNK parts as `<remote_prefix>_NN`."""
+    n = 0
+    with open(archive, "rb") as f:
+        while buf := f.read(CHUNK):
+            part = f"{archive}.part{n:03d}"
+            with open(part, "wb") as p:
+                p.write(buf)
+            upload(session, part, f"{remote_prefix}_{n:03d}")
+            say(f"uploaded {remote_prefix}_{n:03d} ({len(buf) // 1024} KB)")
+            n += 1
+
+
+def exec_job(session, stage, job, stream):
+    """Upload the job (`phase` = `stage`) and run run_queue_fg.py. Returns
+    the output lines and the exit code."""
+    path = os.path.join(stage, "qjob.json")
+    with open(path, "w") as f:
+        json.dump(job, f)
+    upload(session, path, "/content/qjob.json")
+    cmd = ["colab", "exec", "-s", session, "--timeout", "0", "-f", os.path.join(HERE, "run_queue_fg.py")]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    lines = []
+    for line in proc.stdout:
+        lines.append(line.rstrip("\n"))
+        if stream:
+            print(line, end="", flush=True)
+    return lines, proc.wait()
+
+
+def marker(lines, key):
+    """The value of the last `key=value` line of `lines`, or `None`."""
+    values = [line.split("=", 1)[1].strip() for line in lines if line.startswith(key + "=")]
+    return values[-1] if values else None
+
+
+def merge(out_dir):
+    """Merge the runs and `cfg/` directories of `out_dir` that do not exist
+    in the workspace. Returns the merged run names."""
+    merged = []
+    for kind in ("runs", "cfg"):
+        src = os.path.join(out_dir, kind)
+        if not os.path.isdir(src):
+            continue
+        for name in sorted(os.listdir(src)):
+            dst = os.path.join(WS, kind, name)
+            if os.path.exists(dst):
+                say(f"exists: {kind}/{name} (kept in {src}/{name})")
+                continue
+            shutil.copytree(os.path.join(src, name), dst)
+            if kind == "runs":
+                merged.append(name)
+    return merged
+
+
+def main():
+    session, queue = sys.argv[1], sys.argv[2]
+    lines = jobs(queue)
+    if not lines:
+        sys.exit(f"{queue} has no job lines")
+    srcs = sources(lines)
+    for s in srcs:
+        if not os.path.isdir(os.path.join(WS, "runs", s)):
+            sys.exit(f"missing source run: runs/{s}")
+    tag = next(line[5:].strip() for line in open(os.path.join(WS, "bin", "hn-cuda.txt")) if line.startswith("tag: "))
+    batch = time.strftime("%Y%m%d-%H%M%S")
+    stage = f"/tmp/colab-push-{batch}"
+    os.makedirs(stage)
+    with open(os.path.join(stage, "queue.txt"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+    light = os.path.join(stage, "light.tgz")
+    with tarfile.open(light, "w:gz") as tar:
+        for name in sorted(os.listdir(WS)):
+            if name.endswith((".sh", ".py")):
+                tar.add(os.path.join(WS, name), arcname=name)
+        tar.add(os.path.join(WS, "cfg"), arcname="cfg")
+        for s in srcs:
+            tar.add(os.path.join(WS, "runs", s), arcname=f"runs/{s}")
+        tar.add(os.path.join(stage, "queue.txt"), arcname="queue.txt")
+    say(f"batch {batch}, tag {tag}, light payload {os.path.getsize(light) // 1024} KB, sources: {srcs or 'none'}")
+    upload_parts(session, light, f"/content/qpay-{batch}/light")
+
+    job = {"batch": batch, "tag": tag, "phase": "probe"}
+    probe, rc = exec_job(session, stage, job, stream=True)
+    need = marker(probe, "NEED_BIN")
+    if rc != 0 or need is None:
+        sys.exit(f"the probe failed (rc={rc})")
+    if need == "1":
+        binary = os.path.join(stage, "bin.tgz")
+        with tarfile.open(binary, "w:gz") as tar:
+            for name in ("hn-cuda", "hn-cuda.txt"):
+                tar.add(os.path.join(WS, "bin", name), arcname=f"bin/{name}")
+        upload_parts(session, binary, f"/content/qpay-{batch}/bin")
+
+    with open(os.path.join(HERE, "qbatches.txt"), "a") as f:
+        f.write(f"== {batch} {session} {tag}\n" + "\n".join(lines) + "\n")
+    out_lines, rc = exec_job(session, stage, dict(job, phase="run"), stream=True)
+    remote = marker(out_lines, "OUT_ARCHIVE")
+    drive_copy = marker(out_lines, "DRIVE_COPY")
+    if rc != 0 or remote is None:
+        sys.exit(f"the run failed (rc={rc}): the session {session} stays up")
+
+    out_dir = os.path.join(HERE, "out", batch)
+    os.makedirs(out_dir, exist_ok=True)
+    local = os.path.join(out_dir, os.path.basename(remote))
+    r = colab("download", "-s", session, remote, local)
+    downloaded = r.returncode == 0 and os.path.exists(local)
+    if downloaded:
+        with tarfile.open(local) as tar:
+            tar.extractall(out_dir)
+        merged = merge(out_dir)
+        say(f"merged {len(merged)} runs from {out_dir}")
+        if merged:
+            subprocess.run(["python3", "summ.py", *merged], cwd=WS)
+    else:
+        say(f"download failed: {r.stderr.strip() or r.stdout.strip()}")
+    if downloaded or drive_copy:
+        colab("stop", "-s", session, capture=False)
+        say(f"stopped {session}" + ("" if downloaded else f" (the outputs are on Drive: {drive_copy})"))
+    else:
+        say(f"the session {session} stays up: download {remote}, then colab stop -s {session}")
+
+
+if __name__ == "__main__":
+    main()
