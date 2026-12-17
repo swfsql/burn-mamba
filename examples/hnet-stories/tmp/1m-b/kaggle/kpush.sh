@@ -55,6 +55,13 @@ cat > "$pay/kernel/kernel-metadata.json" <<EOF
 EOF
 out=$("$here/kg.sh" kernels push -p "$pay/kernel" -t 43200 2>&1 || true)
 echo "$out"
+# Fallback: when the CLI endpoint SaveKernel answers 404, push the same body
+# through the REST endpoint (see push_rest.py). The CLI stays the first try.
+if ! grep -q "successfully pushed" <<< "$out" && grep -q "404" <<< "$out" && grep -q "SaveKernel" <<< "$out"; then
+  echo "SaveKernel 404: trying the REST fallback (push_rest.py)"
+  out=$("$here/kg.sh" --exec python3 -I "$here/push_rest.py" "$pay/kernel" 43200 2>&1 || true)
+  echo "$out"
+fi
 grep -q "successfully pushed" <<< "$out" || { echo "kernel push refused: batch $ts not pushed"; exit 1; }
 { echo "== $ts $pay"; printf '%s\n' "$lines"; } >> "$here/kbatches.txt"
 : > "$here/kqueue.txt"

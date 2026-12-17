@@ -312,8 +312,8 @@ All 4 arms finished (rc 0), with no `VRAM LIMIT`.
   - At step 140, every arm is near its targets (`L1/L0 0.22–0.30`, `L2/L1 0.40–0.55`).
 - Boundary eagerness is not measured at 150 steps. The 3230-step `cprobe.txt` of each `-d` leaf measures it.
 
-### Batch-2 screens: staged, waiting for approval
-The queue is in `kaggle/kqueue-b2.txt` and is not pushed. To push it, copy it to `kaggle/kqueue.txt`, then run `./kaggle/kpush.sh`. Each arm runs `screen.sh <cfg> <cfg> 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10`. The two arms of a lane are joined with `;`.
+### Batch-2 screens on Kaggle T4 × 2 (batch `20261217-043907`, kernel version 5)
+The queue is `kaggle/kqueue-b2.txt`. The CLI push failed with a bare 404 from `SaveKernel`, so `kpush.sh` pushed the same body through the REST fallback (`kaggle/push_rest.py`). Each arm runs `screen.sh <cfg> <cfg> 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10`. The two arms of a lane are joined with `;`.
 - gpu lane A: `s2-n42-a003-mlp`, then `s2-n42-a003-mlp-asymdec`.
 - gpu lane B: `s2-n42-a03to003-mlp`, then `s2-n42-a003-mlp-s0enc2`.
 - After `kaggle/kpull.sh`: run `summ.py` and `./cprobe.sh <cfg>-d >> runs/<cfg>-d/cprobe.txt` on flex for the 4 `-d` leaves. Then report valid@2630, valid@3230, the change from `v3` (0.8979), the T4 peak, ms/step, the Fig-9 windows, `word␣│` against lookahead cuts, and the Fig-11 trends.
