@@ -422,3 +422,54 @@ Queue `colab/m15-screen-queue.txt`: `screen.sh … 2630 600` with `--max-vram 13
   - Validation names: Hurricane and Elizabeth `0` on every mention (the name is inside one chunk from the first mention), Whiskers `2` ×11, Isabella `s0 = 1`, `s1 = 0` ×11, Bullseye `1` (one `2`).
   - Phrases: order numbers `s0_chunks = 13–14`, `s1_chunks = 7–8` on every line. Blue-bird refrain `s0 = 12` (one 11), `s1 = 6` on every refrain. The first refrain already holds `little blue bird` in one Stage-0 chunk, so this is not learned in context.
 - **Reading.** At 3230 steps, m15 gives the Fig-9 collapse and a much better loss, but not the two other targets: the cuts are lookahead, and there is no in-context merging. At `N=4/2`, `α₀ = 0.03`, the boundary drift does not come from a lack of capacity. The batch-2 arms (`DeltaMlp` → `MlpPredictor`, a 2-layer Stage-0 decoder or encoder, the `α₀` anneal) test the other causes at `< 1M`.
+
+## Session 2, batch 3 (2026-12-17): Option B, `asymdec` to 14.4k and 4 new `MlpPredictor` arms (Claude Opus 5.5)
+
+**Goal of batch 3.** Two lanes on Kaggle T4 × 2. Lane A runs the batch-2 loss leader `s2-n42-a003-mlp-asymdec` to the full horizon (`5630 / 9600 / 14400`). It checks the long loss against `v3` and the Fig-11 merging that the 3230-step leaves did not show. Lane B screens 4 new `< 1M` arms at 3230 steps. The binary is the same (`v0.94.0-c083c350`), with no code changes.
+
+### Arms (`gen.py`, from the batch-2 configs; all `rkind=MlpPredictor`, `alphas=0.03/0.01`, `lrm=1.2/1.1/1.0`)
+The counts come from `params.sh` (flex). Measured layer costs, from trial configs (moved to `/tmp/1m-b-b3-trials/`): a Main real layer is 124,716 params, a Stage-0 layer (`d=128 r=96`) 125,248, a Stage-1 layer (`d=128 r=64`) 116,480, and `smlp=128` on Stage 0 (enc + dec) 98,816.
+
+| cfg | base | change | params |
+|---|---|---|---:|
+| `s2-n42-a003-mlp-enc2dec2` | `asymdec` | `enc=2/1` (so `enc=2/1 dec=2/1`), Main `me=2 → 1` | 993,247 |
+| `s2-n32-a003-mlp-asymdec` | `asymdec` | `N=4/2 → 3/2` (6×, not 8×) | 980,831 |
+| `s2-n42-a003-mlp-s1enc2` | `mlp` | `enc=1/2`, Main `mL=3 mV=5 → mL=2 mV=6` | 972,063 |
+| `s2-n42-a003-mlp-s0mlp` | `mlp` | `smlp=160/0` (a SwiGLU on Stage 0), Main `mL=2 mV=6` | 978,975 |
+
+- `enc2dec2`: `asymdec` + `enc=2/1` is 1,106,079. With Main kept at `mL=2 mV=6`, a cut of ~110k must come from one Main layer's width. `mr` alone cannot do it: `mr=48 → 16` shrinks only the B/C projections (~16k over 2 layers), and `Quaternion4D` refuses `mr=16` (`0.084·16` rotates nothing) and `mr=32` with `mrf=0.084` (2 is not a multiple of 4). `me=1` (Main inner width 256 → 128, 8 heads of 16) gives 993,247. The stage `d`, `r` and `p` stay the same. This arm is therefore 2 changes from `asymdec`: the extra Stage-0 encoder layer and a narrower Main.
+- `n32`: the model JSON differs from `asymdec` only in `ratio_targets` (`[3.0, 2.0]`), and the training JSON is identical. The family uses the explicit `lrm=1.2/1.1/1.0`, not `auto`, so the `lr_multipliers` stay `[1.2, 1.1, 1.0]` (sane, the same as all batch-2 arms). With `auto`, they would be `[2.45, 1.41, 1.0]` here and `[2.83, 1.41, 1.0]` at `N=4/2`, which is a second change.
+- `s1enc2`: in range at `mL=2 mV=6`, so no further trim.
+- `s0mlp`: `smlp=128/0` gives 954,399 (below 970k). `smlp=160/0` fills the budget to 978,975.
+
+### Batch-3 VRAM smoke (local RTX 2060, 150 steps per arm, `run_b2_smoke.sh <4 arms>`, log `smoke_b3.log`)
+All 4 arms finished (rc 0), with no `VRAM LIMIT`.
+
+| cfg | max `prof` peak | + ~140 MiB context | ms/step (`prof n=150`) |
+|---|---:|---:|---:|
+| `s2-n42-a003-mlp-enc2dec2` | 2100 MB | ~2240 MB | 1118 |
+| `s2-n32-a003-mlp-asymdec` | 2478 MB | ~2618 MB | 1092 |
+| `s2-n42-a003-mlp-s1enc2` | 2333 MB | ~2473 MB | 1062 |
+| `s2-n42-a003-mlp-s0mlp` | 2381 MB | ~2521 MB | 1063 |
+
+- **VRAM: pass.** The highest process peak is ~2618 MB, ~980 MB below 3600 MiB.
+- **Early collapse and recovery (Fig 9), `kept/row` (Stage 0 / Stage 1) from `chunks@`:**
+
+  | cfg | Stage 0 low | Stage 0 back | Stage 1 low, Stage 0 up | Stage 1 back |
+  |---|---|---:|---|---:|
+  | `asymdec` (batch 2, smoke) | 0–10 | 20 | 20–50 | 70 |
+  | `enc2dec2` | 0 and 20 (1.0), a short return at 10 (48.5) | 30 | **none** (54 kept/row at 30) | 30 |
+  | `n32` | 0–10 (2.0) | 20 (0.448, target 0.333) | **20–50** (≤9.5) | 60 |
+  | `s1enc2` | 0–10 | 20 (113, partial), 30 | 20–40 (0–10.3) | 50 |
+  | `s0mlp` | 0–10 | 20 (63, partial), 30–40 | 20–30 (≤1.1) | 40–50 |
+
+  - `n32` repeats the `asymdec` Fig-9 shape (Stage 1 at ~1 kept/row for steps 20–50 while Stage 0 is up).
+  - `enc2dec2` collapses both stages together and brings both back at step 30. In this smoke there is no Stage-1-only window. The T4 trunk logs every 10 steps, so it will show if this holds.
+  - At steps 130–140, all arms are near their targets.
+
+### Batch-3 Kaggle queue (`kaggle/kqueue-b3.txt`, copied to `kaggle/kqueue.txt`; not pushed: waiting for review)
+`python3 qsrc.py kaggle/kqueue.txt` lists one source run: `s2-n42-a003-mlp-asymdec` (the 2630-step trunk, its LR chain holds the `4630 / 8000–12000` protocol). No new run name is in `runs/`. The lanes take the next free line, so line 1 holds one GPU and lines 2–5 run in order on the other.
+- Line 1 (~4.7 h at the T4 `asymdec` 1156 ms/step: 14,370 steps): `extend.sh` `asymdec → -5630` (`2000 1000`) `&& -5630 → -9600` (`3370 1600`) `&& -9600 → -14400` (`4000 2400`), with `--profile 500 --chunk-log 50`. This is the `s2-heavy-s0-v3` step ladder.
+- Lines 2–5 (4 × ~65 min ≈ 4.3 h): `screen.sh <cfg> <cfg> 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10` for `enc2dec2`, `n32`, `s1enc2`, `s0mlp`.
+- After the review: `./kaggle/kpush.sh` (it falls back to `push_rest.py` on a `SaveKernel` 404), then record the batch timestamp here.
+- After `kaggle/kpull.sh`: `summ.py`, `./cprobe.sh <run> >> runs/<run>/cprobe.txt` and `bclass.py` (plus `--s1`) on the 7 `-d` leaves (`asymdec-{5630,9600,14400}-d` and the 4 Lane-B leaves). Compare the `asymdec` ladder with `v3` (`3230 / 5630 / 9600 / 14400`), and the Lane-B leaves with `asymdec` (0.9371 at 3230).

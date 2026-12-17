@@ -1,0 +1,282 @@
+{
+  "model": {
+    "shape": {
+      "hnet": {
+        "stages": [
+          {
+            "encoder": {
+              "n_real_layers": 1,
+              "n_virtual_layers": [
+                2,
+                "Cyclic"
+              ],
+              "grad_horizon": null,
+              "class_latents": [],
+              "ignore_first_residual": false,
+              "ignore_last_residual": false,
+              "residuals": {
+                "MultiGate": {
+                  "n_stream": 4,
+                  "init_bias": 0.0,
+                  "init_bias_offset": 0.0,
+                  "per_virtual_layer": true
+                }
+              },
+              "mlp": null,
+              "untied": [
+                "Norm"
+              ],
+              "init": null
+            },
+            "decoder": {
+              "n_real_layers": 2,
+              "n_virtual_layers": null,
+              "grad_horizon": null,
+              "class_latents": [],
+              "ignore_first_residual": false,
+              "ignore_last_residual": false,
+              "residuals": {
+                "MultiGate": {
+                  "n_stream": 4,
+                  "init_bias": 0.0,
+                  "init_bias_offset": 0.0,
+                  "per_virtual_layer": true
+                }
+              },
+              "mlp": null,
+              "untied": [
+                "Norm"
+              ],
+              "init": null
+            },
+            "routing_mode": "End",
+            "router_kind": "MlpPredictor",
+            "learnable_init_smooth": true,
+            "force_last": false,
+            "downsample_grad": "None",
+            "gated_dechunk": true
+          },
+          {
+            "encoder": {
+              "n_real_layers": 1,
+              "n_virtual_layers": [
+                2,
+                "Cyclic"
+              ],
+              "grad_horizon": null,
+              "class_latents": [],
+              "ignore_first_residual": false,
+              "ignore_last_residual": false,
+              "residuals": {
+                "MultiGate": {
+                  "n_stream": 4,
+                  "init_bias": 0.0,
+                  "init_bias_offset": 0.0,
+                  "per_virtual_layer": true
+                }
+              },
+              "mlp": null,
+              "untied": [
+                "Norm"
+              ],
+              "init": null
+            },
+            "decoder": {
+              "n_real_layers": 1,
+              "n_virtual_layers": [
+                2,
+                "Cyclic"
+              ],
+              "grad_horizon": null,
+              "class_latents": [],
+              "ignore_first_residual": false,
+              "ignore_last_residual": false,
+              "residuals": {
+                "MultiGate": {
+                  "n_stream": 4,
+                  "init_bias": 0.0,
+                  "init_bias_offset": 0.0,
+                  "per_virtual_layer": true
+                }
+              },
+              "mlp": null,
+              "untied": [
+                "Norm"
+              ],
+              "init": null
+            },
+            "routing_mode": "End",
+            "router_kind": "MlpPredictor",
+            "learnable_init_smooth": true,
+            "force_last": false,
+            "downsample_grad": "None",
+            "gated_dechunk": true
+          }
+        ],
+        "main": {
+          "n_real_layers": 2,
+          "n_virtual_layers": [
+            6,
+            "Cyclic"
+          ],
+          "grad_horizon": null,
+          "class_latents": [],
+          "ignore_first_residual": false,
+          "ignore_last_residual": false,
+          "residuals": {
+            "MultiGate": {
+              "n_stream": 4,
+              "init_bias": -1.9415555172925918,
+              "init_bias_offset": 0.0,
+              "per_virtual_layer": true
+            }
+          },
+          "mlp": null,
+          "untied": [
+            "Norm"
+          ],
+          "init": null
+        },
+        "chunk_multiple": 32,
+        "smooth_scan_block": 64,
+        "width_proj": false
+      },
+      "vocab_size": 48,
+      "pad_vocab_size_multiple": 1,
+      "missing_lm_head": false,
+      "head_init": null,
+      "n_start_embeddings": 4,
+      "force_end_on_start": true
+    },
+    "stage_blocks": [
+      {
+        "Mamba3": {
+          "d_model": 128,
+          "state_rank": 96,
+          "expand": 2,
+          "per_head_dim": 32,
+          "ngroups": 1,
+          "mimo_rank": 1,
+          "micro_steps": 1,
+          "tap_pattern": "HorizontalCarryOver",
+          "gain": "Projected",
+          "kalman_kappa_init": 0.01,
+          "tropical": "None",
+          "a_floor": 0.0001,
+          "dt_min": 0.001,
+          "dt_max": 0.1,
+          "dt_init_floor": 0.0001,
+          "dt_limit": [
+            0.0,
+            65504.0
+          ],
+          "has_proj_bias": true,
+          "rotation_fraction": 0.042,
+          "has_outproj_norm": true,
+          "rotation": "Quaternion4D",
+          "rotation_range": 2.0,
+          "siso_specialization": true,
+          "siso_specialization_decode": true,
+          "untied": [
+            "InProjTail",
+            "DtBias",
+            "D",
+            "BNorm",
+            "CNorm",
+            "OutNorm"
+          ]
+        }
+      },
+      {
+        "Mamba3": {
+          "d_model": 128,
+          "state_rank": 64,
+          "expand": 2,
+          "per_head_dim": 32,
+          "ngroups": 1,
+          "mimo_rank": 1,
+          "micro_steps": 1,
+          "tap_pattern": "HorizontalCarryOver",
+          "gain": "Projected",
+          "kalman_kappa_init": 0.01,
+          "tropical": "None",
+          "a_floor": 0.0001,
+          "dt_min": 0.001,
+          "dt_max": 0.1,
+          "dt_init_floor": 0.0001,
+          "dt_limit": [
+            0.0,
+            65504.0
+          ],
+          "has_proj_bias": true,
+          "rotation_fraction": 0.0625,
+          "has_outproj_norm": true,
+          "rotation": "Quaternion4D",
+          "rotation_range": 2.0,
+          "siso_specialization": true,
+          "siso_specialization_decode": true,
+          "untied": [
+            "InProjTail",
+            "DtBias",
+            "D",
+            "BNorm",
+            "CNorm",
+            "OutNorm"
+          ]
+        }
+      }
+    ],
+    "main_block": {
+      "Mamba3": {
+        "d_model": 128,
+        "state_rank": 48,
+        "expand": 2,
+        "per_head_dim": 16,
+        "ngroups": 1,
+        "mimo_rank": 1,
+        "micro_steps": 1,
+        "tap_pattern": "HorizontalCarryOver",
+        "gain": "Projected",
+        "kalman_kappa_init": 0.01,
+        "tropical": "None",
+        "a_floor": 0.0001,
+        "dt_min": 0.001,
+        "dt_max": 0.1,
+        "dt_init_floor": 0.0001,
+        "dt_limit": [
+          0.0,
+          65504.0
+        ],
+        "has_proj_bias": true,
+        "rotation_fraction": 0.084,
+        "has_outproj_norm": true,
+        "rotation": "Quaternion4D",
+        "rotation_range": 2.0,
+        "siso_specialization": true,
+        "siso_specialization_decode": true,
+        "untied": [
+          "DtBias",
+          "D",
+          "BNorm",
+          "CNorm",
+          "OutNorm"
+        ]
+      }
+    }
+  },
+  "ratio_targets": [
+    3.0,
+    2.0
+  ],
+  "ratio_weight": 0.3,
+  "ratio_weights": [
+    0.03,
+    0.01
+  ],
+  "cab_weight": 0.0,
+  "lr_multipliers": [
+    1.2,
+    1.1,
+    1.0
+  ]
+}
