@@ -264,3 +264,56 @@ A queue file has one job per line, with steps joined by `&&` or `;` (`qsrc.py` f
 - **Colab roundtrip check (2026-12-16, batch `20261216-064059`, session `hnet-rt`, T4, no Drive): pass.** Queue `colab/rt-queue.txt`: a 20 + 10-step screen `rt-colab1` (config `s2-n42-a003`), then a flex chunk probe of its leaf and of the source run `s2-n42-a003-smoke`, both with `--chunk-probe-valid 0`. Every step worked: the light upload (7.9 MB, 2 parts), the probe (`NEED_BIN=1`), the binary upload (12 parts), the parquet download and corpus build, the GPU screen (peak 1709 MB), both probes, the pack (15 MB), the download, the merge (`runs/rt-colab1`, `runs/rt-colab1-d`) and `colab stop`. The whole roundtrip took ~10 min (the binary upload ~4 min, the queue 2.4 min) and cost 0.17 CU.
 - **Colab T4, Standard shape** (`colab/hostinfo.py`): Tesla T4 15,360 MiB, RAM 12,975 MiB (11,872 MiB available), 2 vCPUs (Xeon @ 2.00 GHz), 235 GiB of disk. The runner writes the RAM, the CPUs and the disk into `host.txt` of each run. A CLI session is a bare runtime: it is not in the Colab "Recents" list. `colab url -s <session>` prints a browser link that attaches a notebook to it.
 - `cprobe.sh <run> [flags]` passes the flags to `--chunk-probe` (for example `--chunk-probe-valid 0` on a host with no validation split).
+
+## Session 2, batch 2 (2026-12-17): eager `word␣│` boundaries at `N=4/2`, `α₀=0.03` (Claude Opus 5.5)
+
+**Goal of batch 2.** Batch 1 got the Fig-9 collapse at `N=4/2` (8×) with a low `α₀`, but the Stage-0 cuts drift to lookahead (`l│ittle`, `B│orvexila`). Batch 2 tries to get eager `word␣│` cuts at `N=4/2`, `α₀=0.03`, and keep the early collapse. The 14.4k loss comes second. All arms stay pure Mamba-3 + H-Net: the `hybrid` (attention / SWA) block is not implemented.
+
+### Code: optional cosine anneal of the ratio weights (commit `c083c350`, binary `v0.94.0-c083c350`)
+- `HNetStoriesConfig` has two new `Option` fields: `ratio_weights_end` and `ratio_anneal_steps = [start, end]`. A config without them loads unchanged (test `config_json_without_anneal_keys_loads_with_no_anneal`). `gen.py` writes the keys only for `alphas_end=… anneal=<start>:<end>`, and `cfg/s2-n42-a003` comes out byte-identical.
+- The weights go from `ratio_weights` to `ratio_weights_end` with a half-cosine over `[start, end)`. The step is the saved step count plus the window count of the call, so a resumed decay leaf continues the anneal. With an anneal, each `chunks@` line ends with `α = [α₀, α₁]`.
+- Resume check (a throwaway 20 + 20-step `screen.sh` with `anneal=10:40`): the trunk logs `α₀ = 0.3` at steps 0 and 10. The leaf logs `0.2325` at step 20 and `0.0975` at step 30. These are the exact cosine values.
+
+### Arms (all from `s2-n42-a003` = `v3` with `N=4/2 alphas=0.03/0.01`)
+Every arm uses `rkind=MlpPredictor` on both stages (the unary `f(x̂ₜ)`, with no `x̂ₜ − x̂ₜ₋₁` term). This saves 16,384 params against `DeltaMlp`. Arms 2 and 3 pay for the extra stage layer with Main `mL=3 mV=5 → mL=2 mV=6`. That puts them at 980,831, within 532 params of arm 1. I kept them matched to arm 1, so the comparison isolates the extra Stage-0 layer. I did not fill the budget to 985k+.
+
+| cfg | change from `s2-n42-a003` | params |
+|---|---|---:|
+| `s2-n42-a003-mlp` | `rkind=MlpPredictor` | 980,299 |
+| `s2-n42-a003-mlp-asymdec` | also `dec=2/1`, Main `mL=2 mV=6` | 980,831 |
+| `s2-n42-a003-mlp-s0enc2` | also `enc=2/1`, Main `mL=2 mV=6` | 980,831 |
+| `s2-n42-a03to003-mlp` | `MlpPredictor`, `alphas=0.3/0.01 alphas_end=0.03/0.01 anneal=300:1500` | 980,299 |
+
+### Batch-2 VRAM smoke (local RTX 2060, 150 steps per arm, `run_b2_smoke.sh`, log `smoke_b2.log`)
+All 4 arms finished (rc 0), with no `VRAM LIMIT`.
+
+| cfg | max `prof` peak | + ~140 MiB context | ms/step (`prof n=150`) |
+|---|---:|---:|---:|
+| `s2-n42-a003-mlp` | 2381 MB | ~2521 MB | 1017 |
+| `s2-n42-a003-mlp-asymdec` | 2333 MB | ~2473 MB | 1121 |
+| `s2-n42-a003-mlp-s0enc2` | 2478 MB | ~2618 MB | 1077 |
+| `s2-n42-a03to003-mlp` | 2381 MB | ~2521 MB | 1018 |
+
+- **VRAM: pass.** The highest process peak is ~2618 MB, ~980 MB below 3600 MiB. The `s2-n42-a003` smoke of batch 1 ran at 1319 ms/step on an older binary, so the speed values do not compare directly.
+- **Early collapse and recovery (Fig 9), `kept/row` from `chunks@`:**
+
+  Stage 1 is also at 0–1 kept/row while Stage 0 is low. The fourth column gives only the steps where Stage 1 is low (≤4 kept/row) and Stage 0 is up (the Fig-9 shape).
+
+  | cfg | Stage 0 low (≤3 kept/row) | Stage 0 back | Stage 1 low, Stage 0 up | Stage 1 back |
+  |---|---|---:|---|---:|
+  | `s2-n42-a003` (batch 1, `DeltaMlp`) | 10–20 | 30 | 30–70 | 80 |
+  | `s2-n42-a003-mlp` | 0–20 | 30–40 (overshoot 0.444) | 40–60 | 70 |
+  | `s2-n42-a003-mlp-asymdec` | 0–10 | **20** | **20–50** (14 at 60) | 70 |
+  | `s2-n42-a003-mlp-s0enc2` | 10 | 20–40 (0.07 → 0.52) | 20–30 (0 kept) | 40 |
+  | `s2-n42-a03to003-mlp` (`α₀=0.3` here) | 0–10 | 20 | 30 (0 kept), dip 60 (15) | 40–50, 70 |
+
+  - `asymdec` gives the closest Fig-9 shape of batch 2: Stage 0 is active from step 20, and Stage 1 stays at ~1 kept/row for steps 20–50 before it comes back at 70.
+  - `α₀=0.3` with `MlpPredictor` does not keep Stage 0 alive at steps 0–10 (`kept/row 1.1–1.2`). `v3` (`DeltaMlp`, `α₀=0.3`) did. The anneal arm still collapses both stages first, and its Stage-1 collapse is short.
+  - At step 140, every arm is near its targets (`L1/L0 0.22–0.30`, `L2/L1 0.40–0.55`).
+- Boundary eagerness is not measured at 150 steps. The 3230-step `cprobe.txt` of each `-d` leaf measures it.
+
+### Batch-2 screens: staged, waiting for approval
+The queue is in `kaggle/kqueue-b2.txt` and is not pushed. To push it, copy it to `kaggle/kqueue.txt`, then run `./kaggle/kpush.sh`. Each arm runs `screen.sh <cfg> <cfg> 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10`. The two arms of a lane are joined with `;`.
+- gpu lane A: `s2-n42-a003-mlp`, then `s2-n42-a003-mlp-asymdec`.
+- gpu lane B: `s2-n42-a03to003-mlp`, then `s2-n42-a003-mlp-s0enc2`.
+- After `kaggle/kpull.sh`: run `summ.py` and `./cprobe.sh <cfg>-d >> runs/<cfg>-d/cprobe.txt` on flex for the 4 `-d` leaves. Then report valid@2630, valid@3230, the change from `v3` (0.8979), the T4 peak, ms/step, the Fig-9 windows, `word␣│` against lookahead cuts, and the Fig-11 trends.
