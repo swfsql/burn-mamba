@@ -354,3 +354,21 @@ Host: NVIDIA L4 (23,034 MiB), 12 vCPUs, 54 GiB RAM. The whole step (session star
 - **The grant holds for one VM only** (checked: a new session asked again). The Colab rate: 2.73 CU/h for an L4, ~0.08 CU/h for a CPU session, billed for all the time that a VM is assigned, busy or idle.
 - **`runtime.unassign()` from `colab exec` works** (CPU session `unassign-test`, 06:49 UTC). The call returns at once, the `colab exec` ends with rc 0, and the session is gone within 20 s (`colab usage`: 1 assignment left). This is the base of the Colab Drive path (ORIENTATION §4): the VM copies its outputs to Drive and releases itself, and `colab/qpull.py` pulls them later on a CPU session with Drive.
 - `colab exec` streams only the prints of `run_queue_fg.py`, not the output of the queue steps. So the `params.sh` line did not reach `colab/m15-smoke.log`, and `params/` is not in the output archive. The count above is from the smoke `stdout.log` (the same model init).
+
+### m15 step-2 screen (Colab L4, batch `20261217-055124`, session `m15-s2`, no Drive; probe on the VM: `runs/m15-s2-n42-a003-mlp-d/cprobe.txt`)
+Queue `colab/m15-screen-queue.txt`: `screen.sh … 2630 600` with `--max-vram 13800`, then `cprobe.sh` (full validation split, built from the parquet on the VM). The queue took 61.9 min. `qpush.py` downloaded the 258 MB archive and stopped the session. The session cost ~3.0 CU (the balance fell 174.58 → 171.46, with ~0.1 CU of CPU sessions in the same window).
+
+| cfg | params | valid@2630 | **valid@3230** | Δ vs `v3` (0.8979) | max peak (+~140 MiB) | ms/step (L4) |
+|---|---:|---:|---:|---:|---:|---:|
+| `m15-s2-n42-a003-mlp` | 17,811,543 | 0.8929 | **0.7886** | −0.109 | 3834 MB (~3974) | 1130 |
+
+- **Loss.** At 3230 steps, m15 is 0.109 below `v3` and ~0.07 below the `< 1M` leaders at the same horizon (flat `h16-V7u` 0.8602, `s1-r128-q0625-mgr1` 0.8605). It is a diagnostic at 18× the params, not a `< 1M` result.
+- **VRAM and speed.** The peak (~3.97 GB with the context) is the same as in the smoke. The trunk runs at 1130 ms/step from step 500 on.
+- **Early collapse and recovery (Fig 9): present.** Stage 0 holds 1 kept/row at steps 0–20 and comes back at step 30 (0.201). Stage 1 is low at steps 30–50 (`L2/L1` 0.000–0.068, ≤21 kept/row) while Stage 0 is up, and it comes back at step 60 (0.406).
+- **Stage 1 does not reach its target.** Stage 1 overshoots to ~0.8 at steps 90–150, and then it stays at `L2/L1 ≈ 0.69` for the whole run (target 0.5). Stage 0 stays at its target (`L1/L0 0.26–0.28`, ~4.0 ch/chk in the probe). So the total compression is ~5.8×, not 8×. Most Stage-0 cuts are also Stage-1 cuts (`│`) in the probe. `α₁ = 0.01` is too weak to hold Stage 1 at this size.
+- **Boundaries: lookahead, not eager.** The Stage-0 cut falls after the first letter of the next word: `Once upon┆ a t┆im┆e`, `there w│as┆ a little g│irl nam│ed│`, `blue bird│ s┆ang│ a s┆w│eet s┆ong│`, `M│ipralune`, `V│elnorith`, `K│rix│el`. This is the batch-1 drift at `N=4/2` (`l│ittle`, `g│irl`), with `MlpPredictor` and at 18× the params. So capacity alone does not give eager `word␣│` cuts at `N=4/2`, `α₀ = 0.03`.
+- **No in-context merging (Fig 11).** All splits are flat over the mentions:
+  - Synthetic names: Borvexila `s0 = s1 = 2` ×6 (`Borv│ex│ila`), Mipralune `1` ×6, Velnorith `1` ×5, Krixel `2` ×5, Bartholomew `s0 = 1 1 1 2 1 1`, `s1 = 1` ×6. Lily is one chunk.
+  - Validation names: Hurricane and Elizabeth `0` on every mention (the name is inside one chunk from the first mention), Whiskers `2` ×11, Isabella `s0 = 1`, `s1 = 0` ×11, Bullseye `1` (one `2`).
+  - Phrases: order numbers `s0_chunks = 13–14`, `s1_chunks = 7–8` on every line. Blue-bird refrain `s0 = 12` (one 11), `s1 = 6` on every refrain. The first refrain already holds `little blue bird` in one Stage-0 chunk, so this is not learned in context.
+- **Reading.** At 3230 steps, m15 gives the Fig-9 collapse and a much better loss, but not the two other targets: the cuts are lookahead, and there is no in-context merging. At `N=4/2`, `α₀ = 0.03`, the boundary drift does not come from a lack of capacity. The batch-2 arms (`DeltaMlp` → `MlpPredictor`, a 2-layer Stage-0 decoder or encoder, the `α₀` anneal) test the other causes at `< 1M`.

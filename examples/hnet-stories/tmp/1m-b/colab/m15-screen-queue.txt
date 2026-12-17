@@ -1,0 +1,3 @@
+# m15 Mini-Cartesia step 2: 2630 + 600 screen on Colab L4, then the full chunk probe (with the validation split) on the VM.
+# Run: nohup colab/qpush.py m15-s2 colab/m15-screen-queue.txt >> colab/m15-screen.log 2>&1 &
+./screen.sh m15-s2-n42-a003-mlp m15-s2-n42-a003-mlp 2630 600 -- --max-vram 13800 --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10 && ./cprobe.sh m15-s2-n42-a003-mlp-d >> runs/m15-s2-n42-a003-mlp-d/cprobe.txt 2>&1
