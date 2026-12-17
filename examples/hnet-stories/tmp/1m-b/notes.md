@@ -318,6 +318,56 @@ The queue is `kaggle/kqueue-b2.txt`. The CLI push failed with a bare 404 from `S
 - gpu lane B: `s2-n42-a03to003-mlp`, then `s2-n42-a003-mlp-s0enc2`.
 - After `kaggle/kpull.sh`: run `summ.py` and `./cprobe.sh <cfg>-d >> runs/<cfg>-d/cprobe.txt` on flex for the 4 `-d` leaves. Then report valid@2630, valid@3230, the change from `v3` (0.8979), the T4 peak, ms/step, the Fig-9 windows, `word␣│` against lookahead cuts, and the Fig-11 trends.
 
+### Batch-2 results (pulled 2026-12-17, `kaggle/out/20261217-071206` = batch `20261217-043907`, binary `v0.94.0-c083c350`; probes `runs/<cfg>-d/cprobe.txt`, flex)
+Both lanes `done` (04:43 → 06:52 / 06:54 UTC on T4 × 2).
+
+| cfg | params | valid@2630 | **valid@3230** | Δ vs `v3` (0.8979) | max peak (T4) | ms/step (T4, trunk) |
+|---|---:|---:|---:|---:|---:|---:|
+| `s2-n42-a003` (batch 1, `DeltaMlp`) | 996,683 | 1.1534 | 1.0165 | +0.119 | 2237 | 1126 |
+| `s2-n42-a003-mlp` | 980,299 | 1.0967 | **0.9566** | +0.059 | 2285 | 1140 |
+| `s2-n42-a003-mlp-asymdec` | 980,831 | 1.0777 | **0.9371** | +0.039 | 2430 | 1156 |
+| `s2-n42-a003-mlp-s0enc2` | 980,831 | 1.0926 | **0.9467** | +0.049 | 2237 | 1184 |
+| `s2-n42-a03to003-mlp` | 980,299 | 1.1197 | **0.9732** | +0.075 | 2285 | 1169 |
+
+- **Loss.** `MlpPredictor` alone takes `N=4/2`, `α₀=0.03` from 1.0165 to 0.9566 (−0.060, with 16k fewer params). A 2-layer Stage-0 decoder (`asymdec`) gains a further −0.020, and a 2-layer Stage-0 encoder (`s0enc2`) gains −0.010. The `α₀` anneal costs +0.017. All arms are still behind `v3` at 3230 (one seed each).
+- **VRAM.** The highest peak is 2430 MB (~2570 MB with the context). All arms are far below 3600 MiB.
+- **Early collapse and recovery (Fig 9), T4 trunks, `kept/row` from `chunks@` (Stage 0 / Stage 1):**
+
+  | cfg | Stage 0 low | Stage 0 back | Stage 1 low, Stage 0 up | Stage 1 back |
+  |---|---|---:|---|---:|
+  | `mlp` | 0–30 (≤3.8) | 40 | 40–50 (≤1.8) | 60 |
+  | `asymdec` | 0–10 (2.0) | 20 | 20–30 (≤1) | 40 |
+  | `s0enc2` | 10 (3.0), partial at 20–30 (83) | 40 | **20–50** (≤8.4) | 60 |
+  | `a03to003` | 0–10 | 20 (overshoot 418) | 30–50 (≤2.5), after a short return at 20 | 60 |
+
+  From ~step 600 on, all arms hold their targets (`L1/L0 0.23–0.28`, `L2/L1 0.42–0.54`). The anneal arm logs `α₀ = 0.2629` at step 590, `0.0721` at 1190 and `0.0300` from 1500 on (the cosine values).
+- **Boundaries: no lookahead with `MlpPredictor`, but the cut falls before the space, not after it.** Classes of the cuts in the 14 probe texts (`bclass.py <cprobe.txt>`, `--s1` for the Stage-1 cuts only). Eager = `word␣│` (the cut follows a space), pre-space = `word│␣` (the cut follows the last letter), lookahead = `␣w│ord` (the cut follows the first letter of a word).
+
+  | run | Stage-1 eager | Stage-1 pre-space | Stage-1 lookahead | Stage-1 mid-word | Stage-0 lookahead |
+  |---|---:|---:|---:|---:|---:|
+  | `v3` (`N=2/2`, `DeltaMlp`, `α₀=0.3`) | **67.9%** | 18.2% | 0.1% | 10.5% | 3.0% |
+  | `s2-n42-a003` (`DeltaMlp`) | 1.6% | 16.6% | **47.3%** | 33.8% | 32.9% |
+  | `mlp` | 0.0% | 69.6% | 12.0% | 11.1% | 9.5% |
+  | `asymdec` | 0.0% | 60.5% | 0.6% | 31.4% | 5.5% |
+  | `s0enc2` | 0.0% | **80.5%** | **0.0%** | 10.4% | 3.3% |
+  | `a03to003` | 0.7% | 70.7% | 0.0% | 21.4% | 8.1% |
+  | m15 (17.8M, `MlpPredictor`) | 0.0% | 42.2% | 25.5% | 25.0% | 37.7% |
+
+  - `DeltaMlp` (the `x̂ₜ − x̂ₜ₋₁` term) causes the lookahead drift at `N=4/2`: Stage-1 lookahead falls from 47.3% to 0–12% with `MlpPredictor`.
+  - With `MlpPredictor`, the cuts fall on word ends, and the space opens the next chunk (`␣word`, as in GPT-2 tokens): `a time┆,┆ there w│as`, `a shiny┆ blue┆ ball`, `the little blue bird sang│ a sweet so┆ng`. There are no `word␣│` cuts at all (0–0.7%). A pre-space cut does not wait for the space, so it is not a lookahead cut. It is one char away from the Cartesia `word␣` form.
+  - `s0enc2` gives the cleanest word cuts (80.5% pre-space, 0% lookahead, 10.4% mid-word). `asymdec` has the most mid-word cuts (31.4%).
+  - The 17.8M m15, also with `MlpPredictor`, has 25.5% Stage-1 lookahead. So `MlpPredictor` alone does not remove the lookahead at a larger size (m15 also has other changes: `lrm`, widths, 4-layer stages).
+  - Many chunks hold several words (`a little girl nam┆ed│`, `the little blue bird sang│`). This is the `N=4/2` slack at work.
+- **In-context merging (Fig 11): none clear.** Most per-mention splits are flat or alternate. Two weak hints, one seed each:
+  - `asymdec`: Mipralune `s0_splits = 1 1 0 0 0 0` (the name is one Stage-0 chunk from mention 3 on). Order numbers `s1_chunks = 13 → 10 10 11 11 10 10 10` (fewer Stage-1 chunks after line 1).
+  - `s0enc2`: the blue-bird refrain `s1_chunks = 3 → 2` from refrain 2 on (but `s0_chunks` is only 3–5 per 59-char refrain, so this text is coarse from the start).
+  - The others: `mlp` Borvexila `s0 = 1 2 1 2 1 2`, Bartholomew `2 2 1 3 1 4`, order numbers `s1 = 6 7 5 5 6 5 5 6`, refrain `s1 = 2 → 3–4`. `a03to003` keeps 0 splits on almost all names (whole-name chunks from the first mention), so there is nothing to merge. Validation names (Hurricane, Elizabeth, Whiskers, Isabella, Bullseye) are flat in all arms.
+- **Reading.**
+  - The batch-2 goal (eager `word␣│` at `N=4/2`, `α₀=0.03`) is half met. The lookahead drift is gone with `MlpPredictor` (with a 2-layer Stage-0 encoder or the anneal, Stage-1 lookahead is 0%), but the cuts are `word│␣`, not `word␣│`.
+  - Fig 9 holds in all arms. `s0enc2` has the longest Stage-1-only collapse (steps 20–50).
+  - The best loss is `asymdec` (0.9371), and the cleanest word cuts are `s0enc2`.
+  - Next candidates: `asymdec` + `s0enc2` together (`enc=2/1 dec=2/1`, paid from Main), and a look at why the unary router prefers `word│␣` to `word␣│` in `End` mode.
+
 ## Mini-Cartesia `m15` diagnostic (~15M, Colab): step 1 smoke, planned (Claude Opus 5.5)
 
 **Purpose.** A 2-stage H-Net at ~15M params (budget `< 20M` params, `< 14 GiB` process VRAM), shaped like Cartesia Part 1: 4-layer outer stages and a wide Main with a SwiGLU MLP. It checks whether the Fig-9 and Fig-11 behaviors appear when capacity is not the limit. It uses the same cased TinyStories buckets (`1024..4160`, `bchars=7450`), so its `valid` bits compare directly with the `< 1M` runs. It is a diagnostic, not a `< 1M` candidate.
