@@ -56,6 +56,16 @@ pub struct HNetStoriesConfig {
     /// `ratio_weight` when present.
     #[config(default = "None")]
     pub ratio_weights: Option<Vec<f64>>,
+    /// Optional per-stage ratio loss weights at the end of the anneal (see
+    /// `ratio_anneal_steps`). `None` keeps the weights constant.
+    #[config(default = "None")]
+    pub ratio_weights_end: Option<Vec<f64>>,
+    /// `[start, end)`: the training steps of the cosine anneal from the ratio
+    /// loss weights to `ratio_weights_end`. Before `start` the weights are
+    /// the start weights. From `end` on they are `ratio_weights_end`. It must
+    /// be present when `ratio_weights_end` is present.
+    #[config(default = "None")]
+    pub ratio_anneal_steps: Option<Vec<usize>>,
     /// Optional SOMBRERO-style next-character surprisal auxiliary loss weight
     /// on stage 0 (`0.0` disables it).
     #[config(default = 0.0)]

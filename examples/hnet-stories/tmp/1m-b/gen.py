@@ -16,6 +16,9 @@ Supports all current burn-stack H-Net & Mamba-3 fields:
 - mgr_depth: 0 | 1 (apply MultiGateResidualConfig::depth_init_bias(L))
 - mgr_pvl: 0 | 1 (per_virtual_layer on MultiGate)
 - sng / mng: ngroups per stage / main
+- alphas_end + anneal=<start>:<end>: cosine anneal of the per-stage ratio
+  weights from `alphas` to `alphas_end` over those training steps (both keys
+  or none; the JSON keys are written only when set)
 """
 import json
 import math
@@ -41,6 +44,8 @@ DEFAULTS = dict(
     rf=1.0, rr=2.0, trap="HorizontalCarryOver", bias=1, onorm=1, mlpmul=32,
     # network & H-Net recipe
     tie=0, start=2, init="ref", alpha=0.3, alphas="", cab=0.0, lrm="auto", cmult=32, smooth=64,
+    # ratio-weight cosine anneal: alphas -> alphas_end over steps anneal=<start>:<end>
+    alphas_end="", anneal="",
     # training
     bs=10, seq=1024, lr=4e-3, warm=128, stages="4630:1e-3,8000-12000:5e-4",
     wd=0.1, muon=1,
@@ -191,6 +196,14 @@ def model(a):
         "std": 0.02, "zero_bias": True, "residual_paths": [], "residual_depth": None
     }
     ratio_weights = per_stage(a, "alphas", float) if str(a["alphas"]) else None
+    anneal = {}
+    if str(a["alphas_end"]) or str(a["anneal"]):
+        if not (str(a["alphas_end"]) and str(a["anneal"]) and ratio_weights):
+            sys.exit("alphas_end= and anneal=<start>:<end> need each other and alphas=")
+        steps = [int(v) for v in str(a["anneal"]).split(":")]
+        if len(steps) != 2 or steps[0] >= steps[1]:
+            sys.exit(f"anneal={a['anneal']}: needs <start>:<end> with start < end")
+        anneal = {"ratio_weights_end": per_stage(a, "alphas_end", float), "ratio_anneal_steps": steps}
     return {
         "model": {
             "shape": {
@@ -217,6 +230,7 @@ def model(a):
         "ratio_targets": targets,
         "ratio_weight": a["alpha"],
         "ratio_weights": ratio_weights,
+        **anneal,
         "cab_weight": float(a["cab"]),
         "lr_multipliers": lrm,
     }

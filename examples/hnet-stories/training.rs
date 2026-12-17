@@ -43,7 +43,7 @@ pub fn train(
     model_config: HNetStoriesConfig,
     training_device: Device,
     app_args: &AppArgs,
-    settings: Settings,
+    mut settings: Settings,
     flags: &TrainingStepFlags,
 ) {
     training_device.seed(config.training.seed);
@@ -55,6 +55,9 @@ pub fn train(
         print!("{}", muon_plan.describe(&net));
     }
     let (optim, progress) = app_args.load_or_save_optim(config.training.optimizer.init(&muon_plan));
+    // The window count of `train_epochs` starts at 0 in each call. A resumed
+    // run adds its steps to it, so that the ratio-weight anneal continues.
+    settings.step_offset = progress.training_step as u64;
 
     let (dataloader_train, dataloader_valid) =
         dataloaders_for(&config, &training_device, &progress, PackLayout::default());
@@ -90,8 +93,14 @@ pub struct Settings {
     pub chunk_log: usize,
     /// `Nˢ` of each stage.
     pub ratio_targets: Vec<f64>,
-    /// Per-stage ratio loss weights `[α⁰, …]`.
+    /// Per-stage ratio loss weights `[α⁰, …]`. With `ratio_anneal`, these
+    /// are the weights at the start of the anneal.
     pub ratio_weights: Vec<f64>,
+    /// The optional cosine anneal of the ratio loss weights.
+    pub ratio_anneal: Option<RatioAnneal>,
+    /// The training step of window 0 of this `train_epochs` call: `0` for a
+    /// new run, the saved step count for a resumed run.
+    pub step_offset: u64,
     /// Optional SOMBRERO-style next-character surprisal auxiliary loss weight on stage 0.
     pub cab_weight: f64,
     /// `λˢ` of each stage, then of the main stack.
@@ -112,6 +121,18 @@ impl Settings {
             }
             None => vec![config.ratio_weight; n_stages],
         };
+        let ratio_anneal = match (&config.ratio_weights_end, &config.ratio_anneal_steps) {
+            (None, None) => None,
+            (Some(end_weights), Some(steps)) => {
+                assert_eq!(end_weights.len(), n_stages, "one end ratio weight per stage");
+                let &[start, end] = steps.as_slice() else {
+                    panic!("ratio_anneal_steps must be [start, end]");
+                };
+                assert!(start < end, "ratio_anneal_steps must have start < end");
+                Some(RatioAnneal { end_weights: end_weights.clone(), start: start as u64, end: end as u64 })
+            }
+            _ => panic!("set ratio_weights_end and ratio_anneal_steps together"),
+        };
         let mut blocks = config.model.stage_blocks.iter().chain([&config.model.main_block]);
         assert!(
             blocks.all(|block| matches!(block, MambaBlockConfig::Mamba3(_))),
@@ -125,6 +146,8 @@ impl Settings {
             chunk_log: cli.chunk_log,
             ratio_targets: config.ratio_targets.clone(),
             ratio_weights,
+            ratio_anneal,
+            step_offset: 0,
             cab_weight: config.cab_weight,
             lr_multipliers: config.lr_multipliers.clone(),
         }
@@ -181,21 +204,62 @@ impl Settings {
         (lm::lm_output(logits, inputs, targets, &scored), caches, routing, cab_loss)
     }
 
-    /// `Σₛ αˢ · L_ratioˢ`, `[1]`.
-    fn ratio_loss(&self, routing: &[Routing]) -> Tensor<1> {
+    /// `αˢ` of each stage at training step `step`. With no anneal, or with no
+    /// step (a validation), the start weights.
+    pub fn ratio_weights_at(&self, step: Option<u64>) -> Vec<f64> {
+        match (&self.ratio_anneal, step) {
+            (Some(anneal), Some(step)) => anneal.weights(&self.ratio_weights, step),
+            _ => self.ratio_weights.clone(),
+        }
+    }
+
+    /// `Σₛ αˢ · L_ratioˢ`, `[1]`, with the weights `weights`.
+    fn ratio_loss(&self, routing: &[Routing], weights: &[f64]) -> Tensor<1> {
         routing
             .iter()
             .zip(&self.ratio_targets)
-            .zip(&self.ratio_weights)
+            .zip(weights)
             .map(|((r, &target), &weight)| r.ratio_loss(target) * weight)
             .reduce(|a, b| a + b)
             .expect("an H-Net of this example has at least one stage")
     }
 }
 
+/// A cosine anneal of the ratio loss weights over the training steps
+/// `[start, end)`.
+///
+/// ```text
+///   u = (step − start) / (end − start), clamped to [0, 1]
+///   αˢ(step) = αˢ_end + (αˢ_start − αˢ_end) · ½ (1 + cos(π u))
+/// ```
+///
+/// The step is the step count of the run (see [`Settings::step_offset`]).
+/// It is the step of the LR schedule when no frontier gate stops a run early.
+/// A gate that skips steps puts the anneal behind the schedule by that count.
+#[derive(Clone, Debug)]
+pub struct RatioAnneal {
+    /// `αˢ_end` of each stage.
+    pub end_weights: Vec<f64>,
+    /// The first step of the anneal.
+    pub start: u64,
+    /// The step from which the weights are `end_weights`.
+    pub end: u64,
+}
+
+impl RatioAnneal {
+    /// The weight of each stage at `step`, from the start weights
+    /// `start_weights`.
+    pub fn weights(&self, start_weights: &[f64], step: u64) -> Vec<f64> {
+        let u = (step.saturating_sub(self.start) as f64 / (self.end - self.start) as f64).min(1.0);
+        let keep = 0.5 * (1.0 + (std::f64::consts::PI * u).cos());
+        start_weights.iter().zip(&self.end_weights).map(|(&a, &b)| b + (a - b) * keep).collect()
+    }
+}
+
 /// Print the kept ratio `F` of each stage (the share of kept positions),
-/// against its target `1/Nˢ`, plus mean kept positions per story.
-fn log_chunks(window: u64, routing: &[Routing], targets: &[f64]) {
+/// against its target `1/Nˢ`, plus mean kept positions per story. With an
+/// anneal, also print the ratio loss weights `α` of this step.
+fn log_chunks(window: u64, routing: &[Routing], targets: &[f64], weights: Option<&[f64]>) {
     let stages: Vec<String> = routing
         .iter()
         .zip(targets)
@@ -214,7 +278,14 @@ fn log_chunks(window: u64, routing: &[Routing], targets: &[f64]) {
             )
         })
         .collect();
-    println!("chunks@{window}: {}", stages.join(", "));
+    let alphas = match weights {
+        Some(ws) => {
+            let ws: Vec<String> = ws.iter().map(|w| format!("{w:.4}")).collect();
+            format!(", α = [{}]", ws.join(", "))
+        }
+        None => String::new(),
+    };
+    println!("chunks@{window}: {}{alphas}", stages.join(", "));
 }
 
 impl LmExample for Settings {
@@ -236,13 +307,15 @@ impl LmExample for Settings {
         window: Option<u64>,
     ) -> LmWindow<Caches> {
         let (output, caches, routing, cab_loss) = self.forward_lm(net, batch, caches);
+        let weights = self.ratio_weights_at(window.map(|w| self.step_offset + w));
         if let Some(w) = window
             && self.chunk_log > 0
             && w % self.chunk_log as u64 == 0
         {
-            log_chunks(w, &routing, &self.ratio_targets);
+            let annealed = self.ratio_anneal.is_some().then_some(weights.as_slice());
+            log_chunks(w, &routing, &self.ratio_targets, annealed);
         }
-        let mut extra = self.ratio_loss(&routing);
+        let mut extra = self.ratio_loss(&routing, &weights);
         if let Some(cab) = cab_loss {
             extra = extra + cab;
         }

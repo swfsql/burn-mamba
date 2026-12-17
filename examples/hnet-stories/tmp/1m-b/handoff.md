@@ -29,7 +29,8 @@ In Cartesia's actual `in-context.md` / `in-context.jsonl` (`Here ┆is │the �
    - Meanwhile, our `--context-use` probe proved the *full model* DOES strongly recall repeated names (`letters` gain `+0.84` bits!), meaning **`Main` remembers the name, while `Encoder₀` is too shallow to do full associative recall on its own**!
    - **Experiment A1 (no code change, immediate on Colab L4 / Kaggle)**: Asymmetric Stage-0 (`enc=2` real layers or `eV=4` with untied `InProjTail`, `r=96`, `2` quat blocks, leaner `dec` `dV=2`, `Main mL=2 mV=6`) — spend real depth on `Encoder₀` specifically so `Encoder₀` can form multi-layer induction heads! (Watch VRAM `< 3550 MB`!)
    - **Experiment A2 (small `burn-stack` change — Cartesia-inspired sliding-window attention / local attention layer in `Encoder₀` or `Encoder₁`)**: Remember Cartesia Part 2 explicitly puts **attention layers inside the outer stages** (Mamba + SWA), because attention does 1-step exact associative lookup over recent tokens (`"I saw Borvexila 40 chars ago"`), whereas a 1-real-layer SSM needs 2–3 untied layers to approximate an induction head! Adding a tiny causal RoPE/linear/sliding-window attention block (or 1 attention head in `Encoder₀`, ~16–32k params!) could be the exact unlock for Fig-11!
-   - **Experiment A3 (surprisal / causal feedback from `Decoder₀` at `t-1` → `Router₀` at `t`)**: Note that at step `t`, `Decoder₀(t-1)`'s hidden state (or predicted entropy / surprisal of `x_t` given `x_{<t}`!) is **100% causal** — it already incorporates `Main`'s memory of `"Borvexila"`! Feeding `sg(decoder_out[t-1])` (stop-grad or small projection) or `surprisal(x_t | x_{<t})` into `Router₀(t)` would let `Router₀` *directly know* when `Main` already predicted `"orvexila"` with near-0 bits of surprisal — making in-context merging almost automatic! (Check `forward == step` parity carefully if implemented!)
+   - **A2 status: not possible yet.** The `hybrid` (attention / SWA) block is not implemented. Batch 2 stays pure Mamba-3 + H-Net.
+   - *(Track A3, `Decoder₀(t-1)` / surprisal → `Router₀(t)`, is removed: it makes `Router₀` depend on the decoder output of the previous position, which breaks the sequence-parallel `forward` of training.)*
 
 ### Track B — Pushing Goal (1) Even Further Below `0.7169` (Beats Old LH-Net on 2-Seed Mean Too!)
 1. **Mixed-algebra state subspaces in `Mamba3Config`** (e.g. `[rotor4d_blocks, quat4d_blocks, complex2d_pairs]` + remainder `Real1D`, zero-sized skipped):
@@ -47,7 +48,7 @@ In Cartesia's actual `in-context.md` / `in-context.jsonl` (`Here ┆is │the �
 ## 3. Execution Order for Kaggle + Colab (Local GPU is Busy)
 
 1. **Colab L4** (`175.28` CU remaining; remember foreground `colab exec --timeout 0` with 60s heartbeats, Python parquet download, 4 MB chunk uploads, and `colab stop` when done!):
-   - Fast 3230-step screens (~35–40 min each on L4!) for Track A (`A1` heavy `Encoder₀`, `A2` SWA/attention in `Encoder₀`, or `A3` causal `Decoder₀(t-1)` feedback into `Router₀`) + Track B (`s1` VRAM-headroom / mixed-algebra upgrades).
+   - Fast 3230-step screens (~35–40 min each on L4!) for Track A (`A1` heavy `Encoder₀`; `A2` waits for `hybrid`) + Track B (`s1` VRAM-headroom / mixed-algebra upgrades).
    - Immediately check `--chunk-probe` at 3230 — if a Track A arm shows **clear Stage-0 monotonic drop in splits across occurrences #1 → #5 on `Borvexila`/`Mipralune`** while staying 100% eager `word␣│`, extend it to `5630 → 9600 → 14400`!
 2. **Kaggle `T4 × 2`** (`swfsql/hnet-1m-b-runner`, 2 GPUs in parallel):
    - Use for long 2-seed confirmations (`0 → 14400`, ~6.5h/GPU) of the winning Track A (2-stage Fig-11 champion) and Track B (1-stage val champion).

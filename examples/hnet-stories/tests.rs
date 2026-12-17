@@ -7,7 +7,7 @@ use crate::inference::{
     PhraseUnits, ProbeRouting, phrase_units, repeated_names, show_chunks, valid_probe_picks, word_occurrences,
 };
 use crate::model::{HNetStoriesConfig, model_config};
-use crate::training::Settings;
+use crate::training::{RatioAnneal, Settings};
 use burn::config::{Config, config_to_json};
 use burn::module::Module;
 use burn_mamba::prelude::{Mamba3Config, MambaBlockConfig, MambaHNetVocabNet, MambaHNetVocabNetConfig, MambaScanOptions};
@@ -58,6 +58,8 @@ fn tiny_settings(n_stages: usize) -> Settings {
         chunk_log: 0,
         ratio_targets: vec![4.0; n_stages],
         ratio_weights: vec![0.3; n_stages],
+        ratio_anneal: None,
+        step_offset: 0,
         cab_weight: 0.0,
         lr_multipliers: vec![1.0; n_stages + 1],
     }
@@ -105,6 +107,39 @@ fn json_round_trip(config: &HNetStoriesConfig) -> HNetStoriesConfig {
     let parsed = HNetStoriesConfig::load_binary(json.as_bytes()).expect("config JSON must parse");
     assert_eq!(config_to_json(&parsed), json);
     parsed
+}
+
+/// A config JSON with no ratio-anneal keys (the schema before the anneal)
+/// loads with no anneal.
+#[test]
+fn config_json_without_anneal_keys_loads_with_no_anneal() {
+    let config = model_config(&parse_model_flags(&["--stages", "2"]));
+    let json = config_to_json(&config);
+    let old: String = json
+        .lines()
+        .filter(|line| !line.contains("\"ratio_weights_end\"") && !line.contains("\"ratio_anneal_steps\""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_ne!(old, json, "the JSON must hold the anneal keys before the filter");
+    let parsed = HNetStoriesConfig::load_binary(old.as_bytes()).expect("an old config JSON must parse");
+    assert!(parsed.ratio_weights_end.is_none());
+    assert!(parsed.ratio_anneal_steps.is_none());
+}
+
+/// The cosine anneal holds the start weights up to `start`, is at the mean
+/// halfway, and holds the end weights from `end` on.
+#[test]
+fn ratio_anneal_is_cosine_from_start_to_end_weights() {
+    let anneal = RatioAnneal { end_weights: vec![0.03, 0.01], start: 300, end: 1500 };
+    let start = [0.3, 0.01];
+    let close = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12);
+    assert!(close(&anneal.weights(&start, 0), &start));
+    assert!(close(&anneal.weights(&start, 300), &start));
+    assert!(close(&anneal.weights(&start, 900), &[0.165, 0.01]));
+    assert!(close(&anneal.weights(&start, 1500), &[0.03, 0.01]));
+    assert!(close(&anneal.weights(&start, 5000), &[0.03, 0.01]));
+    let w = anneal.weights(&start, 600)[0];
+    assert!(w < 0.3 && w > 0.165, "{w}");
 }
 
 /// Default CLI flags keep 1 stage, `Start` mode, `Cosine` router, and disabled
