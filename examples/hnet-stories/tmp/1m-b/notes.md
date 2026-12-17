@@ -240,6 +240,20 @@ Binary `v0.94.0-0b128751` (clean build of commit `0b128751`). A 4th arm keeps th
 - **Lookahead drift at `N=4/2`.** `v3` (`N=2/2`) kept 100% eager `word␣│` chunks. With a 4-char Stage-0 target, the cuts land after the first letter of the next word: `l│ittle`, `g│irl`, `n│amed`, `B│orvexila`, `o│rder` (all 3 `N=4/2` arms). `N=3/2` drifts in part (`The│ ord┆er`, `B│orve┆xi│la`). This matches the earlier diagnosis (ORIENTATION §1): a tiny Stage-0 decoder makes a lookahead cut cheaper than an eager one. Longer chunks make it worse.
 - **No in-context merging.** The per-mention splits are flat or alternate. The `s2-n42-a01` Borvexila pattern `s0 = 0 1 0 1 0 1` is not merging. The 0-split mentions sit mid-sentence inside one coarse lookahead chunk (`n│amed Borvexila. ┆`), and the 1-split mentions start a sentence (`B│orvexila`). The validation names (Hurricane, Elizabeth, Whiskers, Isabella, Bullseye) also show no downward trend in any arm.
 - **No phrase collapse.** Stage-1 chunks per order-number line: `a003` 5 → 8, `a01` 9 → 8 (flat), `n42-beefmain` 7 → 9, `n32-beefmain` 7 → 9. Blue-bird refrain: `n42-beefmain` keeps 4–5 Stage-1 chunks per 59-char refrain (~10 ch/chk) from the first refrain on, so it is coarse everywhere, not learned in context. `a01` rises 7 → 10.
+- **`v3` at the same horizon** (its 3230 leaf, upgraded probe in `runs/s2-heavy-s0-v3-d/cprobe-b1.txt`):
+  - **Early curve.** `v3` has no Stage-0 collapse: `L1/L0` goes 0.022 → 0.159 → 0.686 (overshoot) at steps 0–20. Its Stage-1 dip is short and shallow: `L2/L1 = 0.020` (8.7 kept/row) at step 40, back to 0.544 at step 60. The batch-1 arms collapse both stages to ~1 kept/row for 20–40 steps, so they show the Fig-9 collapse more strongly than `v3`.
+  - **Boundaries.** `v3` at 3230 is eager on Stage 1 (`The │`, `for │`, `upon │`, `the │`), with sub-word Stage-0 cuts (`li┆tt┆le┆ │`). The batch-1 `N=4/2` arms are lookahead at the same step.
+  - **Merging.** `v3` at 3230 has no Fig-11 trend either, the same as at 14400. Its Stage-1 splits stay flat: Borvexila `2 2 2 2 1 1`, Bartholomew `1 0 1 0 0 0`, Whiskers and Bullseye 0 on every mention. Its phrases do not collapse: order numbers `s1 = 13 → 15`, refrain `13 → 14`. So no arm, `v3` included, shows Fig 11 at this horizon.
+  - **Gap over the trunk** (train bits on the same batches, seed 0, `arm − v3`, at steps 656 / 984 / 1312 / 1640 / 1968 / 2296 / 2624):
+
+    | cfg | 656 | 984 | 1312 | 1640 | 1968 | 2296 | 2624 |
+    |---|---:|---:|---:|---:|---:|---:|---:|
+    | `s2-n42-a003` | +0.047 | +0.061 | +0.075 | +0.093 | +0.093 | +0.102 | +0.109 |
+    | `s2-n42-a01` | +0.047 | +0.061 | +0.074 | +0.086 | +0.093 | +0.104 | +0.105 |
+    | `s2-n42-a003-beefmain` | +0.035 | +0.051 | +0.066 | +0.078 | +0.083 | +0.094 | +0.100 |
+    | `s2-n32-a003-beefmain` | +0.036 | +0.048 | +0.055 | +0.059 | +0.058 | +0.066 | +0.066 |
+
+    In this constant-LR trunk (`4e-3`), the `N=4/2` gap grows, and the `N=3/2` gap levels off at ~0.06 from step ~1600. These are single training rows, so each value is noisy. The later LR steps can change the gap: `v3` itself went from +0.037 behind the 1-stage leader at 3230 to +0.016 at 14400.
 - **Reading.** At 3230 steps, 8× total compression is ~0.11 bits behind `v3`. The 3230 gap does not decide the long-run score: these arms have only ~2.6k trunk steps. The lookahead drift at `N=4/2` is the open problem for Goal 2: Fig 11 needs eager `word␣│` boundaries. The coarser chunks hold whole names, but only because they are coarse, not from in-context merging.
 
 ### GPU hosts for a queue (one queue format, three hosts)
