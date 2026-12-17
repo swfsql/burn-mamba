@@ -28,7 +28,9 @@ A test fails first, before the change that it checks. A change of a signature ca
 
 ## Coverage gate
 
-`scripts/check.sh` runs `../burn-stack/scripts/coverage.py` on this crate. The script gives the line, branch and condition coverage of `src/` by the lib tests. A box without that script, `cargo-llvm-cov` or the nightly toolchain skips it with a note. When nightly has no `llvm-tools-preview`, the run installs it.
+Run coverage only when the user asks for it. The step is slow and takes much disk space.
+
+`scripts/check.sh --coverage` runs `../burn-stack/scripts/coverage.py` on this crate. `scripts/check.sh` skips it by default. `--coverage-base` also turns it on. The script gives the line, branch and condition coverage of `src/` by the lib tests. A box without that script, `cargo-llvm-cov` or the nightly toolchain skips it with a note. When nightly has no `llvm-tools-preview`, the run installs it.
 
 The "Coverage gate" section of `../burn-stack/docs/agents/testing.md` gives the rules of a coverage gate. From the root of this repo, save the report of a commit base with `python3 ../burn-stack/scripts/coverage.py . --revision BASE --save tmp/<ticket>/coverage-base.json`. A commit has no `[patch]`, so a commit base builds against its pin. After the change, run `./scripts/check.sh --coverage-base tmp/<ticket>/coverage-base.json`.
 
