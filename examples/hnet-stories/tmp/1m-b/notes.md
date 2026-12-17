@@ -467,9 +467,9 @@ All 4 arms finished (rc 0), with no `VRAM LIMIT`.
   - `enc2dec2` collapses both stages together and brings both back at step 30. In this smoke there is no Stage-1-only window. The T4 trunk logs every 10 steps, so it will show if this holds.
   - At steps 130–140, all arms are near their targets.
 
-### Batch-3 Kaggle queue (`kaggle/kqueue-b3.txt`, copied to `kaggle/kqueue.txt`; not pushed: waiting for review)
+### Batch-3 Kaggle queue (`kaggle/kqueue-b3.txt`; batch `20261217-094403`, kernel version 6, pushed 09:44 UTC after review)
+The CLI push failed again with a 404 from `SaveKernel`, so `kpush.sh` pushed through the REST fallback. The kernel was `RUNNING` at 09:49 and still at 09:52 UTC (so no step failed at its start). Expected end: ~14:40 UTC (Lane A).
 `python3 qsrc.py kaggle/kqueue.txt` lists one source run: `s2-n42-a003-mlp-asymdec` (the 2630-step trunk, its LR chain holds the `4630 / 8000–12000` protocol). No new run name is in `runs/`. The lanes take the next free line, so line 1 holds one GPU and lines 2–5 run in order on the other.
 - Line 1 (~4.7 h at the T4 `asymdec` 1156 ms/step: 14,370 steps): `extend.sh` `asymdec → -5630` (`2000 1000`) `&& -5630 → -9600` (`3370 1600`) `&& -9600 → -14400` (`4000 2400`), with `--profile 500 --chunk-log 50`. This is the `s2-heavy-s0-v3` step ladder.
 - Lines 2–5 (4 × ~65 min ≈ 4.3 h): `screen.sh <cfg> <cfg> 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10` for `enc2dec2`, `n32`, `s1enc2`, `s0mlp`.
-- After the review: `./kaggle/kpush.sh` (it falls back to `push_rest.py` on a `SaveKernel` 404), then record the batch timestamp here.
 - After `kaggle/kpull.sh`: `summ.py`, `./cprobe.sh <run> >> runs/<run>/cprobe.txt` and `bclass.py` (plus `--s1`) on the 7 `-d` leaves (`asymdec-{5630,9600,14400}-d` and the 4 Lane-B leaves). Compare the `asymdec` ladder with `v3` (`3230 / 5630 / 9600 / 14400`), and the Lane-B leaves with `asymdec` (0.9371 at 3230).
