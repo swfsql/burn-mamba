@@ -326,12 +326,10 @@ The queue is `kaggle/kqueue-b2.txt`. The CLI push failed with a bare 404 from `S
 
 **Config `cfg/m15-s2-n42-a003-mlp`** (`args.txt`):
 
-`S=2 d=160/256 enc=4/3 dec=4/3 eV=0/0 dV=0/0 r=64/64 p=32/32 e=2/2 srot=Quaternion4D srf=0.0625/0.0625 smlp=0/0 md=512 mL=4 mV=0 mr=64 mp=32 me=2 mrot=Quaternion4D mrf=0.0625 mmlp=1024 mmgr=4 mgr_depth=1 rmode=End rkind=MlpPredictor N=4/2 alphas=0.03/0.01 gd=1 wproj=1 ismooth=1 fstart=1 init=burn lr=1.5e-3 warm=256 lrm=auto stages=4630:4e-4,8000-12000:2e-4 wd=0.1 muon=1 buckets=1024,1536,2048,3072,4160 bchars=7450`
+`S=2 d=160/256 enc=4/3 dec=4/3 eV=0/0 dV=0/0 r=64/64 p=32/32 e=2/2 srot=Quaternion4D srf=0.0625/0.0625 smlp=0/0 md=512 mL=4 mV=0 mr=64 mp=32 me=2 mrot=Quaternion4D mrf=0.0625 mmlp=1024 mmgr=4 mgr_depth=1 rmode=End rkind=MlpPredictor N=4/2 alphas=0.03/0.01 gd=1 wproj=1 ismooth=1 fstart=1 init=burn lr=1.5e-3 warm=256 lrm=1.5/1.2/1.0 start=4 stages=4630:4e-4,8000-12000:2e-4 wd=0.1 muon=1 buckets=1024,1536,2048,3072,4160 bchars=7450`
 
 - Estimate (arithmetic, not measured): Main ~13M (4 × (Mamba-3 ~1.7M + SwiGLU ~1.6M)), Stage 1 ~2.6M, Stage 0 ~1.4M, total ~17.5M. Colab measures the true count (`params.sh`, not run on this host).
-- Two values come from defaults, not from the `< 1M` family. Check them before the 3230-step screen:
-  - `lrm=auto` gives `λ = [5.06, 2.0, 1.0]`, so Stage 0 trains at ~7.6e-3 at the trunk LR. The `< 1M` family uses `lrm=1.2/1.1/1.0`.
-  - `start` is the `gen.py` default 2. The `< 1M` family uses `start=4`.
+- Review fixes (before the smoke): `lrm=1.5/1.2/1.0`, not `auto`. `auto` gives `λ = [5.06, 2.0, 1.0]`, so Stage 0 would train at ~7.6e-3. With 1.5, Stage 0 trains at 2.25e-3. `start=4`, as in the `< 1M` family (the `gen.py` default is 2).
 
 **Step-1 queue `colab/m15-smoke-queue.txt`** (one line): `PARAMS_TIMEOUT=30 ./params.sh m15-s2-n42-a003-mlp`, then `SMOKE_MOVE_WEIGHTS=/content/smoke-weights ./smoke.sh m15-s2-n42-a003-mlp 100 -- --max-vram 13800 --vram-cleanup-every 1 --grad-checkpointing --ssd-path recalc --ssd-chunk-len 32 --profile 50 --chunk-log 10`. No source runs, no extra corpus caches (`qsrc.py`).
 

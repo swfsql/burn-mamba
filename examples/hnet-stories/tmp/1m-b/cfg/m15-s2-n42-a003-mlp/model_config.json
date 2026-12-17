@@ -100,7 +100,7 @@
       "pad_vocab_size_multiple": 1,
       "missing_lm_head": false,
       "head_init": null,
-      "n_start_embeddings": 2,
+      "n_start_embeddings": 4,
       "force_end_on_start": true
     },
     "stage_blocks": [
@@ -210,8 +210,8 @@
   ],
   "cab_weight": 0.0,
   "lr_multipliers": [
-    5.059644256269407,
-    2.0,
+    1.5,
+    1.2,
     1.0
   ]
 }
