@@ -2,7 +2,7 @@
 """Run a queue file (kaggle/kqueue.txt style, see qsrc.py) on one Colab GPU
 VM, then merge its new runs here.
 
-usage: colab/qpush.py [--drive] <session> <queue-file>
+usage: colab/qpush.py [--drive] [--keep] <session> <queue-file>
 
 A foreground script: launch it in the background on this host (nohup … &),
 because it holds the `colab exec` of the whole queue. The session must exist
@@ -23,7 +23,12 @@ goes on with no Drive cache. The steps:
    kaggle/kpull.sh does.
 5. It stops the session if the outputs are safe: downloaded, or copied to
    Drive (`DRIVE_COPY=`). Else the session stays up, so that the outputs are
-   not lost: download them, then `colab stop -s <session>`.
+   not lost: download them, then `colab stop -s <session>`. With `--keep`,
+   it never stops the session: it prints a reminder that the session is up
+   (and spends compute units) until `colab stop -s <session>`. The next
+   qpush.py call on the same session finds the binary on the VM
+   (`NEED_BIN=0`) and the corpus caches on its disk, so it uploads no binary
+   and builds no corpus.
 
 It appends `== <batch> <session>` and the queue lines to colab/qbatches.txt.
 """
@@ -120,11 +125,12 @@ def merge(out_dir):
 
 def main():
     args = sys.argv[1:]
-    mount = args[:1] == ["--drive"]
-    if mount:
-        args = args[1:]
+    flags = set()
+    while args and args[0] in ("--drive", "--keep"):
+        flags.add(args.pop(0))
+    mount, keep = "--drive" in flags, "--keep" in flags
     if len(args) != 2:
-        sys.exit("usage: colab/qpush.py [--drive] <session> <queue-file>")
+        sys.exit("usage: colab/qpush.py [--drive] [--keep] <session> <queue-file>")
     session, queue = args
     lines = jobs(queue)
     if not lines:
@@ -189,7 +195,10 @@ def main():
             subprocess.run(["python3", "summ.py", *merged], cwd=WS)
     else:
         say(f"download failed: {r.stderr.strip() or r.stdout.strip()}")
-    if downloaded or drive_copy:
+    if keep:
+        say(f"--keep: the session {session} is STILL RUNNING and spends compute units "
+            f"until you run: colab stop -s {session}")
+    elif downloaded or drive_copy:
         colab("stop", "-s", session, capture=False)
         say(f"stopped {session}" + ("" if downloaded else f" (the outputs are on Drive: {drive_copy})"))
     else:
