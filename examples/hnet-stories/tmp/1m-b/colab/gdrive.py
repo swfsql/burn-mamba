@@ -291,7 +291,8 @@ def upload(local, parent, name):
 
 
 def put(local, path, replace=False):
-    """Upload `local` to `path` (temporary name, MD5 check, rename)."""
+    """Upload `local` to `path` (temporary name, MD5 check, rename). Returns
+    the Drive file (a dict)."""
     folder, _, name = path.rstrip("/").rpartition("/")
     parent = resolve(folder, make=True)
     old = [f for f in children(parent, name) if f["mimeType"] != FOLDER]
@@ -306,10 +307,12 @@ def put(local, path, replace=False):
         api("PATCH", f"files/{o['id']}", data={"trashed": True})
     api("PATCH", f"files/{f['id']}", data={"name": name})
     say(f"put {path} ({int(f['size']) // 1024} KiB, md5 ok)")
+    return dict(f, name=name)
 
 
 def get(path, local):
-    """Download `path` to `local` (temporary file, MD5 check, rename)."""
+    """Download `path` to `local` (temporary file, MD5 check, rename).
+    Returns `local`."""
     f = find(path)
     if f is None:
         sys.exit(f"gdrive: no file {path}")
@@ -324,6 +327,7 @@ def get(path, local):
         sys.exit(f"gdrive: the MD5 of the download of {path} does not match Drive (kept as {local}.bad)")
     os.replace(tmp, local)
     say(f"get {path} ({int(f['size']) // 1024} KiB, md5 ok)")
+    return local
 
 
 def status():
