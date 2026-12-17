@@ -19,19 +19,26 @@ Two modes:
   in a separate upload, and deletes them at the end of the run. If this host
   stops during the run, the VM still finishes, uploads and releases itself:
   then pull the batch later with `colab/qpull.py`.
-- No Drive (`--no-drive`, and the fallback). The binary goes up in parts
+- No Drive (`--no-drive`, only when asked). The binary goes up in parts
   when the VM has none, the VM downloads the parquet, and this script
   downloads the output archive (`colab download`) and stops the session.
+  The outputs are only on the VM until this script downloads them: if this
+  host stops during the run, nothing stops the VM. So use this mode only
+  when Drive does not work, and with no `--keep` (the script refuses
+  `--no-drive --keep`).
 
-Fallback. If Drive does not work here (no `.gdrive/token.json`, or the token
-refresh fails) or on the VM (the probe prints `DRIVE_OK=0`), the push goes on
-in the no-Drive mode, with a warning. If the upload of the outputs to Drive
-fails, the VM stays up and this script downloads the archive and stops the
+No automatic fallback. In the Drive mode, if Drive does not work here (no
+`.gdrive/token.json`, or the token refresh fails), the script stops before
+any upload. If Drive does not work on the VM (the probe prints
+`DRIVE_OK=0`), the script stops the session and stops. Fix Drive (for
+example `colab/gdrive.py auth`), or push again with `--no-drive`. One rescue
+stays: if the upload of the outputs to Drive fails at the end of the run,
+the VM stays up, and this script downloads the archive and stops the
 session.
 
-`--keep`: the session stays up at the end (no release, no stop), for a next
-queue on the same VM (its binary and corpus caches are still on its disk).
-Stop it with `colab stop -s <session>`.
+`--keep` (Drive mode only): the session stays up at the end (no release, no
+stop), for a next queue on the same VM (its binary and corpus caches are
+still on its disk). Stop it with `colab stop -s <session>`.
 
 The steps:
 1. It packs the light payload: the scripts, `cfg/`, the source runs of the
@@ -127,15 +134,15 @@ def marker(lines, key):
 
 
 def drive_here():
-    """True if Drive works from this host (a token refresh and the app root)."""
+    """Stop unless Drive works from this host (a token refresh and the app
+    root)."""
     try:
         import gdrive
 
         gdrive.root_id()
-        return True
     except BaseException as e:  # gdrive stops with SystemExit on an error
-        say(f"WARNING: Drive does not work here ({e}): the push goes on with no Drive")
-        return False
+        sys.exit(f"Drive does not work here ({e}). Nothing was uploaded. Fix Drive "
+                 "(colab/gdrive.py status, colab/gdrive.py auth), or push with --no-drive.")
 
 
 def upload_drive_client(session):
@@ -186,6 +193,10 @@ def main():
     if len(args) != 2:
         sys.exit(USAGE)
     keep = "--keep" in flags
+    use_drive = "--no-drive" not in flags
+    if keep and not use_drive:
+        sys.exit("--no-drive --keep: refused. With no Drive, the outputs are only on the VM, "
+                 "and a kept VM has nothing that stops it. Use one of the two flags.")
     session, queue = args
     lines = jobs(queue)
     if not lines:
@@ -194,7 +205,8 @@ def main():
     for s in srcs:
         if not os.path.isdir(os.path.join(WS, "runs", s)):
             sys.exit(f"missing source run: runs/{s}")
-    use_drive = "--no-drive" not in flags and drive_here()
+    if use_drive:
+        drive_here()
     tag = next(line[5:].strip() for line in open(os.path.join(WS, "bin", "hn-cuda.txt")) if line.startswith("tag: "))
     batch = f"{time.strftime('%Y%m%d-%H%M%S')}-{session}"
     stage = f"/tmp/colab-push-{batch}"
@@ -222,9 +234,10 @@ def main():
     if rc != 0 or need is None:
         sys.exit(f"the probe failed (rc={rc}): the session {session} is still up")
     if use_drive and marker(probe, "DRIVE_OK") != "1":
-        say("WARNING: Drive does not work on the VM: the push goes on with no Drive")
-        use_drive = False
-    job.update(drive=use_drive, unassign=use_drive and not keep)
+        colab("stop", "-s", session, capture=False)
+        sys.exit(f"Drive does not work on the VM (DRIVE_OK=0): stopped {session}, nothing ran. "
+                 "Fix Drive, or push again (a new session) with --no-drive.")
+    job.update(unassign=use_drive and not keep)
     if need == "1":
         binary = os.path.join(stage, "bin.tgz")
         with tarfile.open(binary, "w:gz") as tar:
