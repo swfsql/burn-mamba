@@ -10,7 +10,7 @@ cargo check                                     # type-check the lib
 cargo test --lib -- --test-threads=1            # lib tests
 cargo test --examples -j 1 -- --test-threads=1  # example tests
 cargo doc --all --no-deps                       # docs
-./scripts/check.sh                              # all checks + per-family builds + host paths + prose + coverage
+./scripts/check.sh                              # all checks + per-family builds + host paths + prose
 cargo run --example reset-majority -- --training --inference
 # the user runs the benches, not you:
 ./bench.sh

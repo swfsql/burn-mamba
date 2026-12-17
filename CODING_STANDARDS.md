@@ -1,8 +1,7 @@
 # Coding standards
 
 Review standards for `burn-mamba`. Mechanical checks (warnings, doc links, host
-paths, banned test patterns, STE-100 lint and coverage) run in
-`scripts/check.sh`.
+paths, banned test patterns and STE-100 lint) run in `scripts/check.sh`.
 
 ## Code
 
