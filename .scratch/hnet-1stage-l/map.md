@@ -92,6 +92,10 @@ gates, like the other examples do:
   A `read_kv_cache` option gives a fast path for training. Padding is a no-op,
   and a query with no readable pair outputs 0. Overflow poisons the row with
   NaN and fails an assert. The blocks refuse a gradient horizon for now.
+- [Load probe for the 2.72 GB checkpoint](issues/05-load-probe.md): the f32
+  file loads natively in 11.2 s, with 2.70 GiB of anon memory and a peak RSS
+  of 4.80 GiB, against the 10 GiB cap. The file is now in the hub cache of
+  this machine.
 
 ## Not yet specified
 
@@ -106,9 +110,13 @@ gates, like the other examples do:
 - **Cost of attention on long prompts.** The main stack has no sliding window,
   and its KV cache fills up to the attention capacity, which burn-mamba-example
   chooses. In f32, the KV caches of the main stack take about 264 KiB per
-  position per row (22 × 2 × 1536 × 4 B). We do not know the limits on this
-  machine yet.
-- **Load in f16 or bf16.** This depends on the result of the load probe.
+  position per row (22 × 2 × 1536 × 4 B). After the f32 load, about 7 GiB of
+  the cap is free ([load probe](issues/05-load-probe.md)). That is at most
+  about 27k positions for one row, before the activations.
+- **Load in f16 or bf16.** The f32 load fits on the CPU, so the destination
+  does not need it. The checkpoint is F32 only. f16 or bf16 can still matter
+  for a GPU backend with small VRAM, or to halve the KV caches of the main
+  stack ([load probe](issues/05-load-probe.md)).
 - **A wasm build or a web view later.**
 
 ## Out of scope
