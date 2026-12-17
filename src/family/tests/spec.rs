@@ -38,18 +38,18 @@ fn small_input(d_model: usize, device: &Device) -> Tensor<3> {
     Tensor::random([1, 4, d_model], burn::tensor::Distribution::Normal(0.0, 1.0), device)
 }
 
-/// `Mamba1Untied::ALog` tiles `a_log`. `zero_cache` on the stored tiled block
+/// `Mamba1Untied::ALog` tiles `a_log`. `fresh_cache` on the stored tiled block
 /// reads `a_log`, and it panics.
 #[test]
 #[cfg(feature = "mamba1")]
 #[should_panic(expected = "A tiled block runs only through")]
-fn mamba1_zero_cache_of_a_tiled_block_panics() {
+fn mamba1_fresh_cache_of_a_tiled_block_panics() {
     use crate::mamba1::prelude::Mamba1Untied;
     let device = test_device();
     let block = m1().with_untied(vec![Mamba1Untied::ALog]).init(&device);
     let params = block.untied_params();
     let block = untied::tile(block, &params, 3);
-    let _ = block.zero_cache(1, &device);
+    let _ = block.fresh_cache(1, &device);
 }
 
 /// `Mamba2Untied::ALog` tiles `a_log_h`. `nheads()` on the stored tiled block

@@ -56,8 +56,7 @@ gates, like the other examples do:
   commands do not always show it. The VRAM is also small. A model takes more
   memory when it is loaded than its file size. Before you load or run a full
   model, ask the user.
-- **Access.** `/shared/projects/burn-mamba-example` and
-  `/shared/projects/midi-gen` are approved. midi-gen has a small softmax
+- **Access.** `../burn-mamba-example` and `../midi-gen` are approved. midi-gen has a small softmax
   attention (`src/slice_ar/model/attention.rs`, with a causal flag, no RoPE and no
   KV cache) to use as a reference.
 - **Skills.** Grilling tickets use the `grilling` and `domain-modeling` skills.
@@ -87,11 +86,12 @@ gates, like the other examples do:
 - [The block contracts of softmax attention](issues/04-softmax-attention-block-contracts.md):
   two types (`CausalSoftmaxAttention`, `SoftmaxAttention`) over one shared
   core and one Burn-shaped config. The cache holds a KV ring and a per-row
-  copy of Burn's rotary state, with two counters. `zero_cache` becomes
-  `fresh_cache` in both repos. A `read_kv_cache` option gives a fast path for
-  training. Padding is a no-op, and a query with no readable pair outputs 0.
-  Overflow poisons the row with NaN and fails an assert. The gradient horizon
-  is refused for now.
+  copy of Burn's rotary state, with two counters (ADR-0015). `zero_cache`
+  becomes `fresh_cache` in both repos.
+
+  A `read_kv_cache` option gives a fast path for training. Padding is a no-op,
+  and a query with no readable pair outputs 0. Overflow poisons the row with
+  NaN and fails an assert. The blocks refuse a gradient horizon for now.
 
 ## Not yet specified
 

@@ -721,7 +721,7 @@ impl Mamba2 {
         );
 
         // ── Initialise cache if not provided ──────────────────────────────────
-        let fresh = || self.zero_cache(batch, &device);
+        let fresh = || self.fresh_cache(batch, &device);
         let mut cache = cache.unwrap_or_else(fresh);
         cache.sanity();
         // The cache that each segment of a packed row starts from.
@@ -1049,7 +1049,7 @@ mod step {
         /// oldest input column and appends the projection of the new token.
         /// The returned cache holds the new `ssm_bhpr`.
         ///
-        /// A missing cache starts from [`Self::zero_cache`]. A cache from
+        /// A missing cache starts from [`Self::fresh_cache`]. A cache from
         /// [`Self::cache_with_state`] starts from a learnable initial state.
         ///
         /// # Shapes
@@ -1074,7 +1074,7 @@ mod step {
 
             assert_eq!(nheads % ngroups, 0);
 
-            let mut cache = cache.unwrap_or_else(|| self.zero_cache(batch, &input_bm.device()));
+            let mut cache = cache.unwrap_or_else(|| self.fresh_cache(batch, &input_bm.device()));
 
             // ── In-projection ─────────────────────────────────────────────────
             let (z_gate_bi, xbc_bv, dt_raw_bh) = {

@@ -7,9 +7,9 @@
 //! [`crate::family::cache_traversal`].
 //!
 //! Three trait methods have the name of an inherent method of their family:
-//! `zero_cache`, `untied_params` and `muon_projections`. Each one calls that
+//! `fresh_cache`, `untied_params` and `muon_projections`. Each one calls that
 //! inherent method by its type path, for example
-//! `Mamba1::zero_cache(self, batch, device)` and
+//! `Mamba1::fresh_cache(self, batch, device)` and
 //! `Mamba1Config::muon_projections(self)`. A call on `self` selects the same
 //! method, but it reads like an endless recursion.
 
@@ -36,8 +36,8 @@ mod impl_mamba1 {
         ) -> (Tensor<3>, Mamba1Cache) {
             self.forward(x, Some(cache), pad)
         }
-        fn zero_cache(&self, batch: usize, device: &Device) -> Mamba1Cache {
-            Mamba1::zero_cache(self, batch, device)
+        fn fresh_cache(&self, batch: usize, device: &Device) -> Mamba1Cache {
+            Mamba1::fresh_cache(self, batch, device)
         }
         fn untied_params(&self) -> Vec<UntiedParam> {
             Mamba1::untied_params(self)
@@ -86,8 +86,8 @@ mod impl_mamba2 {
         ) -> (Tensor<3>, Mamba2Cache) {
             self.forward(x, Some(cache), options, pad)
         }
-        fn zero_cache(&self, batch: usize, device: &Device) -> Mamba2Cache {
-            Mamba2::zero_cache(self, batch, device)
+        fn fresh_cache(&self, batch: usize, device: &Device) -> Mamba2Cache {
+            Mamba2::fresh_cache(self, batch, device)
         }
         fn untied_params(&self) -> Vec<UntiedParam> {
             Mamba2::untied_params(self)
@@ -154,8 +154,8 @@ mod impl_mamba3 {
         ) -> (Tensor<3>, Mamba3Cache) {
             self.forward(x, Some(cache), options, pad)
         }
-        fn zero_cache(&self, batch: usize, device: &Device) -> Mamba3Cache {
-            Mamba3::zero_cache(self, batch, device)
+        fn fresh_cache(&self, batch: usize, device: &Device) -> Mamba3Cache {
+            Mamba3::fresh_cache(self, batch, device)
         }
         fn untied_params(&self) -> Vec<UntiedParam> {
             Mamba3::untied_params(self)

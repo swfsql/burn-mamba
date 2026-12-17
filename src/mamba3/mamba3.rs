@@ -1365,7 +1365,7 @@ impl Mamba3 {
         san(&input_bsm);
 
         // ── Initialise cache if not provided ──────────────────────────────────
-        let cache = cache.unwrap_or_else(|| self.zero_cache(batch, &device));
+        let cache = cache.unwrap_or_else(|| self.fresh_cache(batch, &device));
 
         // ── SSD Pathway Selection ─────────────────────────────────────────────
         let forward_pathway = match scan_options.pathway {
@@ -1516,7 +1516,7 @@ mod step {
             san(&input_bd);
 
             // ── Initialise cache if not provided ──────────────────────────────────
-            let cache = cache.unwrap_or_else(|| self.zero_cache(batch, &device));
+            let cache = cache.unwrap_or_else(|| self.fresh_cache(batch, &device));
 
             self.step_double_ssd(input_bd, Some(cache))
         }

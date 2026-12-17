@@ -432,7 +432,7 @@ impl Mamba1 {
         let device = x.device();
         assert!(sequence > 0, "sequence length must be at least 1");
 
-        let mut cache = cache.unwrap_or_else(|| self.zero_cache(batch, &device));
+        let mut cache = cache.unwrap_or_else(|| self.fresh_cache(batch, &device));
         cache.sanity();
 
         // layer 1 (in_proj): projects the input d_model into 2 * d_inner.
@@ -702,7 +702,7 @@ mod step {
             let (d_inner, conv_kernel) = (self.spec.d_inner, self.spec.conv_kernel);
             let device = x.device();
 
-            let mut cache = cache.unwrap_or_else(|| self.zero_cache(batch, &device));
+            let mut cache = cache.unwrap_or_else(|| self.fresh_cache(batch, &device));
             cache.sanity();
 
             // layer 1 (in_proj): projects the input d_model into 2 * d_inner.

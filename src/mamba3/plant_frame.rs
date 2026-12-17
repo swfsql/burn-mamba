@@ -168,7 +168,7 @@ impl Mamba3 {
         let pad_bs = pad_bt.map(|pad_bt| crate::padding::repeat_positions(pad_bt, u));
 
         // ── Initialise the caches that the caller did not give ────────────────
-        let fresh = || self.zero_cache(batch, &device);
+        let fresh = || self.fresh_cache(batch, &device);
         let cache = cache.unwrap_or_else(fresh);
         // A reset is at the first token of a chunk, which is its first
         // micro-step on the write axis. See [`crate::packing`].

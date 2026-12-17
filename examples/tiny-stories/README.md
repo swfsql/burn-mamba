@@ -76,7 +76,7 @@ self-contained example.
   the model learns "what does a story start with?" from the latents alone.
 
 Unconditional sampling uses exactly that. `prime()` replays the latents against a
-zero cache, with no input token, and returns the distribution of the first
+fresh cache, with no input token, and returns the distribution of the first
 character. Generation then continues with plain `step()`s. The alternative is a
 separator character between stories, given as a seed. That seed is out of
 distribution. In a joined stream, it occurs only *between* two stories, so

@@ -46,7 +46,8 @@ pushed).
   checkpoint (`d_model=48` on a slice, or `d_model=96` with the top 24
   frequencies set to 0). The float64 check gives a score error of 5e-15 with `π`
   and of about 14 without it. The other option is a half-split rotary of our
-  own, with no permutation. No existing example permutes values at load time.
+  own, with no permutation.
+- **Load-time transforms.** No existing example permutes values at load time.
   They only rename keys, transpose `Linear` weights and cast dtypes.
 - **Softmax attention.** Wqkv is fused as `(three h d)`. There are no biases.
   The scale is `1/√96`, and the attention is full causal. The rotary positions
@@ -58,6 +59,6 @@ pushed).
   that grows by `cat` cannot pass through it. The KV cache needs a preallocated
   capacity with a length and a rotary position for each row, as goombalab does.
 - **For the spec.** The parameter paths on our side are inferred from struct
-  fields. A manifest test must confirm them. The transpose rule of the example's
+  fields. A manifest test must check them. The transpose rule of the example's
   remap test must change, because the router, `residual_proj` and `lm_head` are
   `Linear` weights outside the layers.

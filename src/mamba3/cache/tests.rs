@@ -48,7 +48,7 @@ impl TensorZip for AssertAutodiff {
     }
 }
 
-/// Each row of the state is `h₀`. Each other field is that of the zero cache.
+/// Each row of the state is `h₀`. Each other field is that of the fresh cache.
 #[test]
 fn cache_with_state_puts_the_state_in_each_row() {
     let device = test_device();
@@ -61,7 +61,7 @@ fn cache_with_state_puts_the_state_in_each_row() {
         let row_hpr = cache.ssm_bhpr.clone().narrow(0, row, 1).reshape([nheads, per_head_dim, state_rank]);
         assert_eq!(max_abs_diff(row_hpr, h0_hpr.clone()), 0.0, "row {row}");
     }
-    let zero = block.zero_cache(BATCH, &device);
+    let zero = block.fresh_cache(BATCH, &device);
     let frame = &cache.frame;
     assert!(frame.tap_fifo.is_some() && frame.log_precision_bh.is_some() && frame.tropical_bh.is_some());
     assert!(matches!(frame.rotation, RotationState::Quaternion(_)));

@@ -16,12 +16,12 @@ src/
 │  └─ read_axis.rs       the read-axis helpers on primitives
 ├─ mamba1/               Mamba-1 block (sequential selective scan) + cache
 │  └─ spec.rs            `Mamba1Spec`: the block spec, and the full check `check_spec`
-├─ mamba2/               Mamba-2 block (`mamba2.rs`: the SSD math) + `cache.rs` (`zero_cache`, `cache_with_state`)
+├─ mamba2/               Mamba-2 block (`mamba2.rs`: the SSD math) + `cache.rs` (`fresh_cache`, `cache_with_state`)
 │  ├─ scan_options.rs    `Mamba2ScanOptions`: the SSD path and the chunk length
 │  ├─ spec.rs            `Mamba2Spec`: the block spec, and the full check `check_spec`
 │  └─ ssd/               the three SSD paths, run by `Mamba2SsdInput` (`ssd_path.rs`)
 │     └─ serial_recalculated/  the chain rule and `D` skip around the standard scan
-├─ mamba3/               Mamba-3 block (`mamba3.rs`: the math) + `cache.rs` (the cache of both pathways, the frame cache, the tap FIFO, `zero_cache`, `cache_with_state`)
+├─ mamba3/               Mamba-3 block (`mamba3.rs`: the math) + `cache.rs` (the cache of both pathways, the frame cache, the tap FIFO, `fresh_cache`, `cache_with_state`)
 │  ├─ helpers.rs         shared by both pathways and by forward and step
 │  ├─ in_proj_layout.rs  the table of the channel groups of the in-projection
 │  ├─ plant_frame.rs     the entry and the tail around each scan

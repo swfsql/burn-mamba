@@ -2,7 +2,7 @@
 //!
 //! - the derives, the records and the path segment of a variant,
 //! - exact outputs, and the class markers through the enum,
-//! - the zero cache of Mamba-3,
+//! - the fresh cache of Mamba-3,
 //! - an H-Net with stages of one family and a main stack of another,
 //! - the mismatch panics and the mixed-stack rule.
 //!
@@ -185,8 +185,8 @@ fn block_output_is_exact() {
     {
         let block = BlockConfig::init_block(&m1(), &device);
         let tagged = MambaBlock::Mamba1(block.clone());
-        let (want, _) = block.block_forward(x.clone(), block.zero_cache(2, &device), (), None);
-        let (got, _) = tagged.block_forward(x.clone(), tagged.zero_cache(2, &device), MambaScanOptions::Mamba1, None);
+        let (want, _) = block.block_forward(x.clone(), block.fresh_cache(2, &device), (), None);
+        let (got, _) = tagged.block_forward(x.clone(), tagged.fresh_cache(2, &device), MambaScanOptions::Mamba1, None);
         assert_eq!(max_abs_diff(want, got), 0.0);
     }
     #[cfg(feature = "mamba2")]
@@ -194,9 +194,9 @@ fn block_output_is_exact() {
         let block = BlockConfig::init_block(&m2(), &device);
         let tagged = MambaBlock::Mamba2(block.clone());
         let (want, _) =
-            block.block_forward(x.clone(), block.zero_cache(2, &device), Mamba2ScanOptions::default(), None);
+            block.block_forward(x.clone(), block.fresh_cache(2, &device), Mamba2ScanOptions::default(), None);
         let (got, _) =
-            tagged.block_forward(x.clone(), tagged.zero_cache(2, &device), MambaScanOptions::mamba2_default(), None);
+            tagged.block_forward(x.clone(), tagged.fresh_cache(2, &device), MambaScanOptions::mamba2_default(), None);
         assert_eq!(max_abs_diff(want, got), 0.0);
     }
     #[cfg(feature = "mamba3")]
@@ -204,8 +204,8 @@ fn block_output_is_exact() {
         let block = BlockConfig::init_block(&m3(), &device);
         let tagged = MambaBlock::Mamba3(block.clone());
         let (want, _) =
-            block.block_forward(x.clone(), block.zero_cache(2, &device), Mamba3ScanOptions::default(), None);
-        let (got, _) = tagged.block_forward(x, tagged.zero_cache(2, &device), MambaScanOptions::mamba3_default(), None);
+            block.block_forward(x.clone(), block.fresh_cache(2, &device), Mamba3ScanOptions::default(), None);
+        let (got, _) = tagged.block_forward(x, tagged.fresh_cache(2, &device), MambaScanOptions::mamba3_default(), None);
         assert_eq!(max_abs_diff(want, got), 0.0);
     }
 }
@@ -242,17 +242,17 @@ fn network_output_and_gradients_are_exact() {
 // The caches
 // ---------------------------------------------------------------------------
 
-/// The zero cache of a Mamba-3 block in the enum has the tag of the Mamba-3
+/// The fresh cache of a Mamba-3 block in the enum has the tag of the Mamba-3
 /// family.
 #[test]
 #[cfg(feature = "mamba3")]
-fn the_zero_cache_of_mamba3_has_the_mamba3_tag() {
+fn the_fresh_cache_of_mamba3_has_the_mamba3_tag() {
     let device = test_device();
     let block = MambaBlock::Mamba3(BlockConfig::init_block(&m3(), &device));
-    let zero = block.zero_cache(3, &device);
+    let zero = block.fresh_cache(3, &device);
     assert!(
         matches!(zero, MambaCache::Mamba3(_)),
-        "the zero cache of Mamba-3 must have the Mamba-3 tag",
+        "the fresh cache of Mamba-3 must have the Mamba-3 tag",
     );
 }
 
@@ -480,7 +480,7 @@ fn wrong_cache_panics() {
 }
 
 /// A hand-built mixed stack panics at its first `forward` (one `Options` value)
-/// and at a `step` with no cache (the first block sizes each zero cache). Only
+/// and at a `step` with no cache (the first block sizes each fresh cache). Only
 /// a `step` from caches that the caller built slot by slot runs.
 #[test]
 #[cfg(all(feature = "mamba2", feature = "mamba3"))]
@@ -497,7 +497,7 @@ fn mixed_stack_rules() {
     assert!(step.is_err(), "a mixed stack must panic at a step with no cache");
 
     let caches: Vec<MambaCache> =
-        net.layers.real_layers.iter().map(|layer| layer.block.zero_cache(2, &device)).collect();
+        net.layers.real_layers.iter().map(|layer| layer.block.fresh_cache(2, &device)).collect();
     let (y, _) = net.step(x0, Some(caches), None);
     assert_eq!(y.dims(), [2, 5]);
 }

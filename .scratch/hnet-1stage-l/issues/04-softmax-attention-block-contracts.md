@@ -138,9 +138,11 @@ both blocks has two parts:
 ### Sliding window
 
 A ring. Position `p` goes to slot `p mod c`, written in place, and no data
-moves. RoPE works with the ring: each key is rotated once at its absolute
-position before it goes into the KV cache, the score depends only on the
-relative position, and softmax attention sums over its pairs in any order.
+moves. RoPE works with the ring. The block rotates each key once, at its
+absolute position, before the key goes into the KV cache. The score depends
+only on the relative position, and softmax attention sums over its pairs in
+any order.
+
 The mask reads the position of each slot from `kv_count_b`. `c ≥ w` is
 allowed: the ring holds `c` pairs, and the mask reads the last `w`. `init`
 asserts `default_attention_capacity ≥ w`, and the forward asserts it on the
@@ -160,12 +162,14 @@ shape of the cache.
 - **Fast path** (`read_kv_cache = false`): each query reads only the pairs of
   the window: `attention(q, k, v, None, None, is_causal)` (with `is_causal` on
   the causal type only), with no mask. The cost is `s × s`, and on cubecl at
-  inference it can reach the flash kernel. It still writes its pairs into the
-  KV cache, and it advances both counters and the rotary table. So its result
-  is defined for any cache. From an empty KV cache, it equals the general path.
-  From a warm cache, it deliberately cuts the attention context. It is the
-  training path when each window starts from a fresh cache, as goombalab
-  trains. The contracts run with `true`.
+  inference it can reach the flash kernel.
+
+  It still writes its pairs into the KV cache, and it advances both counters
+  and the rotary table. So it gives a defined result for any cache. From an
+  empty KV cache, it equals the general path. From a warm cache, it
+  deliberately cuts the attention context. It is the training path when each
+  window starts from a fresh cache, as goombalab trains. The contracts run
+  with `true`.
 - **Step** = `block_forward` on one token with `pad = None`. So one code path
   gives "the forward equals the step unrolled", up to the order of summation.
 - **Rotation**: window token `t` uses table row `t`. This is a static
@@ -214,11 +218,11 @@ A full KV cache has no correct result, so it is an error:
 
 - **Contracts** on five settings (`d_model = 8`, `n_heads = 2`,
   `default_max_window = 8`):
-  1. causal, with no sliding window, `c = 16`;
-  2. the same with `rotary_width = 2`;
-  3. causal with `sliding_window = 4` and `c = 4` (the ring wraps inside
-     each 7-token window);
-  4. the same with `c = 6`;
+  1. Causal, with no sliding window, `c = 16`.
+  2. The same with `rotary_width = 2`.
+  3. Causal with `sliding_window = 4` and `c = 4`. The ring wraps inside each
+     7-token window.
+  4. The same with `c = 6`.
   5. `SoftmaxAttention` with `c = 16` (the `Block` contracts only).
 - **Reduction to Burn**: equal starts give `RotaryEncoding::apply` after
   `shift`.
