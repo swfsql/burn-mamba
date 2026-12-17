@@ -26,12 +26,15 @@ VM. qpush.py uploads /content/qjob.json and runs this file with
    - With Drive, it uploads the archive to `hnet-1m-b/out/<batch>.tgz`, then
      the manifest `hnet-1m-b/out/<batch>.done` (JSON), and prints
      `DRIVE_COPY=<path>`. colab/qpull.py finds the batches by their
-     manifests.
+     manifests. If the upload fails, it tries again each RETRY_EVERY
+     seconds (2 min) for RETRY_WINDOW seconds (30 min).
    - It deletes the Drive credentials from the VM.
-   - With `unassign` in the job, it releases the VM
-     (`google.colab.runtime.unassign()`) as its last step, but only after
-     the Drive upload. With no Drive upload, it keeps the VM, so that
-     qpush.py can download the archive.
+   - With `unassign` in the job (Drive mode, no --keep), it releases the VM
+     (`google.colab.runtime.unassign()`) as its last step: after the Drive
+     upload, or, if the upload still fails after RETRY_WINDOW, with a
+     `DISCARDED` line. Then the outputs are lost with the VM. This bounds
+     the cost when Drive fails and this host is gone too. With no
+     `unassign` (no Drive, or --keep), the VM stays up for qpush.py.
 
 Drive. The client is colab/gdrive.py (scope `drive.file`: the app sees only
 its own files, under its app root `hnet-cache`). qpush.py uploads it with
@@ -71,6 +74,10 @@ CORPUS = ("train-262144-cased.txt", "valid-256-cased.txt", "valid-2048-cased.txt
 PARQUET = "tinystories_gpt4_clean.parquet"
 PARQUET_URL = f"https://huggingface.co/datasets/karpathy/tinystories-gpt4-clean/resolve/main/{PARQUET}"
 HEARTBEAT = 60
+# After the queue, a failed upload of the outputs to Drive is tried again
+# each RETRY_EVERY seconds, for RETRY_WINDOW seconds in total.
+RETRY_EVERY = 120
+RETRY_WINDOW = 1800
 
 _drive = None  # the gdrive module when Drive works, else None
 _queue_started = False
@@ -277,6 +284,8 @@ def host():
 def upload_outputs(job, out, new_runs, new_cfg, lines, host_txt):
     """Upload the archive, then its manifest. Returns the Drive path of the
     archive, or None."""
+    if _drive is None and not setup_drive():
+        return None
     batch = job["batch"]
     name = os.path.basename(out)
     if dcall("put archive", _drive.put, out, f"{OUT}/{name}", True) is None:
@@ -286,12 +295,34 @@ def upload_outputs(job, out, new_runs, new_cfg, lines, host_txt):
         "bytes": os.path.getsize(out), "runs": new_runs, "cfg": new_cfg,
         "queue": lines, "host": host_txt, "finished": now(),
     }
-    local = f"/content/{batch}.done"
+    local = os.path.join(os.path.dirname(out), f"{batch}.done")
     with open(local, "w") as f:
         json.dump(manifest, f, indent=1)
     if dcall("put manifest", _drive.put, local, f"{OUT}/{batch}.done", True) is None:
         return None
     return f"{OUT}/{name}"
+
+
+def upload_outputs_retrying(job, out, new_runs, new_cfg, lines, host_txt):
+    """upload_outputs, tried again each RETRY_EVERY seconds until it works or
+    RETRY_WINDOW seconds pass (a heartbeat line each HEARTBEAT seconds keeps
+    the kernel busy). Returns the Drive path of the archive, or None."""
+    deadline = time.time() + RETRY_WINDOW
+    tries = 1
+    while True:
+        copied = upload_outputs(job, out, new_runs, new_cfg, lines, host_txt)
+        if copied or time.time() + RETRY_EVERY > deadline:
+            return copied
+        left = (deadline - time.time()) / 60
+        say(f"drive: the upload of the outputs failed (try {tries}). Next try in {RETRY_EVERY} s "
+            f"({left:.0f} min left)")
+        waited = 0
+        while waited < RETRY_EVERY:
+            step = min(HEARTBEAT, RETRY_EVERY - waited)
+            time.sleep(step)
+            waited += step
+            say(f"  [hb] waiting to try the upload again ({RETRY_EVERY - waited} s)")
+        tries += 1
 
 
 def run(job):
@@ -339,18 +370,20 @@ def run(job):
         tar.add(log_path, arcname="qqueue.log")
     say(f"packed {len(new_runs)} runs and {len(new_cfg)} cfg dirs: {os.path.getsize(out) // (1024 * 1024)} MB")
     say(f"OUT_ARCHIVE={out}")
-    copied = upload_outputs(job, out, new_runs, new_cfg, lines, host_txt) if _drive else None
+    copied = upload_outputs_retrying(job, out, new_runs, new_cfg, lines, host_txt) if job.get("drive") else None
     if copied:
         say(f"DRIVE_COPY={copied}")
     wipe_drive_credentials()
-    if job.get("unassign"):
-        if copied:
-            say("UNASSIGN: the outputs are on Drive, releasing the VM")
-            from google.colab import runtime
+    if not job.get("unassign"):
+        return  # no Drive, or --keep: the VM stays up, qpush.py downloads if needed
+    from google.colab import runtime
 
-            runtime.unassign()
-        else:
-            say(f"NOT UNASSIGNED: the outputs are only on the VM ({out}). qpush.py downloads them.")
+    if copied:
+        say("UNASSIGN: the outputs are on Drive, releasing the VM")
+    else:
+        say(f"DISCARDED: the outputs did not reach Drive in {RETRY_WINDOW // 60} min. "
+            f"They are lost with the VM ({out}). UNASSIGN: releasing the VM")
+    runtime.unassign()
 
 
 def main():

@@ -31,10 +31,14 @@ No automatic fallback. In the Drive mode, if Drive does not work here (no
 `.gdrive/token.json`, or the token refresh fails), the script stops before
 any upload. If Drive does not work on the VM (the probe prints
 `DRIVE_OK=0`), the script stops the session and stops. Fix Drive (for
-example `colab/gdrive.py auth`), or push again with `--no-drive`. One rescue
-stays: if the upload of the outputs to Drive fails at the end of the run,
-the VM stays up, and this script downloads the archive and stops the
-session.
+example `colab/gdrive.py auth`), or push again with `--no-drive`.
+
+A failed output upload. If the upload of the outputs to Drive fails at the
+end of the run, the VM tries again every 2 min for 30 min. If it still
+fails, the VM prints `DISCARDED`, releases itself, and the outputs are lost
+(this bounds the cost when Drive fails and this host is gone too). This
+script then stops with the `DISCARDED` message. With `--keep`, the VM stays
+up instead, and this script downloads the archive from it.
 
 `--keep` (Drive mode only): the session stays up at the end (no release, no
 stop), for a next queue on the same VM (its binary and corpus caches are
@@ -257,8 +261,11 @@ def main():
             sys.exit(f"the run failed (rc={rc}) in its setup: the VM released itself")
         sys.exit(f"the run failed (rc={rc}): the session {session} stays up")
     if not drive_copy:
-        if use_drive:
-            say("WARNING: the outputs did not reach Drive: downloading them from the VM")
+        if any(line.startswith("DISCARDED:") for line in out_lines):
+            sys.exit(f"DISCARDED: the outputs of {batch} did not reach Drive in 30 min of tries. "
+                     "The VM released itself and its outputs are lost.")
+        if use_drive:  # --keep: the VM is still up with the outputs
+            say("WARNING: the outputs did not reach Drive: downloading them from the kept VM")
         download_and_stop(session, batch, remote, keep)
         return
     if keep:
