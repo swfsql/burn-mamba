@@ -1,0 +1,3 @@
+# m15 Mini-Cartesia step 1: Colab param count (flex) + 100-step GPU smoke (no Drive output of weights).
+# Run: nohup colab/qpush.py --drive --keep <session> colab/m15-smoke-queue.txt >> colab/m15-smoke.log 2>&1 &
+PARAMS_TIMEOUT=30 ./params.sh m15-s2-n42-a003-mlp ; SMOKE_MOVE_WEIGHTS=/content/smoke-weights ./smoke.sh m15-s2-n42-a003-mlp 100 -- --max-vram 13800 --vram-cleanup-every 1 --grad-checkpointing --ssd-path recalc --ssd-chunk-len 32 --profile 50 --chunk-log 10
