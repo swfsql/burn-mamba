@@ -168,7 +168,7 @@ Binary `v0.94.0-bb145daf-dirty-f267c9c4`. Output: `runs/s2-heavy-s0-v3-14400-d/c
 - Synthetic names (no change from the 14400 probe above): Borvexila `s0 = 4 3 3 3 3 3`, `s1 = 3 2 2 2 3 2`. Mipralune `s0 = 5 ×6`, `s1 = 3 2 2 2 2 1`. Krixel `s1 = 1 0 0 0 0`. Bartholomew `s0 = 5 5 4 5 5 4`, `s1 = 2 1 1 1 2 1`. Lily is one chunk at stage 1 (`s1 = 0`).
 - **Reading.** Stage 0 cuts about every 2 chars (`1.76–2.16 ch/chk` over the 13 texts) and stage 1 about every 4 chars (`3.56–4.44`), on all texts, predictable or not. Stage-1 cuts fall on spaces (`word␣│`). Stage-0 chunks are sub-word (`li┆tt┆l┆e │`). The `N=2/2` targets with the strong `α₀=0.3` hold each stage near its mean rate on every text. This leaves no room to spend fewer chunks on a predictable span. Cartesia's in-context run has 3.8 (new words) and 4.7 (repeated formats) bytes per stage-0 chunk. This is the reason for the batch-1 arms: `N=4/2` and a weak `α₀=0.03`, so that the ratio loss allows local variation.
 
-### Batch-1 arms (configs ready, 150-step smoke done, screens not run yet)
+### Batch-1 arms (150-step smoke done, 3230-step screens done: see "Batch-1 results")
 All from `cfg/s2-heavy-s0-v3/args.txt`. `lrm=1.2/1.1/1.0` is kept. Stage 0 and Stage 1 are identical to `v3` in all 3 arms (no stage trims). Params from `./params.sh` (flex).
 
 | cfg | change from `v3` | params |
@@ -210,6 +210,33 @@ Binary `v0.94.0-0b128751` (clean build of commit `0b128751`). A 4th arm keeps th
 - gpu lane A: `s2-n42-a003`, then `s2-n32-a003-beefmain`. gpu lane B: `s2-n42-a01`, then `s2-n42-a003-beefmain` (the runner gives each line to the next free GPU). Each arm is `screen.sh <cfg> <cfg> 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10`.
 - The two arms of a lane are joined with `;`, not `&&`, so a failed arm does not skip the next arm. The runner logs `done` / `fail` from the last arm of the line only. The `runs/` of each arm hold its own result.
 - `cprobe.sh` does not run on Kaggle (no internet, and the validation probe needs the whole validation split). After `kaggle/kpull.sh`, run `summ.py` and `./cprobe.sh <cfg>-d >> runs/<cfg>-d/cprobe.txt` here on flex for the 4 `-d` leaves.
+
+### Batch-1 results (pulled 2026-12-17, `kaggle/out/20261217-012040`, both lanes `done`; probes `runs/<cfg>-d/cprobe.txt`, flex)
+**Verdict: all 4 arms lose to `v3` at 3230 steps by 0.07–0.12 bits. At `N=4/2` the boundaries drift back to lookahead. No arm shows Fig-11 merging of names or phrases.**
+
+| cfg | valid@2630 | **valid@3230** | Δ vs `v3` (0.8979) | max peak (T4) | ms/step (T4) |
+|---|---:|---:|---:|---:|---:|
+| `s2-heavy-s0-v3` (`N=2/2`, `α₀=0.3`, baseline) | 1.0371 | **0.8979** | 0 | 2525 (2060) | 1683 (2060) |
+| `s2-n32-a003-beefmain` | 1.1089 | **0.9693** | +0.071 | 2535 | 1672 |
+| `s2-n42-a01` | 1.1421 | **1.0112** | +0.113 | 2189 | 1122 |
+| `s2-n42-a003-beefmain` | 1.1407 | **1.0117** | +0.114 | 2407 | 1695 |
+| `s2-n42-a003` | 1.1534 | **1.0165** | +0.119 | 2237 | 1126 |
+
+- **Compression costs the most.** `N=3/2` (6×) beats `N=4/2` (8×) by 0.042 with the same beefier Main. At `N=4/2`, the beefier Main (`mV=15 mr=64 mp=32`) and `α₀=0.1` give only −0.005 each, inside the noise of one seed, at +50% step time for the beefier Main.
+- **Early collapse: `α₀=0.1` does not prevent the Stage-0 collapse; it makes it shorter.** All 4 arms drop Stage 0 to ~1–3 kept positions per row at steps 10–20, unlike `v3`.
+
+  | cfg | Stage 0 back by step | Stage 1 back by step |
+  |---|---:|---:|
+  | `s2-n42-a01` (`α₀=0.1`) | 30 | 80 |
+  | `s2-n42-a003` | 40–50 | ~80 |
+  | `s2-n42-a003-beefmain` | 40–50 | ~70 |
+  | `s2-n32-a003-beefmain` (Stage 1 at 0 at steps 10–30) | 50 | 70 |
+
+  From ~step 100 on, every arm stays near its targets (Stage 0 keeps 0.24–0.28, 0.35 for `N=3/2`, and Stage 1 keeps ~0.5).
+- **Lookahead drift at `N=4/2`.** `v3` (`N=2/2`) kept 100% eager `word␣│` chunks. With a 4-char Stage-0 target, the cuts land after the first letter of the next word: `l│ittle`, `g│irl`, `n│amed`, `B│orvexila`, `o│rder` (all 3 `N=4/2` arms). `N=3/2` drifts in part (`The│ ord┆er`, `B│orve┆xi│la`). This matches the earlier diagnosis (ORIENTATION §1): a tiny Stage-0 decoder makes a lookahead cut cheaper than an eager one. Longer chunks make it worse.
+- **No in-context merging.** The per-mention splits are flat or alternate. The `s2-n42-a01` Borvexila pattern `s0 = 0 1 0 1 0 1` is not merging. The 0-split mentions sit mid-sentence inside one coarse lookahead chunk (`n│amed Borvexila. ┆`), and the 1-split mentions start a sentence (`B│orvexila`). The validation names (Hurricane, Elizabeth, Whiskers, Isabella, Bullseye) also show no downward trend in any arm.
+- **No phrase collapse.** Stage-1 chunks per order-number line: `a003` 5 → 8, `a01` 9 → 8 (flat), `n42-beefmain` 7 → 9, `n32-beefmain` 7 → 9. Blue-bird refrain: `n42-beefmain` keeps 4–5 Stage-1 chunks per 59-char refrain (~10 ch/chk) from the first refrain on, so it is coarse everywhere, not learned in context. `a01` rises 7 → 10.
+- **Reading.** At < 1M params, 8× total compression costs ~0.11 bits at 3230 and brings the lookahead drift back. The coarser chunks hold whole names, but only because they are coarse. The batch does not support `N=4/2` for either goal. `N=2/2` with eager boundaries (`v3`) stays the 2-stage base.
 
 ### GPU hosts for a queue (one queue format, three hosts)
 A queue file has one job per line, with steps joined by `&&` or `;` (`qsrc.py` finds the source runs). The same file goes to any host:
