@@ -334,3 +334,20 @@ The queue is `kaggle/kqueue-b2.txt`. The CLI push failed with a bare 404 from `S
 **Step-1 queue `colab/m15-smoke-queue.txt`** (one line): `PARAMS_TIMEOUT=30 ./params.sh m15-s2-n42-a003-mlp`, then `SMOKE_MOVE_WEIGHTS=/content/smoke-weights ./smoke.sh m15-s2-n42-a003-mlp 100 -- --max-vram 13800 --vram-cleanup-every 1 --grad-checkpointing --ssd-path recalc --ssd-chunk-len 32 --profile 50 --chunk-log 10`. No source runs, no extra corpus caches (`qsrc.py`).
 
 **Launch (after review):** `colab new -s m15 --gpu L4`, then `nohup colab/qpush.py --drive --keep m15 colab/m15-smoke-queue.txt >> colab/m15-smoke.log 2>&1 &`. Checks: the Drive mount and the caches `MyDrive/hnet-1m-b/bin/<tag>/` and `MyDrive/hnet-1m-b/corpus/*.txt`; params `< 20,000,000` (else `mmlp=768` or `mL=3` on the same warm session); process peak (`prof` peak + ~140 MiB) `< 14,000 MiB`; ms/step; `chunks@0..100`. Then `colab stop -s m15`. Colab balance before the launch: 175.11 CU, no active session.
+
+### m15 step-1 smoke results (Colab L4, batch `20261217-052733`, binary `v0.94.0-c083c350`, run `runs/m15-s2-n42-a003-mlp-smoke`)
+Host: NVIDIA L4 (23,034 MiB), 12 vCPUs, 54 GiB RAM. The whole step (session start to `colab stop`) cost 0.53 CU (175.11 → 174.58).
+
+| check | result | limit |
+|---|---:|---:|
+| params | **17,811,543** | < 20,000,000 |
+| max `prof` peak | 3834 MB (~3974 MB with the CUDA context) | < 14,000 MiB |
+| ms/step (`prof n=100`, steps 51–100) | 1162 | |
+| train bits @100 / valid@100 | 3.62 / 3.5949 | |
+
+- **Params: pass**, with ~2.2M of margin. No `mmlp` or `mL` trim is necessary.
+- **VRAM: pass**, ~10 GB below the limit. Grad checkpointing and `bchars=7450` keep the activations small, so a T4 (15 GiB) also has room.
+- **Time.** At 1162 ms/step, a 2630 + 600 screen is ~63 min of training on an L4, plus the setup (~8 min with no Drive cache: the binary upload and the parquet download).
+- **Early collapse and recovery (Fig 9): present.** Stage 0 holds ~1 kept/row at steps 0–20 and comes back at step 30 (`L1/L0 = 0.201`). It is near its target from step 40 (0.29, overshoot 0.357 at 50). Stage 1 stays at 0–8 kept/row at steps 30–50 while Stage 0 is up, comes back at step 60 (0.394), dips at 70 (0.186), and is near its target at 80–90 (0.546, 0.378). This is the Fig-9 shape: only Stage 1 is down while Stage 0 is active, for ~20–30 steps.
+- **Drive cache: fail.** `colab drivemount` returned 0, and the session log shows `drive_auth_needed` → `drive_auth_success` (05:27:49). But `run_queue_fg.py` saw no `/content/drive/MyDrive` in the probe (05:28) or at the end. So the binary came from the uploaded parts, the parquet came from the network, and nothing went to Drive (`MyDrive/hnet-1m-b/bin/<tag>/` and `corpus/*.txt` are not made). A later check on the warm session (`colab exec` of a script that lists `/content/drive`) printed nothing in 4+ min. I stopped it and the session. The cause is not known. Step 2 must assume no Drive cache (~8 min of setup) until a cheap CPU session isolates the `drivemount` problem.
+- `colab exec` streams only the prints of `run_queue_fg.py`, not the output of the queue steps. So the `params.sh` line did not reach `colab/m15-smoke.log`, and `params/` is not in the output archive. The count above is from the smoke `stdout.log` (the same model init).
