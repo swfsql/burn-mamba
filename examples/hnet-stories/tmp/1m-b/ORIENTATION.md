@@ -39,6 +39,7 @@ Read this file first for **goals, constraints, code layout, and tooling**, then 
 - **Compute hygiene**:
   - One local GPU job at a time (RTX 2060, 6 GiB); avoid heavy host `cargo` builds while local GPU trains.
   - **NEVER read or print `/shared/projects/burn-mamba/.kaggle/access_token`** — only pass by path via `kaggle/kg.sh`.
+  - **NEVER read or print the files in `/shared/projects/burn-mamba/.gdrive/`** (`client.json`: the OAuth client and its secret; `token.json`: the Drive refresh token). Only `colab/gdrive.py` reads them, by path. The directory is gitignored (mode 700, files 600).
   - Always `colab stop -s <name>` after downloading Colab outputs so compute units are not burned idle.
   - Never `rm` training run directories; use `>>` instead of `>` for shell logs (`dcg` safety hook); write scripts with Write/Edit tools instead of heredocs.
 
