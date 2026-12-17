@@ -20,9 +20,12 @@ VM. qpush.py uploads /content/qjob.json and runs this file with
      into /content/qout-<batch>.tgz. Then it prints `OUT_ARCHIVE=<path>`
      (and `DRIVE_COPY=<path>` when it copies the archive to Drive).
 
-The Drive cache is used only if Drive is mounted (/content/drive/MyDrive):
-`qpush.py --drive` mounts it with `colab drivemount`. Cache layout (under
-MyDrive/hnet-1m-b/): `bin/<tag>/hn-cuda{,.txt}`, `corpus/*.txt`, `out/`.
+The Drive cache is used only if Drive is mounted (/content/drive/MyDrive).
+Mount it before qpush.py, in an interactive terminal: `colab drivemount -s
+<session>`, grant access at the printed URL, then press Enter. With no
+terminal (qpush.py --drive), the CLI does not wait for the grant: the mount
+fails, but the CLI exits 0. Cache layout (under MyDrive/ai/hnet-1m-b/):
+`bin/<tag>/hn-cuda{,.txt}`, `corpus/*.txt`, `out/`.
 
 The process prints a heartbeat line every 60 s while a job runs: a Colab
 kernel with no output can go idle, and then Colab takes the VM back.
@@ -40,7 +43,7 @@ import urllib.request
 JOB = "/content/qjob.json"
 WS = "/content/ws"
 DRIVE_ROOT = "/content/drive/MyDrive"
-DRIVE = os.path.join(DRIVE_ROOT, "hnet-1m-b")
+DRIVE = os.path.join(DRIVE_ROOT, "ai", "hnet-1m-b")
 CACHE = os.path.expanduser("~/.cache/burn-dataset/tinystories-gpt4-clean")
 # The text caches that kaggle/runner.py restores (the screens need them).
 CORPUS = ("train-262144-cased.txt", "valid-256-cased.txt", "valid-2048-cased.txt")

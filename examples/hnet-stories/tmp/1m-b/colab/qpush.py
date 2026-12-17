@@ -6,9 +6,12 @@ usage: colab/qpush.py [--drive] [--keep] <session> <queue-file>
 
 A foreground script: launch it in the background on this host (nohup … &),
 because it holds the `colab exec` of the whole queue. The session must exist
-(a GPU runtime). With `--drive`, it first runs `colab drivemount` (Drive at
-/content/drive, the cache of run_queue_fg.py). If the mount fails, the run
-goes on with no Drive cache. The steps:
+(a GPU runtime). The Drive cache of run_queue_fg.py (MyDrive/ai/hnet-1m-b/)
+needs Drive mounted at /content/drive. Mount it by hand before this script,
+in an interactive terminal (`colab drivemount -s <session>`, grant access at
+the URL, press Enter). `--drive` runs `colab drivemount` with no terminal:
+the CLI then does not wait for the grant, the mount fails, and the CLI still
+exits 0. With no mount, the run goes on with no Drive cache. The steps:
 
 1. It packs the light payload: the scripts, `cfg/`, the source runs of the
    queue (qsrc.py) and the queue as `queue.txt`. It uploads the payload in
