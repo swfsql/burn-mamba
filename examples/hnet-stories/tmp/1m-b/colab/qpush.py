@@ -6,12 +6,29 @@ usage: colab/qpush.py [--drive] [--keep] <session> <queue-file>
 
 A foreground script: launch it in the background on this host (nohup … &),
 because it holds the `colab exec` of the whole queue. The session must exist
-(a GPU runtime). The Drive cache of run_queue_fg.py (MyDrive/ai/hnet-1m-b/)
-needs Drive mounted at /content/drive. Mount it by hand before this script,
-in an interactive terminal (`colab drivemount -s <session>`, grant access at
-the URL, press Enter). `--drive` runs `colab drivemount` with no terminal:
-the CLI then does not wait for the grant, the mount fails, and the CLI still
-exits 0. With no mount, the run goes on with no Drive cache. The steps:
+(a GPU runtime).
+
+The Drive path (`--drive`). The user makes the session and mounts Drive by
+hand, in an interactive terminal (`colab new -s <session> --gpu L4`, then
+`colab drivemount -s <session>`: grant access at the URL, press Enter). This
+script does not mount Drive (with no terminal, `colab drivemount` does not
+wait for the grant and fails). With `--drive`:
+- The probe checks the mount. With no mount, the script stops before any
+  binary upload.
+- The VM uses the Drive caches (see run_queue_fg.py), copies its output
+  archive and a manifest to MyDrive/ai/hnet-1m-b/out/, and releases itself
+  (`runtime.unassign()`). Nothing is downloaded here. colab/qpull.py, on a
+  CPU session with Drive, pulls the batch later.
+- If this host stops during the run, the VM still runs the queue, copies
+  the outputs to Drive and releases itself.
+- If the copy to Drive fails, the VM stays up and this script downloads the
+  outputs and stops the session (as with no `--drive`).
+- `--keep`: the VM does not release itself (for a next queue on the same
+  mounted VM). Stop it with `colab stop -s <session>`.
+
+With no `--drive`, Drive is used only if it is mounted, and this script
+downloads the outputs and stops the session (`--keep`: no stop). The
+steps:
 
 1. It packs the light payload: the scripts, `cfg/`, the source runs of the
    queue (qsrc.py) and the queue as `queue.txt`. It uploads the payload in
@@ -33,7 +50,9 @@ exits 0. With no mount, the run goes on with no Drive cache. The steps:
    (`NEED_BIN=0`) and the corpus caches on its disk, so it uploads no binary
    and builds no corpus.
 
-It appends `== <batch> <session>` and the queue lines to colab/qbatches.txt.
+The batch name is `<YYYYmmdd-HHMMSS>-<session>`, so parallel pushes to
+several sessions do not collide. It appends `== <batch> <session> <tag>` and
+the queue lines to colab/qbatches.txt.
 """
 import json
 import os
@@ -131,7 +150,7 @@ def main():
     flags = set()
     while args and args[0] in ("--drive", "--keep"):
         flags.add(args.pop(0))
-    mount, keep = "--drive" in flags, "--keep" in flags
+    require_drive, keep = "--drive" in flags, "--keep" in flags
     if len(args) != 2:
         sys.exit("usage: colab/qpush.py [--drive] [--keep] <session> <queue-file>")
     session, queue = args
@@ -143,7 +162,7 @@ def main():
         if not os.path.isdir(os.path.join(WS, "runs", s)):
             sys.exit(f"missing source run: runs/{s}")
     tag = next(line[5:].strip() for line in open(os.path.join(WS, "bin", "hn-cuda.txt")) if line.startswith("tag: "))
-    batch = time.strftime("%Y%m%d-%H%M%S")
+    batch = f"{time.strftime('%Y%m%d-%H%M%S')}-{session}"
     stage = f"/tmp/colab-push-{batch}"
     os.makedirs(stage)
     with open(os.path.join(stage, "queue.txt"), "w") as f:
@@ -160,15 +179,15 @@ def main():
         tar.add(os.path.join(stage, "queue.txt"), arcname="queue.txt")
     say(f"batch {batch}, tag {tag}, light payload {os.path.getsize(light) // 1024} KB, sources: {srcs or 'none'}")
     upload_parts(session, light, f"/content/qpay-{batch}-light")
-    if mount:
-        r = colab("drivemount", "-s", session)
-        say("drive: mounted" if r.returncode == 0 else f"drive: mount failed, no cache: {r.stderr.strip() or r.stdout.strip()}")
 
-    job = {"batch": batch, "tag": tag, "phase": "probe"}
+    job = {"batch": batch, "tag": tag, "phase": "probe", "unassign": require_drive and not keep}
     probe, rc = exec_job(session, stage, job, stream=True)
     need = marker(probe, "NEED_BIN")
     if rc != 0 or need is None:
         sys.exit(f"the probe failed (rc={rc})")
+    if require_drive and marker(probe, "DRIVE_OK") != "1":
+        sys.exit(f"--drive: Drive is not mounted on {session} (run `colab drivemount -s {session}` "
+                 f"in an interactive terminal). Nothing ran: the session is still up.")
     if need == "1":
         binary = os.path.join(stage, "bin.tgz")
         with tarfile.open(binary, "w:gz") as tar:
@@ -182,7 +201,17 @@ def main():
     remote = marker(out_lines, "OUT_ARCHIVE")
     drive_copy = marker(out_lines, "DRIVE_COPY")
     if rc != 0 or remote is None:
+        if any(line.startswith("UNASSIGN:") for line in out_lines):
+            sys.exit(f"the run failed (rc={rc}) in its setup: the VM released itself")
         sys.exit(f"the run failed (rc={rc}): the session {session} stays up")
+    if require_drive and drive_copy:
+        if keep:
+            say(f"--keep: the session {session} is STILL RUNNING and spends compute units "
+                f"until you run: colab stop -s {session}")
+        else:
+            say(f"the VM released itself (UNASSIGN: {any(line.startswith('UNASSIGN:') for line in out_lines)})")
+        say(f"outputs on Drive: {drive_copy}. Pull them with colab/qpull.py <cpu-session-with-Drive>.")
+        return
 
     out_dir = os.path.join(HERE, "out", batch)
     os.makedirs(out_dir, exist_ok=True)
