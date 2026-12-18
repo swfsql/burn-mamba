@@ -13,7 +13,8 @@
 //!   loss. The metrics (nats and bits per character) report the
 //!   next-character loss alone.
 //! - The optimizer update gives each stage its own learning rate: the rate of
-//!   the LR schedule times `λˢ` (see [`crate::model::lr_multipliers`]).
+//!   the LR schedule times `λˢ` (see
+//!   [`HNetStoriesConfig::lr_multipliers`](crate::model::HNetStoriesConfig::lr_multipliers)).
 
 pub use crate::common::{cli::AppArgs, tiny_stories::lm::TinyStoriesConfig};
 use crate::cli::Cli;

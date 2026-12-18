@@ -102,9 +102,14 @@ fn parse_model_flags(args: &[&str]) -> ModelFlags {
     flags
 }
 
+/// Save and load `config`, and check that a second save gives the same JSON.
+/// `serde_json` can read a float 1 ulp off (it has no `float_roundtrip`
+/// feature here), so the first load can move a computed float such as an
+/// MGR depth bias.
 fn json_round_trip(config: &HNetStoriesConfig) -> HNetStoriesConfig {
-    let json = config_to_json(config);
-    let parsed = HNetStoriesConfig::load_binary(json.as_bytes()).expect("config JSON must parse");
+    let load = |json: &str| HNetStoriesConfig::load_binary(json.as_bytes()).expect("config JSON must parse");
+    let json = config_to_json(&load(&config_to_json(config)));
+    let parsed = load(&json);
     assert_eq!(config_to_json(&parsed), json);
     parsed
 }
@@ -142,78 +147,133 @@ fn ratio_anneal_is_cosine_from_start_to_end_weights() {
     assert!(w < 0.3 && w > 0.165, "{w}");
 }
 
-/// Default CLI flags keep 1 stage, `Start` mode, `Cosine` router, and disabled
-/// `End`-mode options.
+/// The default CLI flags give the 2-stage config of the search, with 984,479
+/// parameters. Its routing is `End` mode and the `MlpPredictor` router, with
+/// a learnable initial smooth vector, gated dechunking and a forced end on
+/// the start embeddings.
 #[test]
-fn default_model_flags_preserve_start_cosine_config() {
+fn default_model_flags_give_the_two_stage_config() {
     let device = test_device();
     let flags = parse_model_flags(&[]);
-    assert_eq!(flags.stages, 1);
-    assert_eq!(flags.routing_mode, RoutingMode::Start);
-    assert_eq!(flags.router_kind, RouterKind::Cosine);
-    assert!(!flags.learnable_init_smooth);
-    assert!(!flags.force_end_on_start);
+    assert_eq!(
+        flags,
+        ModelFlags {
+            stages: 2,
+            routing_mode: RoutingMode::End,
+            router_kind: RouterKind::MlpPredictor,
+            learnable_init_smooth: true,
+            force_end_on_start: true,
+        }
+    );
 
     let config = model_config(&flags);
     let parsed = json_round_trip(&config);
-    assert_eq!(parsed.model.shape.hnet.stages.len(), 1);
-    let stage = &parsed.model.shape.hnet.stages[0];
-    assert_eq!(stage.routing_mode, RoutingMode::Start);
-    assert_eq!(stage.router_kind, RouterKind::Cosine);
-    assert!(!stage.learnable_init_smooth);
-    assert!(!parsed.model.shape.force_end_on_start);
-    assert_eq!(parsed.model.init(&device).num_params(), config.model.init(&device).num_params());
+    let shape = &parsed.model.shape;
+    assert_eq!(shape.hnet.stages.len(), 2);
+    for stage in &shape.hnet.stages {
+        assert_eq!(stage.routing_mode, RoutingMode::End);
+        assert_eq!(stage.router_kind, RouterKind::MlpPredictor);
+        assert!(stage.learnable_init_smooth && stage.gated_dechunk);
+    }
+    let layers = |s: &NetworkShape| (s.n_real_layers, s.n_applied_layers());
+    let [stage0, stage1] = [&shape.hnet.stages[0], &shape.hnet.stages[1]];
+    assert_eq!((layers(&stage0.encoder), layers(stage0.decoder.as_ref().unwrap())), ((1, 2), (2, 2)));
+    assert_eq!((layers(&stage1.encoder), layers(stage1.decoder.as_ref().unwrap())), ((2, 2), (1, 2)));
+    assert_eq!(layers(&shape.hnet.main), (2, 6));
+    assert_eq!(shape.hnet.chunk_multiple, 32);
+    assert_eq!(shape.n_start_embeddings, 4);
+    assert!(shape.force_end_on_start && !shape.missing_lm_head);
+    assert_eq!(parsed.ratio_targets, [3.0, 2.0]);
+    assert_eq!(parsed.ratio_weights.as_deref(), Some(&[0.03, 0.01][..]));
+    assert_eq!(parsed.lr_multipliers, [1.2, 1.1, 1.0]);
+    assert_eq!(parsed.model.init(&device).num_params(), 984_479);
 }
 
-/// Routing CLI flags configure `End` mode, `Cosine` or `Predictor` routers,
-/// learnable initial smooth, and forced end on start across all stages.
+/// `--stages 1` gives the 1-stage config of the search: 998,776 parameters
+/// and the `DeltaMlp` router in `End` mode.
 #[test]
-fn routing_flags_configure_end_mode_and_knobs() {
+fn one_stage_flag_gives_the_one_stage_config() {
+    let device = test_device();
+    let flags = parse_model_flags(&["--stages", "1"]);
+    assert_eq!((flags.routing_mode, flags.router_kind), (RoutingMode::End, RouterKind::DeltaMlp));
+    let parsed = json_round_trip(&model_config(&flags));
+    assert_eq!(parsed.model.shape.hnet.stages.len(), 1);
+    assert_eq!(parsed.model.shape.hnet.stages[0].router_kind, RouterKind::DeltaMlp);
+    assert_eq!(parsed.model.shape.hnet.main.n_applied_layers(), 5);
+    assert_eq!((parsed.ratio_targets.as_slice(), parsed.lr_multipliers.as_slice()), (&[1.25][..], &[1.118, 1.0][..]));
+    assert_eq!(parsed.model.init(&device).num_params(), 998_776);
+}
+
+/// The routing flags override the defaults on every stage. `Start` mode
+/// defaults to the `Cosine` router and never forces an end on the start
+/// embeddings. The sizes stay those of the search.
+#[test]
+fn routing_flags_override_the_routing_of_every_stage() {
     let device = test_device();
 
-    let end_cosine = parse_model_flags(&["--routing-mode", "end"]);
-    assert_eq!(end_cosine.routing_mode, RoutingMode::End);
-    assert_eq!(end_cosine.router_kind, RouterKind::Cosine);
-    assert!(!end_cosine.learnable_init_smooth);
-    assert!(!end_cosine.force_end_on_start);
-    let parsed_cosine = json_round_trip(&model_config(&end_cosine));
-    assert_eq!(parsed_cosine.model.shape.hnet.stages[0].routing_mode, RoutingMode::End);
-    assert_eq!(parsed_cosine.model.shape.hnet.stages[0].router_kind, RouterKind::Cosine);
+    let start = parse_model_flags(&["--routing-mode", "start"]);
+    assert_eq!((start.routing_mode, start.router_kind), (RoutingMode::Start, RouterKind::Cosine));
+    assert!(start.learnable_init_smooth && !start.force_end_on_start);
+
+    let start_cosine = parse_model_flags(&["--routing-mode", "start", "--router-kind", "cosine"]);
+    assert_eq!(start_cosine, start);
+    let config = model_config(&start_cosine);
+    let parsed = json_round_trip(&config);
+    for stage in &parsed.model.shape.hnet.stages {
+        assert_eq!((stage.routing_mode, stage.router_kind), (RoutingMode::Start, RouterKind::Cosine));
+    }
+    assert!(!parsed.model.shape.force_end_on_start);
+    assert_eq!(parsed.model.init(&device).num_params(), config.model.init(&device).num_params());
 
     let end_pred = parse_model_flags(&[
         "--stages",
-        "2",
-        "--routing-mode",
-        "end",
+        "1",
         "--router-kind",
         "predictor",
-        "--learnable-init-smooth",
-        "--force-end-on-start",
+        "--no-learnable-init-smooth",
+        "--no-force-end-on-start",
     ]);
-    assert_eq!(end_pred.stages, 2);
-    assert_eq!(end_pred.routing_mode, RoutingMode::End);
-    assert_eq!(end_pred.router_kind, RouterKind::Predictor);
-    assert!(end_pred.learnable_init_smooth);
-    assert!(end_pred.force_end_on_start);
+    assert_eq!(
+        end_pred,
+        ModelFlags {
+            stages: 1,
+            routing_mode: RoutingMode::End,
+            router_kind: RouterKind::Predictor,
+            learnable_init_smooth: false,
+            force_end_on_start: false,
+        }
+    );
+    let parsed = json_round_trip(&model_config(&end_pred));
+    let stage = &parsed.model.shape.hnet.stages[0];
+    assert_eq!(stage.router_kind, RouterKind::Predictor);
+    assert!(!stage.learnable_init_smooth && !parsed.model.shape.force_end_on_start);
+}
 
-    let config = model_config(&end_pred);
-    let parsed = json_round_trip(&config);
-    assert_eq!(parsed.model.shape.hnet.stages.len(), 2);
-    for stage in &parsed.model.shape.hnet.stages {
-        assert_eq!(stage.routing_mode, RoutingMode::End);
-        assert_eq!(stage.router_kind, RouterKind::Predictor);
-        assert!(stage.learnable_init_smooth);
+/// The recipe of a new run is that of the search. It has Muon + AdamW and the
+/// length buckets. Its LR schedule is a warmup, `4·10⁻³`, `10⁻³`, then a
+/// cosine to the floor before `TRAINING_STEPS`.
+#[test]
+fn training_recipe_matches_the_search() {
+    let config = crate::training_recipe(crate::OptimizerKind::MuonAdamW, burn::tensor::DType::F32);
+    assert_eq!(config.training.optimizer.kind(), crate::OptimizerKind::MuonAdamW);
+    let bucketing = config.bucketing.as_ref().expect("the recipe buckets the stories");
+    assert_eq!((bucketing.buckets.as_slice(), bucketing.batch_chars), (&[1024, 1536, 2048, 3072, 4160][..], 7450));
+    assert!(config.pack.is_none());
+    let lr = |step| config.training.lr.get_lr(step);
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1e-12);
+    for (step, want) in [(64, 2e-3), (128, 4e-3), (4629, 4e-3), (4630, 1e-3), (8000, 1e-3), (9440, 1e-5)] {
+        assert!(close(lr(step), want), "lr({step}) = {}, want {want}", lr(step));
     }
-    assert!(parsed.model.shape.force_end_on_start);
-    assert_eq!(parsed.model.init(&device).num_params(), config.model.init(&device).num_params());
+    assert!(close(lr(crate::TRAINING_STEPS - 1), 1e-5));
 }
 
 /// Invalid routing flag values and incompatible combinations panic on parse.
 #[test]
 fn invalid_routing_flags_panic() {
     for bad in [
-        &["--router-kind", "predictor"][..],
-        &["--force-end-on-start"][..],
+        &["--routing-mode", "start", "--router-kind", "predictor"][..],
+        &["--routing-mode", "start", "--router-kind", "mlp-predictor"][..],
+        &["--stages", "3"][..],
         &["--routing-mode", "invalid"][..],
         &["--router-kind", "invalid"][..],
     ] {

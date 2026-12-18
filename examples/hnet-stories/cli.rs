@@ -20,16 +20,17 @@ use burn_stack::modules::hnet::{RouterKind, RoutingMode, StepMode};
 /// `-- --help`, below the corpus knobs.
 const HELP: &str = concat!(
     "    --ssd-path <P>         The SSD path of every chunkwise forward of the stages: recalc (default), serial or minimal\n",
-    "    --ssd-chunk-len <L>    The chunk length of every chunkwise forward of the stages, in write positions (default: from the block shape)\n",
+    "    --ssd-chunk-len <L>    The chunk length of every chunkwise forward of the stages, in write positions (default 32)\n",
     "    --pathway <P>          The pathway of every chunkwise forward of the stages: single (default) or double\n",
     "    --main-ssd-path <P>    The SSD path of the main stack (default: that of --ssd-path)\n",
     "    --main-ssd-chunk-len <L>  The chunk length of the main stack, in write positions (default: that of --ssd-chunk-len)\n",
     "    --main-pathway <P>     The pathway of the main stack (default: that of --pathway)\n",
-    "    --stages <N>           A new model: the number of stages, 1 or 2 (default 1)\n",
-    "    --routing-mode <M>     A new model: routing mode of every stage, start (default) or end\n",
-    "    --router-kind <K>      A new model: router kind of every stage, cosine (default) or predictor (requires end mode)\n",
-    "    --learnable-init-smooth  A new model: use a learnable zero-initialized initial smooth vector in every stage\n",
-    "    --force-end-on-start   A new model: force a chunk end on the last start embedding at stage 0 (requires end mode)\n",
+    "    --stages <N>           A new model: the number of stages, 1 or 2 (default 2)\n",
+    "    --routing-mode <M>     A new model: the routing mode of every stage, end (default) or start\n",
+    "    --router-kind <K>      A new model: the router kind of every stage: cosine, predictor, scaled-cosine, linear-predictor, mlp-predictor or delta-mlp.\n",
+    "                           Default: mlp-predictor with 2 stages, delta-mlp with 1 stage, cosine in start mode. The predictor kinds require end mode\n",
+    "    --no-learnable-init-smooth  A new model: start the smoothing of every stage from zero, not from a learnable vector\n",
+    "    --no-force-end-on-start  A new model: do not force a chunk end on the last start embedding at stage 0 (start mode never forces it)\n",
     "    --step-mode <M>        How a decode step runs the inner H-Net of a stage: masked (default, capturable) or gathered (only rows with a kept position, read on the host)\n",
     "    --show-chunks          Mark kept positions in each sample: before the character in start mode, after in end mode (| for one stage, ‖ for two)\n",
     "    --chunk-log <N>        Print the chunk ratios of each stage once per N training windows (default 100, 0 never)\n",
@@ -44,25 +45,36 @@ const HELP: &str = concat!(
     "    --chunk-probe-valid <N>  With --chunk-probe, also probe N validation stories that repeat a character name (default 5, 0 skips them)",
 );
 
-/// The shape of a new model (a saved model config ignores these).
+/// The default chunk length of the chunkwise forward of every stack
+/// (`--ssd-chunk-len`). The search measured its VRAM and speed with it.
+pub const SSD_CHUNK_LEN: usize = 32;
+
+/// The shape of a new model (a saved model config ignores these). The sizes
+/// come from [`model_config`](crate::model::model_config). These flags set
+/// only the number of stages and the routing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelFlags {
-    /// `--stages`.
+    /// `--stages`: 2 (default) or 1.
     pub stages: usize,
-    /// `--routing-mode`: `Start` (default) or `End`.
+    /// `--routing-mode`: `End` (default) or `Start`.
     pub routing_mode: RoutingMode,
-    /// `--router-kind`: `Cosine` (default) or `Predictor`.
+    /// `--router-kind`. The default depends on the mode and on the stages:
+    /// `MlpPredictor` (2 stages) or `DeltaMlp` (1 stage) in `End` mode,
+    /// `Cosine` in `Start` mode.
     pub router_kind: RouterKind,
-    /// `--learnable-init-smooth`: learnable fresh-row initial smooth vector.
+    /// A learnable initial smooth vector in every stage (default). Off with
+    /// `--no-learnable-init-smooth`.
     pub learnable_init_smooth: bool,
-    /// `--force-end-on-start`: force a chunk end on the last start embedding.
+    /// Force a chunk end on the last start embedding (default in `End`
+    /// mode). Off with `--no-force-end-on-start`, and always off in `Start`
+    /// mode.
     pub force_end_on_start: bool,
 }
 
 impl ModelFlags {
     /// Parse the new-model flags from `pargs`.
     pub fn parse(pargs: &mut pico_args::Arguments) -> Self {
-        let stages = pargs.opt_value_from_str("--stages").unwrap().unwrap_or(1);
+        let stages = pargs.opt_value_from_str("--stages").unwrap().unwrap_or(2);
         assert!(matches!(stages, 1 | 2), "--stages must be 1 or 2");
         let routing_mode = pargs
             .opt_value_from_fn("--routing-mode", |value: &str| match value {
@@ -71,7 +83,13 @@ impl ModelFlags {
                 other => Err(format!("--routing-mode must be 'start' or 'end', got {other:?}")),
             })
             .unwrap()
-            .unwrap_or_default();
+            .unwrap_or(RoutingMode::End);
+        let end_mode = routing_mode == RoutingMode::End;
+        let default_router = match (end_mode, stages) {
+            (false, _) => RouterKind::Cosine,
+            (true, 1) => RouterKind::DeltaMlp,
+            (true, _) => RouterKind::MlpPredictor,
+        };
         let router_kind = pargs
             .opt_value_from_fn("--router-kind", |value: &str| match value {
                 "cosine" => Ok(RouterKind::Cosine),
@@ -85,20 +103,16 @@ impl ModelFlags {
                 )),
             })
             .unwrap()
-            .unwrap_or_default();
-        let learnable_init_smooth = pargs.contains("--learnable-init-smooth");
-        let force_end_on_start = pargs.contains("--force-end-on-start");
+            .unwrap_or(default_router);
+        let learnable_init_smooth = !pargs.contains("--no-learnable-init-smooth");
+        let force_end_on_start = end_mode && !pargs.contains("--no-force-end-on-start");
         let needs_end = matches!(
             router_kind,
             RouterKind::Predictor | RouterKind::LinearPredictor | RouterKind::MlpPredictor
         );
         assert!(
-            !needs_end || routing_mode == RoutingMode::End,
+            !needs_end || end_mode,
             "--router-kind {router_kind:?} requires --routing-mode end",
-        );
-        assert!(
-            !force_end_on_start || routing_mode == RoutingMode::End,
-            "--force-end-on-start requires --routing-mode end",
         );
         Self { stages, routing_mode, router_kind, learnable_init_smooth, force_end_on_start }
     }
@@ -156,7 +170,8 @@ impl Cli {
         let overrides = Overrides::parse(&mut pargs);
         let training_step_flags = TrainingStepFlags::parse(&mut pargs);
         let stage_ssd_path = pargs.opt_value_from_fn("--ssd-path", parse_ssd_path).unwrap().unwrap_or_default();
-        let stage_chunk_len = pargs.opt_value_from_fn("--ssd-chunk-len", parse_ssd_chunk_len).unwrap();
+        let stage_chunk_len =
+            pargs.opt_value_from_fn("--ssd-chunk-len", parse_ssd_chunk_len).unwrap().or(Some(SSD_CHUNK_LEN));
         let stage_pathway = pargs.opt_value_from_fn("--pathway", parse_pathway).unwrap().unwrap_or_default();
         let main_ssd_path =
             pargs.opt_value_from_fn("--main-ssd-path", parse_ssd_path).unwrap().unwrap_or(stage_ssd_path);

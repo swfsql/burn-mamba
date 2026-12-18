@@ -62,16 +62,20 @@
   - a measure of how much a trained model uses the earlier part of a story
     (`-- --context-use`),
   - the bits of whole long stories (`-- --long-stories`).
-- **`hnet-stories`** ([`hnet-stories/README.md`](hnet-stories/README.md), work
-  in progress): a character-level H-Net of Mamba-3 stacks on the same corpus.
-  The model learns where its chunks start or end: the stages run on the
-  characters, and the main stack runs on the chunks. The example also takes
-  `-- --context-use` and `-- --long-stories`, the measures of `tiny-stories`.
-  Its README covers these topics:
-  - the stages,
+- **`hnet-stories`** ([`hnet-stories/README.md`](hnet-stories/README.md)): a
+  character-level H-Net of Mamba-3 stacks on the same corpus. The model
+  learns where its chunks end: the stages run on the characters, and the main
+  stack runs on the chunks. The default is a 2-stage H-Net of 984,479
+  parameters, from a parameter search below 1,000,000 parameters. Its second
+  stage learns word-level chunks. The example also takes `-- --context-use`
+  and `-- --long-stories`, the measures of `tiny-stories`. Its README covers
+  these topics:
+  - the 2-stage and 1-stage configs of the search, and their results,
   - the start embeddings that open a story,
-  - the ratio loss and the learning rate of each stage,
-  - the chunk view of a sample (`-- --show-chunks`).
+  - the training recipe: the length buckets, the ratio loss and the learning
+    rate of each stage,
+  - the chunk view of a sample (`-- --show-chunks`) and the chunk probe
+    (`-- --chunk-probe`).
 
 #### Examples Structure
 

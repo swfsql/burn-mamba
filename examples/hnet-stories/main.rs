@@ -4,9 +4,12 @@
 //! **characters** of the [TinyStories-GPT4-clean] corpus, the corpus of the
 //! `tiny-stories` example. The model learns where its chunks start or end.
 //! Each stage keeps the marked positions, runs its inner H-Net on that shorter
-//! sequence, and expands the result back. Every stack is Mamba-3. This example
-//! is a work in progress: its sizes and hyperparameters are placeholders until
-//! a parameter search.
+//! sequence, and expands the result back. Every stack is Mamba-3.
+//!
+//! The default is a 2-stage H-Net of 984,479 parameters ([`model`]), and
+//! [`training_recipe`] trains it in [`TRAINING_STEPS`] steps. A parameter
+//! search below 1,000,000 parameters chose both. Its second stage cuts after
+//! the space of a word (`word␣│`).
 //!
 //! [TinyStories-GPT4-clean]: https://huggingface.co/datasets/karpathy/tinystories-gpt4-clean
 //!
@@ -25,11 +28,13 @@
 //! learning-rate multipliers. So a resumed run keeps it:
 //!
 //! ```bash
-//! # train and then sample (downloads the 673MB parquet once, if not cached yet)
-//! cargo run --release --example hnet-stories --features backend-flex -- --training --inference
-//! # a two-stage H-Net, sampled with the chunks marked
-//! cargo run --release --example hnet-stories --features backend-flex -- --training --inference \
-//!     -- --stages 2 --show-chunks
+//! # train the default (downloads the 673MB parquet once, if not cached yet),
+//! # then sample with the chunks marked
+//! cargo run --release --example hnet-stories --features backend-cuda -- --training --inference \
+//!     -b 9600 -- --grad-checkpointing --show-chunks
+//! # the 1-stage H-Net
+//! cargo run --release --example hnet-stories --features backend-cuda -- --training \
+//!     -b 9600 -- --stages 1 --grad-checkpointing
 //! ```
 
 #![allow(clippy::let_and_return)]
@@ -38,9 +43,12 @@
 pub use common::{
     cli::AppArgs,
     tiny_stories::dataset,
-    tiny_stories::lm::TinyStoriesConfig,
-    training::{CosineAnnealingLr, Lr, OptimizerConfig, OptimizerKind, TrainingConfig},
+    tiny_stories::lm::{Bucketing, FrontierGate, TinyStoriesConfig},
+    training::{
+        ConstantLr, CosineAnnealingLr, LinearLr, Lr, LrLink, OptimizerConfig, OptimizerKind, TrainingConfig,
+    },
 };
+use burn_stack::optim::{FallbackConfig, muon_config};
 
 /// The example's own flags.
 pub mod cli;
@@ -71,47 +79,16 @@ pub fn launch(app_args: &AppArgs) {
     let autodiff_device = cli.training_step_flags.training_device(&device);
     let dtype = burn::tensor::Tensor::<1>::zeros([1], &device).dtype();
 
-    // setup training and model configs (placeholder values, see the header)
-    let batch_size = 8;
-    let num_epochs = 16;
-    // Characters per training window. Most stories (~820 characters on
-    // average) fit in one window, so most runs are one window long.
-    let seq_len = 1024;
     let loaded = app_args.load_training_config::<TinyStoriesConfig>();
-    let is_fresh = loaded.is_none();
     let mut config = loaded.unwrap_or_else(|| {
         println!("Initializing new training config");
-        // Muon on the hidden weight matrices of every stack, AdamW on
-        // everything else. `--adamw` selects plain AdamW.
-        let optimizer = app_args.optimizer_or(OptimizerKind::MuonAdamW);
-        TinyStoriesConfig::new(
-            TrainingConfig::new(OptimizerConfig::of(optimizer, dtype))
-                .with_num_epochs(num_epochs)
-                .with_batch_size(app_args.batch_size.unwrap_or(batch_size))
-                .with_num_workers(2),
-        )
-        .with_seq_len(seq_len)
+        training_recipe(app_args.optimizer_or(OptimizerKind::MuonAdamW), dtype)
     });
     cli.overrides.apply(&mut config);
     assert!(
         config.pack.is_none(),
         "an H-Net takes no packed rows: its chunks would move the resets. Use --no-pack"
     );
-    if is_fresh {
-        // The LR schedule counts windows. One batch runs the windows of its
-        // longest story: ~1200 characters for 8 draws (see `tiny-stories`).
-        const CHARS_PER_LONGEST_STORY: usize = 1200;
-        let batches_per_epoch = config.train_stories / config.training.batch_size;
-        let training_steps_per_epoch =
-            batches_per_epoch * CHARS_PER_LONGEST_STORY.div_ceil(config.seq_len);
-        // The base rate. The stages multiply it (see `model::lr_multipliers`).
-        config.training.lr = Lr::CosineAnnealing(
-            CosineAnnealingLr::new(config.training.num_epochs * training_steps_per_epoch)
-                .with_max_lr(4e-3)
-                .with_min_lr(4e-4)
-                .with_warmup_training_steps(training_steps_per_epoch / 20), // 5% of an epoch
-        );
-    }
     app_args.override_training_config(&mut config.training, dtype);
     let model_config = app_args.load_model_config().unwrap_or_else(|| {
         println!("Initializing new model config");
@@ -148,6 +125,61 @@ pub fn launch(app_args: &AppArgs) {
     if !app_args.inference && !app_args.training && !cli.context_use && !cli.long_stories && !cli.chunk_probe {
         common::cli::print_nothing_to_run();
     }
+}
+
+/// The training steps of [`training_recipe`]. The LR schedule ends its decay
+/// at step 9,440 and then stays at its floor, so a run stops here with
+/// `-b 9600`. An epoch of the bucketed corpus has more training steps.
+pub const TRAINING_STEPS: usize = 9600;
+
+/// The weight decay of AdamW and of Muon.
+const WEIGHT_DECAY: f32 = 0.1;
+
+/// The training config of a new run: the recipe of the parameter search.
+///
+/// - **Optimizer.** `kind` (Muon on the hidden weight matrices of every
+///   stack and AdamW on everything else, unless `--adamw` or `--sgd`), with
+///   a weight decay of 0.1.
+/// - **Batches.** One batch holds stories of similar length (buckets of
+///   1024, 1536, 2048, 3072 and 4160 characters), about 7450 scored
+///   characters per batch. A batch is one window, so a story is never cut
+///   and the state never carries between windows. A training step is one
+///   batch.
+/// - **LR schedule.** A linear warmup to `4·10⁻³` over 128 steps, `4·10⁻³`
+///   to step 4,630, `10⁻³` to step 8,000, then a cosine to `10⁻⁵` over 1,440
+///   steps. It is the base rate: the stages multiply it by `λˢ`.
+pub fn training_recipe(kind: OptimizerKind, dtype: burn::tensor::DType) -> TinyStoriesConfig {
+    let mut optimizer = OptimizerConfig::of(kind, dtype);
+    if let FallbackConfig::AdamW(adamw) = &optimizer.fallback {
+        optimizer.fallback = FallbackConfig::AdamW(adamw.clone().with_weight_decay(WEIGHT_DECAY));
+    }
+    if optimizer.muon.is_some() {
+        optimizer.muon = Some(muon_config(WEIGHT_DECAY));
+    }
+    let lr = Lr::Chain(vec![
+        LrLink::new(0, Lr::Linear(LinearLr::new(0.0, 4e-3, 128))),
+        LrLink::new(4630, Lr::Constant(ConstantLr::new().with_lr(1e-3))),
+        LrLink::new(
+            8000,
+            Lr::CosineAnnealing(
+                CosineAnnealingLr::new(1440).with_max_lr(1e-3).with_min_lr(1e-5).with_warmup_training_steps(0),
+            ),
+        ),
+    ]);
+    TinyStoriesConfig::new(
+        TrainingConfig::new(optimizer)
+            .with_num_epochs(1)
+            // a bucketed batch takes its stories from `batch_chars`, not from
+            // the batch size
+            .with_batch_size(10)
+            .with_num_workers(2)
+            .with_lr(lr),
+    )
+    .with_seq_len(1024)
+    .with_run_len(1)
+    .with_frontier(FrontierGate::Always)
+    .with_train_stories(262_144)
+    .with_bucketing(Some(Bucketing::new(vec![1024, 1536, 2048, 3072, 4160], 7450)))
 }
 
 fn main() {
