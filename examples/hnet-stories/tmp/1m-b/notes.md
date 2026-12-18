@@ -540,3 +540,45 @@ All 5 lines `done`, with no `VRAM LIMIT`. GPU 1 (Lane B) ran 09:49 → 14:14 UTC
   - Goal (1): no batch-3 arm closes the gap to `v3` at 8×. The best `N=4/2` screen is `enc2dec2` (0.9076, +0.010 vs `v3`), and `n32` at 6× is 0.9027. Main width (`me`) is a cheap place to take params from.
   - Goal (2): `s1enc2` is the first `N=4/2` arm with Cartesia-style eager `word␣│` cuts at both stages, and it keeps the Fig-9 shape. Its loss (+0.052 vs `mlp`) is the open problem.
   - Next candidates: `s1enc2` funded from Main width (`me=1`) instead of a Main layer, so it keeps `mL=3` (or adds `dec=2/1`), possibly at `N=3/2`. Then a ladder of the best one to check whether the eager cuts and the Fig-11 hints hold to 14.4k.
+
+## Session 2, batch 4 (2026-12-18): Option A, combine the batch-3 winners (Claude Opus 5.5)
+
+**Goal of batch 4.** Four 3230-step screens (2 per GPU, ~2.2 h) combine the batch-3 winners before the next 14.4k ladder: the 2-layer `Encoder₁` of `s1enc2` (eager `word␣│` cuts), the 2-layer `Decoder₀` of `asymdec`, `N=3/2` (`n32`), and Main width as the budget source (`me=1`, from `enc2dec2`). The binary is the same (`v0.94.0-c083c350`), with no code changes.
+
+### Arms (`gen.py`; all `rkind=MlpPredictor`, `alphas=0.03/0.01`, `lrm=1.2/1.1/1.0`, Main `me=1`)
+
+| cfg | base | change | Main | params |
+|---|---|---|---|---:|
+| `s2-n42-a003-mlp-s1enc2-dec2` | `asymdec` | `enc=1/2`, `me=1` (so `enc=1/2 dec=2/1`) | `mL=2 mV=6` | 984,479 |
+| `s2-n32-a003-mlp-s1enc2-dec2` | the arm above | `N=3/2` | `mL=2 mV=6` | 984,479 |
+| `s2-n42-a003-mlp-s1enc2-me1` | `s1enc2` | `me=1`, `mL=2 mV=6 → mL=4 mV=4` | `mL=4 mV=4` | 995,959 |
+| `s2-n32-a003-mlp-enc2dec2` | `enc2dec2` | `N=3/2` | `mL=2 mV=6` | 993,247 |
+
+- At `me=1`, a Main real layer costs ~68.3k params (124,716 at `me=2`). `mL=4 mV=4` fits (995,959), so `s1enc2-me1` uses it, not the `mL=3 mV=5` fallback.
+- `s1enc2-me1` is not a pure depth ablation. Against `s1enc2` it has 4 real Main layers instead of 2, but 4 applied layers instead of 6 (no shared weights, `mV = mL`), and half the Main width. Against `mlp` (`mL=3 mV=5`, `me=2`) it has 1 more real layer, 1 fewer applied layer, and half the width.
+
+### Batch-4 VRAM smoke (local RTX 2060, 150 steps per arm, `run_b2_smoke.sh <4 arms>`, log `smoke_b4.log`)
+All 4 arms finished (rc 0), with no `VRAM LIMIT`.
+
+| cfg | max `prof` peak | + ~140 MiB context | ms/step (`prof n=150`) |
+|---|---:|---:|---:|
+| `s2-n42-a003-mlp-s1enc2-dec2` | 2189 MB | ~2329 MB | 1116 |
+| `s2-n32-a003-mlp-s1enc2-dec2` | 2285 MB | ~2425 MB | 1231 |
+| `s2-n42-a003-mlp-s1enc2-me1` | 2044 MB | ~2184 MB | 992 |
+| `s2-n32-a003-mlp-enc2dec2` | 2333 MB | ~2473 MB | 1104 |
+
+- **VRAM: pass.** The highest process peak is ~2473 MB, ~1.1 GB below 3600 MiB.
+- **Early collapse and recovery (Fig 9), `kept/row` (Stage 0 / Stage 1) from `chunks@`:**
+
+  | cfg | Stage 0 low | Stage 0 back | Stage 1 low, Stage 0 up | Stage 1 back |
+  |---|---|---:|---|---:|
+  | `s1enc2-dec2` | 0, partial at 10–20 (93, 51) | 30 | 30–40 (≤8.6), after a short return at 20 (30.5) | 50 |
+  | `n32-s1enc2-dec2` | 0 and 20 (≤3.1), partial at 10 (113) | 30 | 30–40 (≤22.4) | 50–60 |
+  | `s1enc2-me1` | 0–10 | 20 | **20–40** (0 kept) | 50–60 (dip at 100: 37.5) |
+  | `n32-enc2dec2` | 0–10 | 20 | **20–50** (≤1.7) | 60 |
+
+  - All 4 arms have a Stage-1-only collapse window. `n32-enc2dec2` has the longest (4 log points), while `enc2dec2` at `N=4/2` had none (batch 3, smoke and T4).
+  - At step 140, all arms are near their targets.
+
+### Batch-4 Kaggle queue (`kaggle/kqueue-b4.txt`, copied to `kaggle/kqueue.txt`; not pushed: waiting for review)
+4 lines, one `screen.sh <cfg> <cfg> 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10` per arm, in the table order. `qsrc.py` lists no source runs, and no run name exists in `runs/`. The lanes take the next free line, so each GPU runs 2 screens (~2.2 h).

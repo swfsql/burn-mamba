@@ -1,0 +1,4 @@
+./screen.sh s2-n42-a003-mlp-s1enc2-dec2 s2-n42-a003-mlp-s1enc2-dec2 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10
+./screen.sh s2-n32-a003-mlp-s1enc2-dec2 s2-n32-a003-mlp-s1enc2-dec2 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10
+./screen.sh s2-n42-a003-mlp-s1enc2-me1 s2-n42-a003-mlp-s1enc2-me1 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10
+./screen.sh s2-n32-a003-mlp-enc2dec2 s2-n32-a003-mlp-enc2dec2 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10

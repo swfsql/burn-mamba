@@ -1,0 +1,1 @@
+S=2 d=128/128 enc=1/2 dec=2/1 eV=2/2 dV=2/2 suntie=1 r=96/64 p=32/32 srot=Quaternion4D/Quaternion4D srf=0.042/0.0625 mgr=4/4 md=128 mL=2 mV=6 muntie=light mr=48 mp=16 mrot=Quaternion4D mrf=0.084 mmgr=4 mgr_depth=1 mgr_pvl=1 N=4/2 rmode=End rkind=MlpPredictor gd=1/1 ismooth=1/1 fstart=1 init=burn tie=0 start=4 alphas=0.03/0.01 lrm=1.2/1.1/1.0 cmult=32 me=1
