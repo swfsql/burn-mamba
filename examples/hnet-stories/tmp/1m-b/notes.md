@@ -580,5 +580,6 @@ All 4 arms finished (rc 0), with no `VRAM LIMIT`.
   - All 4 arms have a Stage-1-only collapse window. `n32-enc2dec2` has the longest (4 log points), while `enc2dec2` at `N=4/2` had none (batch 3, smoke and T4).
   - At step 140, all arms are near their targets.
 
-### Batch-4 Kaggle queue (`kaggle/kqueue-b4.txt`, copied to `kaggle/kqueue.txt`; not pushed: waiting for review)
+### Batch-4 Kaggle queue (`kaggle/kqueue-b4.txt`; batch `20261218-022330`, kernel version 7, pushed ~02:33 UTC after review)
+This time the CLI push worked (no `SaveKernel` 404, no REST fallback). The push took ~10 min (48 MB payload). The kernel was `RUNNING` at 02:33 and still at 02:36 UTC (so no step failed at its start). Expected end: ~04:50 UTC.
 4 lines, one `screen.sh <cfg> <cfg> 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10` per arm, in the table order. `qsrc.py` lists no source runs, and no run name exists in `runs/`. The lanes take the next free line, so each GPU runs 2 screens (~2.2 h).
