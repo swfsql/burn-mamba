@@ -627,3 +627,14 @@ All 4 screens `done`, with no `VRAM LIMIT`. GPU 0 ran `s1enc2-dec2` then `s1enc2
   - Goal (1) candidate for a 14.4k ladder: `n32-enc2dec2` (ties `v3` at 3230).
   - Goal (2) candidate: `n32-s1enc2-dec2` (96.8% eager Stage-1 cuts, a short Fig-9 window, the best loss of the eager arms).
   - No arm shows Fig-11 merging at 3230. In batch 3, the `asymdec` ladder did not show it at 14.4k either.
+
+## Session 2, batch 5 (2026-12-18): the 2 batch-4 winners to 5630 and 9600 (Claude Opus 5.5)
+
+**Goal of batch 5.** Extend `n32-enc2dec2` (Goal 1: loss) and `n32-s1enc2-dec2` (Goal 2: eager cuts) from their 2630-step trunks to `5630` and `9600`, one per T4. The run stops at 9600 to save Kaggle quota. Checks: loss against `v3` (0.8267 / 0.7620) and `asymdec` (0.8640 / 0.7987), whether the 96.8% eager Stage-1 cuts of `n32-s1enc2-dec2` hold, and whether Fig-11 merging appears by 9600. No new configs, no code changes, no local smoke (the binary is the same, `v0.94.0-c083c350`).
+
+### Batch-5 Kaggle queue (`kaggle/kqueue-b5.txt`; batch `20261218-073255`, kernel version 8, pushed ~07:42 UTC, `kpush.sh 4`)
+- Line 1: `extend.sh` `n32-enc2dec2 → -5630` (`2000 1000`) `&& -5630 → -9600` (`3370 1600`), with `--ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 50`.
+- Line 2: the same 2 rungs for `n32-s1enc2-dec2`.
+- `qsrc.py` lists the 2 source trunks: `s2-n32-a003-mlp-enc2dec2` and `s2-n32-a003-mlp-s1enc2-dec2` (both at step 2630, with the `4630 / 8000–12000` LR chain). None of the 4 new run names is in `runs/`.
+- The CLI push worked (no REST fallback), with a 63 MB payload and a budget of 4.0 h (a line that would start after 4 h is skipped; both lines start at once). The kernel was `RUNNING` at 07:42 and still at 07:45 UTC. Expected end: ~10:35 UTC (7,970 steps per line at ~1.25 s/step).
+- After `kaggle/kpull.sh`: `summ.py`, `./cprobe.sh <run> >> runs/<run>/cprobe.txt` and `bclass.py` (plus `--s1`) on `n32-enc2dec2-{5630,9600}-d` and `n32-s1enc2-dec2-{5630,9600}-d`.
