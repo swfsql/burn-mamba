@@ -678,3 +678,62 @@ Both lines `done` (07:42 → 10:33 / 10:34 UTC, ~2.85 h), with no `VRAM LIMIT`. 
 - **Reading.**
   - Goal (1): neither arm catches `v3` at 5630 or 9600. The `MlpPredictor` gap to `v3` grows with training for `n32-enc2dec2`.
   - Goal (2): `n32-s1enc2-dec2` has Cartesia-style eager `word␣│` Stage-1 cuts that hold to 9600 (97.1%), the Fig-9 collapse (batch 4), and a loss only +0.005 behind the best `MlpPredictor` arm. Fig-11 merging is still missing. In this probe, a name is one Stage-1 chunk from its first mention, so a Fig-11 test at `N=3/2` needs a Stage-0 view (the `B┆orvexila` split does not change over mentions) or names long enough to need several Stage-1 chunks.
+
+## Season closing remarks (Claude Opus 5.5)
+
+The pure-Mamba-3 `< 1M` season ends here. `n32-s1enc2-dec2` is now the default of `cargo run --example hnet-stories` (commit `6953061e`), and `--stages 1` gives `s1-r128-q0625-mgr1`. The example README holds the configs, the recipe and the results without `tmp/`. One seed per number below unless a mean is given.
+
+### 1. Final scoreboard and verdict
+
+Valid bits per character (whole valid 256, `primary + case`):
+
+| model | params | 3230 | 5630 | 9600 | 14400 | Goal (2) behaviors |
+|---|---:|---:|---:|---:|---:|---|
+| flat `h16-V7u` (2-seed mean, baseline) | 995.9k | 0.8602 | 0.8022 | 0.7459 | 0.7197 | – |
+| old LH-Net `R-N125` (2-seed mean, baseline) | 993.5k | 0.8589 | 0.8009 | 0.7441 | 0.7169 | – |
+| **1 stage `s1-r128-q0625-mgr1`** (2-seed mean) | 998,776 | 0.8605 | 0.8009 | 0.7441 | **0.7169** | – (1 stage) |
+| 2 stages `v3` (`N=2/2`, `DeltaMlp`) | 996,683 | 0.8979 | 0.8267 | 0.7620 | **0.7320** | Fig 9, S1 eager 61–65% |
+| 2 stages `asymdec` (`N=4/2`, `MlpPredictor`) | 980,831 | 0.9371 | 0.8640 | 0.7987 | 0.7664 | Fig 9, S1 pre-space 71% |
+| 2 stages `n32-enc2dec2` (`N=3/2`) | 993,247 | 0.8998 | 0.8353 | **0.7743** | – | Fig 9, mid-word cuts |
+| **2 stages `n32-s1enc2-dec2`** (`N=3/2`, the default) | 984,479 | 0.9232 | 0.8441 | 0.7792 | – | Fig 9, **S1 eager 97.1%**, lookahead 0.2% |
+| m15 diagnostic (`N=4/2`, 17.8M, not `< 1M`) | 17.8M | 0.7886 | – | – | – | Fig 9, lookahead cuts |
+
+- **Goal (1), loss: met by 1 stage only, by a small margin.** The 1-stage H-Net ties the old LH-Net (0.7169) and beats flat by 0.0028 at 14.4k. No 2-stage H-Net beats flat at any milestone. The best one (`v3`) is +0.012 behind flat at 14.4k, and every `MlpPredictor` 2-stage is +0.03 or more behind at 9600. With this recipe, the `< 1M` pure-Mamba-3 ceiling sits at ~0.717 bits at 14.4k. A second stage costs ≥ 0.012 bits, and its eager word cuts cost ~0.035 more (at 9600: `n32-s1enc2-dec2` 0.7792 against the 1-stage 0.7444).
+- **Goal (2), Cartesia behaviors: two of three.**
+  - Fig 9 (early Stage-1 collapse and recovery): met in almost every `α₀=0.03` arm and at 17.8M. The `< 1M` windows are short (10–40 steps), not the long collapse of the blog plot.
+  - Eager `word␣│` cuts: met. `n32-s1enc2-dec2` holds 96–97% from 3230 to 9600 at 6×. `s1enc2-me1` gets 88% / 82% (Stage 1 / Stage 0) at 8×, at a large loss cost.
+  - Fig 11 (in-context merging of a repeated new name): **not met** by any run, 1 or 2 stages, up to 14.4k, nor by m15. Earlier notes report `v3` hints (`Krixel 1→0`, `Mipralune 3→2→1`). No later probe repeats a clear trend. The reprobe of `v3` with `bclass.py` found 61–65% eager Stage-1 cuts, not the 100% of the earlier note (that note counted another measure).
+- **Verdict.** Under `< 1M` and pure Mamba-3, an H-Net can learn Cartesia-style word tokens and the Fig-9 dynamics. It pays in loss for them, and it does not learn in-context merging. A 1-stage H-Net at 1.25× is the loss choice. A 2-stage H-Net at 6× is the tokenization choice.
+
+### 2. Transferable lessons (for sibling projects, also sequence, music and MIDI)
+
+1. **The router input decides the boundary type.** `Router₁` reads only the output of `Encoder₁`. A second real layer in `Encoder₁` moved the Stage-1 cuts from `word│␣` to `word␣│` (0% → 69.5% at 8×, 96.8% at 6×). More depth in `Decoder₀` or `Encoder₀` did not. For any event stream, put the capacity that must "see" a boundary in the encoder that feeds its router.
+2. **A difference term in the router causes lookahead cuts.** `DeltaMlp` (`[x̂ₜ, x̂ₜ − x̂ₜ₋₁]`) gave the best raw loss at low compression, but at `N=4/2` it cut one symbol into the next unit (`w│as`: 47% Stage-1 lookahead). The unary `MlpPredictor` removed most of it (0–12%). In MIDI terms, a delta router can learn to cut after the first event of the next group. The eager cut is after the time-shift that closes the current group.
+3. **A deep `Decoder₀` at high compression undoes eager cuts.** With `dec=2/1`, the `s1enc2` cuts went to 0% eager at 8× but stayed at 97% at 6×. The 17.8M m15 (4-layer decoders, 8×) also cut with lookahead. Read compression and decoder depth together.
+4. **Main width is a cheap parameter source in a small H-Net.** Main `expand 2 → 1` freed 112,832 params, and the arm that spent them on a Stage-0 layer gained 0.030. A Stage-0 layer beat a Main layer (−0.020 decoder, −0.010 encoder). A Stage-1 encoder layer (+0.052) and a Stage-0 SwiGLU (+0.028, with 21% lookahead cuts again) did not.
+5. **Real against virtual Main layers.** 4 real Main layers (applied once each, expand 1) and 2 real layers ×6 (expand 2) scored within 0.004 (`s1enc2-me1` against `s1enc2`). Real Main layers did not buy loss here. Virtual layers with untied norms give depth at almost no parameter cost.
+6. **Compression trades against loss, smoothly.** At `< 1M`: 4× (`v3`) < 6× (`n32`, +0.005 at 3230) < 8× (`asymdec`, +0.039). The gap shrinks a little with training, but it does not close by 14.4k.
+7. **`α` must scale with the model and the stage.** With `DeltaMlp`, `α₀=0.3` kept Stage 0 alive early. With `MlpPredictor`, it did not, and the reference `α₀=0.03` gave the cleanest Fig-9 shape. A cosine anneal `0.3 → 0.03` cost +0.017. At 17.8M, `α₁=0.01` could not hold Stage 1 at its target (it stayed at `L2/L1 ≈ 0.69` against 0.5). Set `α` per stage, and expect a larger model to need a larger `α` on its inner stages.
+8. **Fig-9 dynamics come from the router init and `α`.** With the router bias at −0.4 and `End` mode, both stages start with ~1 kept position per row. Stage 0 recovers in 10–30 steps, Stage 1 after it. An extra `Encoder₀` layer at 8× removed the Stage-1-only window, and `N=3/2` restored it. Watch `chunks@` every 10 steps for the first 150 steps of any new shape.
+9. **Fixed choices of the season, not ablated here:** `gated_dechunk`, 4 start embeddings with `force_end_on_start`, `learnable_init_smooth`, equal widths with no `narrow_last`. The 600-step diagnostics (`ab1`–`ab5`) measured some neighbors of these choices:
+   - `End` beat `Start` (−0.37 at step 600 on a 2-stage, −0.005 on a 1-stage).
+   - The Burn init beat the reference init (−0.15).
+   - `Quaternion4D` beat `Complex2D` (−0.017).
+   - The CAB proxy loss hurt (+0.045).
+10. **Measurement habits that paid.** Judge VRAM inside the process (`prof` peak + ~140 MiB). Classify every cut (`bclass.py`: eager, pre-space, lookahead, mid-word) instead of reading a few marked lines. Probe several milestones of one run. Screen at 3230 steps first: the ranking at 3230 held at 9600 for every pair that we extended.
+
+### 3. Future experiments and extrapolations
+
+- **With `origin/hybrid` (SWA / attention):**
+  1. One SWA or attention layer in `Encoder₁` (lesson 1: `Router₁` reads only `Encoder₁`). In-context merging needs `Router₁` to recognize an earlier mention, and a recurrent `< 1M` encoder did not do it. This is the first test for Fig 11.
+  2. An attention Main stack (the Cartesia layout), funded from Main width as in lesson 4. Check whether the 2-stage loss gap to the 1-stage H-Net closes at 9600.
+  3. Keep `n32-s1enc2-dec2` as the control arm, and reuse the batch format: a 150-step smoke, 3230-step screens, then a ladder of the winners.
+- **Without new code:**
+  - The `n32-s1enc2-dec2` ladder to 14.4k (`extend.sh` from the 8000-step trunk, `4000 2400`) and a second seed. At the 9600 → 14400 gain of `v3` and `asymdec` (~0.03), it would land at ~0.748 (an estimate).
+  - Probe texts with longer new names (3+ Stage-1 chunks at the first mention), so that a Fig-11 trend has room to show at `N=3/2`.
+  - A 15M H-Net with the `n32-s1enc2-dec2` shape (`N=3/2`, a deep `Encoder₁`, a shallow `Decoder₀`), to separate capacity from shape in the m15 lookahead result.
+- **Other modalities (music, MIDI event streams):**
+  - Pick `Nˢ` from the units of the domain: events per onset group for Stage 0, onset groups per beat or bar for Stage 1. Check the cuts against the time-shift tokens, as `bclass.py` checks them against spaces.
+  - Use a unary router and a deep encoder before each router. Expect a delta router to cut late.
+  - The Fig-11 analog is a repeated motif. A probe that repeats a motif and counts Stage-1 chunks per repeat is the direct port of `--chunk-probe`.
+  - Start embeddings with a forced end give a clean piece start, with no separator event.
