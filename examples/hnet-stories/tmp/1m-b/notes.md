@@ -638,3 +638,43 @@ All 4 screens `done`, with no `VRAM LIMIT`. GPU 0 ran `s1enc2-dec2` then `s1enc2
 - `qsrc.py` lists the 2 source trunks: `s2-n32-a003-mlp-enc2dec2` and `s2-n32-a003-mlp-s1enc2-dec2` (both at step 2630, with the `4630 / 8000–12000` LR chain). None of the 4 new run names is in `runs/`.
 - The CLI push worked (no REST fallback), with a 63 MB payload and a budget of 4.0 h (a line that would start after 4 h is skipped; both lines start at once). The kernel was `RUNNING` at 07:42 and still at 07:45 UTC. Expected end: ~10:35 UTC (7,970 steps per line at ~1.25 s/step).
 - After `kaggle/kpull.sh`: `summ.py`, `./cprobe.sh <run> >> runs/<run>/cprobe.txt` and `bclass.py` (plus `--s1`) on `n32-enc2dec2-{5630,9600}-d` and `n32-s1enc2-dec2-{5630,9600}-d`.
+
+### Batch-5 results (pulled 2026-12-18, `kaggle/out/20261218-104929` = batch `20261218-073255`, binary `v0.94.0-c083c350`; probes `runs/<run>/cprobe.txt`, flex)
+Both lines `done` (07:42 → 10:33 / 10:34 UTC, ~2.85 h), with no `VRAM LIMIT`. T4 peak 2285 MB (`n32-enc2dec2`) and 2333 MB (`n32-s1enc2-dec2`). Trunk speed 1220–1304 ms/step. Stage ratios hold their targets to the end (`L1/L0 0.33–0.34`, target 0.333; `L2/L1 0.48–0.51`).
+
+| run | params | 3230 | 5630 | 9600 |
+|---|---:|---:|---:|---:|
+| `n32-enc2dec2` | 993,247 | **0.8998** | **0.8353** | **0.7743** |
+| `n32-s1enc2-dec2` | 984,479 | 0.9232 | 0.8441 | 0.7792 |
+| `v3` (`N=2/2`, `DeltaMlp`) | 996,683 | 0.8979 | 0.8267 | 0.7620 |
+| `asymdec` (`N=4/2`, `MlpPredictor`) | 980,831 | 0.9371 | 0.8640 | 0.7987 |
+| `s2-d128-n252` (`N=2.5/2`, `DeltaMlp`) | 995.5k | 0.9588 | 0.8695 | 0.7999 |
+| flat `h16-V7u` (2-seed mean) | 995.9k | 0.8602 | 0.8022 | 0.7459 |
+
+| Δ | 3230 | 5630 | 9600 |
+|---|---:|---:|---:|
+| `n32-enc2dec2 − v3` | +0.002 | +0.009 | +0.012 |
+| `n32-s1enc2-dec2 − v3` | +0.025 | +0.017 | +0.017 |
+| `n32-s1enc2-dec2 − n32-enc2dec2` | +0.023 | +0.009 | +0.005 |
+| `n32-enc2dec2 − asymdec` | −0.037 | −0.029 | −0.024 |
+
+- **Loss.** Both arms are the best `MlpPredictor` 2-stage runs at every milestone, but `v3` pulls ahead with training. `n32-enc2dec2` goes from +0.002 to +0.012, and `n32-s1enc2-dec2` stays at +0.017 from 5630 on. The eager arm closes most of its gap to `n32-enc2dec2` (+0.023 → +0.005). From 9600 to 14400, `v3` gained 0.030 and `asymdec` 0.032. The same gain would put the two arms at ~0.744 and ~0.748 at 14.4k (an estimate, not a run), still behind `v3` (0.7320) and flat (0.7197).
+- **Boundaries (`bclass.py`, 13 probe texts):**
+
+  | run | S1 eager | S1 pre-space | S1 lookahead | S1 mid-word | S0 eager | S0 lookahead | S0 mid-word |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | `n32-enc2dec2-d` (3230) | 4.5% | 36.8% | 8.6% | 43.3% | 3.1% | 10.7% | 51.4% |
+  | `n32-enc2dec2-5630-d` | 6.0% | 37.1% | 9.6% | 42.5% | 2.9% | 10.5% | 52.5% |
+  | `n32-enc2dec2-9600-d` | 5.6% | 39.7% | 10.0% | 40.7% | 3.3% | 10.8% | 51.9% |
+  | `n32-s1enc2-dec2-d` (3230) | 96.8% | 1.4% | 1.6% | 0.0% | 61.3% | 7.2% | 16.0% |
+  | `n32-s1enc2-dec2-5630-d` | 96.1% | 0.9% | 0.2% | 2.5% | 60.2% | 7.1% | 17.4% |
+  | `n32-s1enc2-dec2-9600-d` | **97.1%** | 1.8% | **0.2%** | 0.7% | 60.2% | 7.0% | 17.5% |
+
+  - **The eager cuts hold to 9600.** `n32-s1enc2-dec2` keeps 96–97% eager Stage-1 cuts, and its Stage-1 lookahead falls to 0.2%. The cuts at 9600: `there │was │a ┆little ┆girl │named┆ │B┆orvexila.┆ │B┆orvexila │loved │to ┆play │in`. Stage 0 still splits the capital of a name (`B┆orvexila`), and a space after a full stop is often its own Stage-0 chunk (`garden.┆ │`).
+  - `n32-enc2dec2` stays mid-word at both stages over the whole ladder (Stage 0 ~52% mid-word, ~10% lookahead: `li┆ttle│ g┆i┆r┆l`, `B┆or┆v┆e┆x┆ila`).
+- **In-context merging (Fig 11): none by 9600.**
+  - `n32-s1enc2-dec2`: the synthetic names are one Stage-1 chunk from the first mention (`s1_splits = 0` on all mentions of Borvexila, Mipralune, Krixel and Bartholomew at 5630 and 9600), and the Stage-0 splits are flat (`B┆orvexila`: `s0 = 1` ×6). So the names are word-level Stage-1 tokens at once, and nothing is left to merge. The only drops are small: refrain `s1_chunks = 7 7 6 6 6 6 6 6` at 9600 and Velnorith `s1 = 1 → 0`.
+  - `n32-enc2dec2`: the Stage-1 splits go up, not down (Borvexila `s1 = 0 0 0 1 1 1` at 5630, Krixel `0 0 0 1 1`, Bartholomew `0 1 0 1 1 1`). The Stage-0 splits are flat at 3–7 per name.
+- **Reading.**
+  - Goal (1): neither arm catches `v3` at 5630 or 9600. The `MlpPredictor` gap to `v3` grows with training for `n32-enc2dec2`.
+  - Goal (2): `n32-s1enc2-dec2` has Cartesia-style eager `word␣│` Stage-1 cuts that hold to 9600 (97.1%), the Fig-9 collapse (batch 4), and a loss only +0.005 behind the best `MlpPredictor` arm. Fig-11 merging is still missing. In this probe, a name is one Stage-1 chunk from its first mention, so a Fig-11 test at `N=3/2` needs a Stage-0 view (the `B┆orvexila` split does not change over mentions) or names long enough to need several Stage-1 chunks.
