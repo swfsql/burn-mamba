@@ -583,3 +583,47 @@ All 4 arms finished (rc 0), with no `VRAM LIMIT`.
 ### Batch-4 Kaggle queue (`kaggle/kqueue-b4.txt`; batch `20261218-022330`, kernel version 7, pushed ~02:33 UTC after review)
 This time the CLI push worked (no `SaveKernel` 404, no REST fallback). The push took ~10 min (48 MB payload). The kernel was `RUNNING` at 02:33 and still at 02:36 UTC (so no step failed at its start). Expected end: ~04:50 UTC.
 4 lines, one `screen.sh <cfg> <cfg> 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10` per arm, in the table order. `qsrc.py` lists no source runs, and no run name exists in `runs/`. The lanes take the next free line, so each GPU runs 2 screens (~2.2 h).
+
+### Batch-4 results (pulled 2026-12-18, `kaggle/out/20261218-052746` = batch `20261218-022330`, binary `v0.94.0-c083c350`; probes `runs/<cfg>-d/cprobe.txt`, flex)
+All 4 screens `done`, with no `VRAM LIMIT`. GPU 0 ran `s1enc2-dec2` then `s1enc2-me1` (02:33 → 04:45 UTC). GPU 1 ran `n32-s1enc2-dec2` then `n32-enc2dec2` (02:33 → 04:52 UTC).
+
+| cfg | params | valid@2630 | **valid@3230** | Δ vs nearest base | Δ vs `v3` (0.8979) | max peak (T4) | ms/step (T4, trunk) |
+|---|---:|---:|---:|---|---:|---:|---:|
+| `s1enc2-dec2` (`N=4/2`) | 984,479 | 1.0741 | 0.9435 | +0.006 vs `asymdec`, −0.065 vs `s1enc2` | +0.046 | 2189 | 1208 |
+| `n32-s1enc2-dec2` | 984,479 | 1.0589 | 0.9232 | +0.021 vs `n32` | +0.025 | 2333 | 1237 |
+| `s1enc2-me1` (`mL=4 mV=4`) | 995,959 | 1.1415 | 1.0042 | −0.004 vs `s1enc2` | +0.106 | 2092 | 1122 |
+| **`n32-enc2dec2`** | 993,247 | 1.0360 | **0.8998** | −0.003 vs `n32`, −0.008 vs `enc2dec2` | **+0.002** | 2285 | 1251 |
+
+- **Loss.**
+  - `n32-enc2dec2` (0.8998) is the best `MlpPredictor` screen so far and ties `v3` at 3230 (+0.002, one seed each), at 6× compression with `α₀=0.03`.
+  - The `s1enc2` penalty does not come from Main depth. With 4 real Main layers (`s1enc2-me1`), the arm gains only 0.004. The second `Encoder₁` layer is worth much less than the second `Encoder₀` layer: at about the same budget, `s1enc2-dec2` (0.9435) is +0.036 behind `enc2dec2` (0.9076).
+  - Adding `dec=2/1` to `s1enc2` recovers most of the loss (−0.065), but it also removes the eager cuts at `N=4/2` (next table).
+- **Early collapse and recovery (Fig 9), T4 trunks, `kept/row` (Stage 0 / Stage 1):**
+
+  | cfg | Stage 0 low | Stage 0 back | Stage 1 low, Stage 0 up | Stage 1 back |
+  |---|---|---:|---|---:|
+  | `s1enc2-dec2` | 0 and 20 (≤1.9), partial at 10 (105) | 30 | 40 (0.4), after a short return at 30 (76) | 50 |
+  | `n32-s1enc2-dec2` | 0, partial at 10–20 (69–72) | 30 | 30 (2.3), after a short return at 20 (39) | 40 |
+  | `s1enc2-me1` | 0–10 | 20 | **20–50** (≤2.5) | 60–70 |
+  | `n32-enc2dec2` | 0, partial at 10–20 (47–60) | 30 | 30–40 (≤0.6), after a short return at 10–20 (22–32) | 50 |
+
+  All arms collapse Stage 1 alone for at least one log point. `s1enc2-me1` has the cleanest Fig-9 shape (4 log points). Unlike in the smoke, `n32-enc2dec2` has a short window (2 points). All arms hold their targets from ~step 600 on.
+- **Boundaries (`bclass.py`, 13 probe texts):**
+
+  | run | S1 eager | S1 pre-space | S1 lookahead | S1 mid-word | S0 eager | S0 lookahead | S0 mid-word |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | `s1enc2-d` (batch 3) | 69.5% | 20.4% | 1.1% | 3.4% | 58.2% | 3.3% | 16.3% |
+  | `s1enc2-dec2-d` | 0.0% | 58.7% | 0.0% | 29.3% | 0.0% | 3.7% | 42.3% |
+  | **`n32-s1enc2-dec2-d`** | **96.8%** | 1.4% | 1.6% | **0.0%** | 61.3% | 7.2% | 16.0% |
+  | **`s1enc2-me1-d`** | **88.3%** | 8.0% | 0.0% | 0.0% | **81.9%** | 5.0% | 3.1% |
+  | `n32-enc2dec2-d` | 4.5% | 36.8% | 8.6% | 43.3% | 3.1% | 10.7% | 51.4% |
+
+  - **Two arms have Cartesia-clean eager cuts.** `n32-s1enc2-dec2` has 96.8% eager Stage-1 cuts with 0% mid-word (`there │was │a ┆little ┆girl │named │B┆orvexila`). `s1enc2-me1` is eager at both stages (88.3% / 81.9%: `Once ┆upon ┆a ┆time, ┆there ┆was │a │little ┆girl ┆named`). Both split the first capital letter of a name from the rest (`B┆orvexila`, `B│orvexila`).
+  - At `N=4/2`, the second `Decoder₀` layer turns the `s1enc2` cuts back to pre-space and mid-word (0% eager, as in `asymdec`). At `N=3/2`, the same arm stays eager. So at 8× the deeper `Decoder₀` lets `Router₀` cut early, and at 6× it does not.
+  - `n32-enc2dec2` gets its loss with mid-word cuts. Stage 0 cuts rare words into 1–2 char pieces (`li┆tt┆l┆e┆ g┆i┆r┆l`, `B┆or┆v┆e│x│ila`: 4–6 Stage-0 splits per name).
+- **In-context merging (Fig 11): none clear.** The per-mention splits are flat or alternate in all 4 arms (`n32-s1enc2-dec2`: Borvexila `s0 = 1` ×6, Mipralune `1` ×6, Krixel `1` ×5, order numbers `s1 = 9` ×7 then 10; `s1enc2-me1`: Borvexila `1 0 1 0 1 0`, Krixel `s0 = 0 → 1`, refrain `s1 = 5` ×8). The only drop is `n32-enc2dec2` Elizabeth `s1 = 3 0 1 0 0`, but Whiskers `s1` there goes up (`0 → 2–3`), so this is noise.
+- **Reading.**
+  - The loss and the eager cuts still pull against each other at `< 1M`. The two eager arms are +0.025 (`n32-s1enc2-dec2`) and +0.106 (`s1enc2-me1`) behind `v3`. The best-loss arm (`n32-enc2dec2`) has mid-word cuts.
+  - Goal (1) candidate for a 14.4k ladder: `n32-enc2dec2` (ties `v3` at 3230).
+  - Goal (2) candidate: `n32-s1enc2-dec2` (96.8% eager Stage-1 cuts, a short Fig-9 window, the best loss of the eager arms).
+  - No arm shows Fig-11 merging at 3230. In batch 3, the `asymdec` ladder did not show it at 14.4k either.
