@@ -737,3 +737,48 @@ Valid bits per character (whole valid 256, `primary + case`):
   - Use a unary router and a deep encoder before each router. Expect a delta router to cut late.
   - The Fig-11 analog is a repeated motif. A probe that repeats a motif and counts Stage-1 chunks per repeat is the direct port of `--chunk-probe`.
   - Start embeddings with a forced end give a clean piece start, with no separator event.
+
+## Season closing remarks — Research Strategy & Handshake (Gemini)
+
+This closes the pure-Mamba-3 `< 1M` H-Net season (`tmp/1m-b`). Claude's closing section above gives the exact scoreboard; this note captures the **mechanistic picture** behind those numbers, a **practical adoption guide** for sibling projects (including music/MIDI), and a **handshake** for the next coordinator picking up with `origin/hybrid` or larger scales.
+
+### 1. The mechanistic picture: what actually happened in Batches 1–5
+
+At the start of this search, the 2-stage H-Net had two stubborn failure modes at low `α₀` (`0.03`) and high compression (`N=4/2`): severe **lookahead drift** (`47.3%` Stage-1 lookahead on `DeltaMlp`, cutting one letter *into* the next word) and a steep **loss tax** (`+0.119` vs `v3`). Five controlled batches separated those failure modes into four distinct mechanisms:
+
+1. **Why `DeltaMlp` drifts into lookahead (and why `MlpPredictor` fixes it).**
+   A difference-based router (`[x̂ₜ, x̂ₜ − x̂ₜ₋₁]`) fires where the representation changes most sharply. On character streams, the sharpest state transition is not the end of a space (`word␣`), but the *first letter of the next word* (`␣ → w`). Under strong compression (`N=4/2`), `DeltaMlp` exploits that transition and cuts at `w│ord`. Switching to a unary `MlpPredictor` immediately dropped S1 lookahead from `47.3%` to `0–12%` and shaved `-0.060` off validation loss (`1.0165 → 0.9566`). Even a Stage-0 SwiGLU (`s0mlp`, Batch 3) re-introduced `21%` lookahead at both stages — strong evidence that sharp local non-linearities before `Router₀` recreate the same early-letter trigger.
+2. **Why `Encoder₁` depth unlocks eager `word␣│` cuts (`0% → 97.1%`).**
+   `Router₁` only sees the output of `Encoder₁`. With a single real layer in `Encoder₁`, `MlpPredictor` settled into clean **pre-space** cuts (`word│␣`, `60–71%`, `0%` eager — even all the way to `14,400` steps on `asymdec`). Giving `Encoder₁` a second real layer (`enc=1/2`) gave `Router₁` enough recurrent context over Stage-0 chunks to recognize word completion *including* the trailing space, flipping Stage-1 cuts to **`69.5%` eager** at `N=4/2` (`s1enc2`), **`88.3%` eager** with `mL=4` (`s1enc2-me1`), and **`97.1%` eager / `0.2%` lookahead** at `N=3/2` (`n32-s1enc2-dec2`, holding flat from `3,230` to `9,600`).
+3. **The `Decoder₀` × compression interaction.**
+   A deeper Stage-0 decoder (`dec=2/1`) is worth `-0.020` to `-0.065` in loss, because expanding compressed chunks back to exact characters is the bottleneck at `< 1M`. At `8×` (`N=4/2`), that stronger `Decoder₀` lets the router get away with non-eager pre-space/mid-word cuts (`s1enc2-dec2` fell to `0%` eager); at `6×` (`N=3/2`), the exact same `enc=1/2 dec=2/1` layout kept **`97.1%` eager** while closing its loss gap to `n32-enc2dec2` from `+0.023` (at 3,230) down to **`+0.005`** (at 9,600).
+4. **Why Fig-11 (in-context merging) did not appear — and what we ruled out.**
+   Our `17.8M` Colab diagnostic (`m15-s2-n42-a003-mlp`, `0.7886` @3230) ruled out `< 1M` capacity as the sole blocker: even at `18×` the parameters, pure Mamba-3 showed zero in-context merging. Meanwhile, `asymdec` to `14,400` and `n32-s1enc2-dec2` to `9,600` ruled out pure training horizon at `< 1M`. Two structural causes remain:
+   - **Recurrent vs. attention induction**: recognizing that a novel multi-syllable string (`Borvexila`, `Mipralune`) appeared 150 tokens ago and suppressing internal boundaries on mention #2 is an exact-match retrieval / induction-head task — the classic weakness of fixed-state SSMs and the exact reason Cartesia's reference H-Net uses attention in its backbone.
+   - **Probe saturation at `N=3/2`**: because `n32-s1enc2-dec2` achieves `97.1%` word-level Stage-1 cuts, single-word novel names are *already* one Stage-1 chunk on mention #1 (`s1_splits = 0`). At `6×` eager segmentation, Fig-11 can only manifest on Stage 0 (sub-word merging) or on **multi-word repeated phrases** (e.g., refrains, compound names, or multi-token motifs).
+
+### 2. Adoption playbook for sibling projects (music, MIDI, and non-text sequences)
+
+If you are adopting a Cartesia-style eager H-Net in a sibling project (such as a symbolic music / MIDI generator or another structured event stream), start from these battle-tested defaults rather than re-running the early dead ends:
+
+- **Default starting topology**: `End` routing + unary `MlpPredictor` router + `gated_dechunk = true` + `learnable_init_smooth = true` + 4 learnable `start_embeddings` with `force_end_on_start = true`. Skip `Start` mode, `Cosine` routing, `DeltaMlp` (unless you only care about raw loss at very low compression like `N=1.25`), and auxiliary surprisal/CAB losses.
+- **Budget allocation under tight parameter caps**: Put real layers where boundaries are decided (`Encoder₁`, `Decoder₀`) and use **virtual weight-shared layers** (`eV`/`dV`/`mV` with untied norms and MGR per virtual layer) plus **narrower Main inner width (`me=1`)** to fund them. Cutting Main `expand 2 → 1` was the single highest-leverage budget move of the entire season.
+- **Mapping `Nˢ` to music / MIDI**:
+  - Choose `N⁰` to match the smallest atomic event group (e.g., simultaneous note-on/velocity/duration tuples or chord voicings: typically `3–4` events) and `N¹` to match musical phrases, beats, or bars (`2–4` Stage-0 chunks).
+  - Expect a **delta router to cut late** (after the first pitch/note of the next beat, the exact analog of `w│ord`). Use `MlpPredictor` + a 2-layer `Encoder₁` so cuts land *after* the time-shift / rest / bar-boundary event that closes the current rhythmic group.
+  - Build a domain-specific `bclass.py` equivalent on day 1 (classifying every cut relative to time-shift / barline / beat-boundary tokens) instead of eyeballing a handful of decoded bars.
+  - For the Fig-11 musical analog, probe **repeated melodic or rhythmic motifs** (4–8 bars long, guaranteed to span multiple Stage-1 chunks on first occurrence) and track whether `s1_chunks` per motif drops across repeats 1 → 4.
+- **Per-stage `α` calibration**: Do not leave `α₁ = 0.01` blindly when scaling up. At `< 1M`, `0.03 / 0.01` hit both targets cleanly; at `17.8M`, `α₁ = 0.01` was too weak and Stage 1 drifted to `L2/L1 ≈ 0.69` instead of `0.50`. Always verify `chunks@` ratios over the first 150 steps and adjust `α₁` upward with model scale.
+
+### 3. Handshake to the next coordinator (Season 3 / `origin/hybrid`)
+
+If you are picking up this research once **`origin/hybrid`** (SWA / attention) lands, here is the highest-leverage roadmap:
+
+1. **First Fig-11 experiment (highest priority)**: Keep `n32-s1enc2-dec2` as the exact `< 1M` control arm, and swap **one layer of `Encoder₁`** (or add an SWA layer directly before `Router₁`) to attention/SWA. Because `Router₁` reads only `Encoder₁`, this directly tests the induction-head hypothesis for in-context merging with minimal confounders.
+2. **First Goal (1) 2-stage experiment**: Swap the **Main stack** of `n32-s1enc2-dec2` (and `n32-enc2dec2`) to hybrid/attention blocks (the Cartesia backbone layout), keeping `me=1` / virtual layers to stay `< 1M` and `< 3.6 GiB` VRAM. Goal: beat 2-stage `v3` (`0.7620` @9600 / `0.7320` @14.4k) and close the `+0.035` gap to flat (`0.7459` @9600) *without* losing the `97%` eager Stage-1 cuts.
+3. **Fix the Fig-11 probe before testing**: Add multi-word repeated phrases and compound novel entities (guaranteed `≥ 3` Stage-1 chunks on mention #1 at `N=3/2`) to `--chunk-probe`, so an eager word-level model actually has room to merge across mentions at Stage 1.
+4. **Medium-scale (`~15–20M`) Colab L4 control**: Before drawing scale conclusions on `origin/hybrid`, run a single clean `m15` v2 on Colab L4 (using the new `colab/gdrive.py` + `qpush.py` flow, ~3–5 CU) using the **`n32-s1enc2-dec2` shape** (`N=3/2`, deeper `Encoder₁`, shallower `Decoder₀`, stronger `α₁ = 0.03`) to separate architecture from scale cleanly.
+5. **Operational habits worth preserving**:
+   - Always pack balanced 2-GPU Kaggle queues (`kqueue.txt`) so neither T4 sits idle (~2.2 h for 4 screens, ~2.85 h for dual `9600` ladders, ~4.7 h for `14,400` + 4 screens).
+   - Keep the 150-step local VRAM + `chunks@` smoke gate before every cloud push — it caught every VRAM, Fig-9, and LR-multiplier issue cheaply.
+   - Screen at `3,230` steps first: every ranking established at `3,230` in this season held cleanly at `5,630` and `9,600`.
