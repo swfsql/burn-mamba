@@ -473,3 +473,70 @@ The CLI push failed again with a 404 from `SaveKernel`, so `kpush.sh` pushed thr
 - Line 1 (~4.7 h at the T4 `asymdec` 1156 ms/step: 14,370 steps): `extend.sh` `asymdec → -5630` (`2000 1000`) `&& -5630 → -9600` (`3370 1600`) `&& -9600 → -14400` (`4000 2400`), with `--profile 500 --chunk-log 50`. This is the `s2-heavy-s0-v3` step ladder.
 - Lines 2–5 (4 × ~65 min ≈ 4.3 h): `screen.sh <cfg> <cfg> 2630 600 -- --ssd-path recalc --ssd-chunk-len 32 --profile 500 --chunk-log 10` for `enc2dec2`, `n32`, `s1enc2`, `s0mlp`.
 - After `kaggle/kpull.sh`: `summ.py`, `./cprobe.sh <run> >> runs/<run>/cprobe.txt` and `bclass.py` (plus `--s1`) on the 7 `-d` leaves (`asymdec-{5630,9600,14400}-d` and the 4 Lane-B leaves). Compare the `asymdec` ladder with `v3` (`3230 / 5630 / 9600 / 14400`), and the Lane-B leaves with `asymdec` (0.9371 at 3230).
+
+### Batch-3 results (pulled 2026-12-18, `kaggle/out/20261218-012611` = batch `20261217-094403`, binary `v0.94.0-c083c350`; probes `runs/<run>/cprobe.txt`, flex)
+All 5 lines `done`, with no `VRAM LIMIT`. GPU 1 (Lane B) ran 09:49 → 14:14 UTC (64–67 min per screen). GPU 0 (Lane A) ran 09:49 → 14:32 UTC. The pull took ~10 min for ~160 MB (14 run directories with `model.bpk` and `optim.bpk`): Kaggle's `kernels output` gave ~300 KiB/s, so the limit is on Kaggle's side, not this host's link.
+
+**Lane A: `s2-n42-a003-mlp-asymdec` ladder** (980,831 params, T4 peak 2430 MB, 1155–1179 ms/step):
+
+| run | 3230 | 5630 | 9600 | 14400 |
+|---|---:|---:|---:|---:|
+| `asymdec` (`N=4/2`, `MlpPredictor`) | 0.9371 | 0.8640 | 0.7987 | **0.7664** |
+| `v3` (`N=2/2`, `DeltaMlp`, `α₀=0.3`) | 0.8979 | 0.8267 | 0.7620 | 0.7320 |
+| Δ `asymdec − v3` | +0.039 | +0.037 | +0.037 | +0.034 |
+| `s2-d128-n252` (`N=2.5/2`, `DeltaMlp`) | 0.9588 | 0.8695 | 0.7999 | 0.7644 |
+| flat `h16-V7u` (2-seed mean) | 0.8602 | 0.8022 | 0.7459 | 0.7197 |
+
+- The gap to `v3` stays at +0.034–0.039 over the whole ladder (it closes by only 0.005). At 8× compression, `asymdec` matches `s2-d128-n252` (5×) at 14.4k (+0.002). It is +0.047 behind flat.
+- Stage ratios hold their targets to the end (`L1/L0 0.24–0.26`, `L2/L1 0.51–0.53` in the last `chunks@` lines of each rung).
+
+**Lane B: 3230-step screens**
+
+| cfg | params | valid@2630 | **valid@3230** | Δ vs base | max peak (T4) | ms/step (T4, trunk) |
+|---|---:|---:|---:|---:|---:|---:|
+| `asymdec` (batch 2) | 980,831 | 1.0777 | 0.9371 | | 2430 | 1156 |
+| `mlp` (batch 2) | 980,299 | 1.0967 | 0.9566 | | 2285 | 1140 |
+| `enc2dec2` (Main `me=1`) | 993,247 | 1.0368 | **0.9076** | −0.030 vs `asymdec` | 2197 | 1213 |
+| `n32` (`N=3/2`) | 980,831 | 1.0539 | **0.9027** | −0.034 vs `asymdec` | 2478 | 1183 |
+| `s1enc2` | 972,063 | 1.1658 | 1.0081 | +0.052 vs `mlp` | 2333 | 1143 |
+| `s0mlp` (`smlp=160/0`) | 978,975 | 1.1189 | 0.9842 | +0.028 vs `mlp` | 2381 | 1192 |
+
+- **Loss.** `n32` is the best batch-3 screen (0.9027), and it is the first `MlpPredictor` arm within 0.005 of `v3` at 3230 (0.8979). But it buys this with less compression (6×, not 8×). `enc2dec2` (0.9076) shows that the second Stage-0 layer is worth more than half of the Main width: `me=2 → 1` freed 112,832 params, and the arm still beats `asymdec` by 0.030. `s1enc2` and `s0mlp` are behind `mlp`: a second Stage-1 encoder layer or a Stage-0 SwiGLU is worth less than the third Main layer that pays for it. In batch 2, a Stage-0 layer paid for the same way gained (`asymdec` −0.020, `s0enc2` −0.010).
+- **VRAM.** The highest T4 peak is 2478 MB (~2618 MB with the context).
+- **Early collapse and recovery (Fig 9), T4 trunks, `kept/row` (Stage 0 / Stage 1):**
+
+  | cfg | Stage 0 low | Stage 0 back | Stage 1 low, Stage 0 up | Stage 1 back |
+  |---|---|---:|---|---:|
+  | `asymdec` (batch 2) | 0–10 | 20 | 20–30 (≤1) | 40 |
+  | `enc2dec2` | 0–30 (≤4.5, a short return at 10) | 40 | **none** (74 kept/row at 40) | 40 |
+  | `n32` | 0–10 (2.0) | 20 | 20–40 (≤1) | 50 |
+  | `s1enc2` | 0–10 | 20 | 20–40 (≤0.5), dip at 60 (26.5) | 50, 70 |
+  | `s0mlp` | 0–10, partial at 20 (52) | 30 | **30–60** (≤5.1) | 70 |
+
+  `enc2dec2` again has no Stage-1-only window, as in the smoke: the two stages collapse and come back together. `s0mlp` has the longest Stage-1-only collapse of the `< 1M` arms so far (4 log points). All arms hold their targets from ~step 600 on (`n32`: `L1/L0 0.31–0.33`, target 0.333).
+- **Boundaries (`bclass.py`, 13 probe texts; S1 = `--s1`, the Stage-1 cuts only).** `v3` is reprobed here with the current `bclass.py`. Its `-d` and `-14400-d` probe files are from the older 6-text probe, so they do not match the 67.9% of the batch-2 table.
+
+  | run | S1 eager | S1 pre-space | S1 lookahead | S1 mid-word | S0 eager | S0 lookahead |
+  |---|---:|---:|---:|---:|---:|---:|
+  | `v3-d` / `v3-14400-d` (6 texts) | 64.6% / 60.9% | 19.0% / 18.4% | 0.0% / 0.0% | 13.0% / 17.2% | 33.3% / 32.6% | 2.3% / 3.5% |
+  | `asymdec-d` (3230) | 0.0% | 60.5% | 0.6% | 31.4% | 6.4% | 5.5% |
+  | `asymdec-5630-d` | 0.0% | 67.9% | 0.0% | 21.3% | 2.7% | 4.2% |
+  | `asymdec-9600-d` | 0.0% | 70.7% | 0.0% | 17.4% | 2.5% | 2.1% |
+  | `asymdec-14400-d` | 0.0% | 71.0% | 0.0% | 16.7% | 3.4% | 2.2% |
+  | `enc2dec2-d` | 0.0% | 54.1% | 0.3% | 37.2% | 3.6% | 9.2% |
+  | `n32-d` | 16.0% | 59.8% | 1.0% | 16.6% | 16.2% | 9.4% |
+  | **`s1enc2-d`** | **69.5%** | 20.4% | 1.1% | **3.4%** | **58.2%** | 3.3% |
+  | `s0mlp-d` | 3.3% | 41.4% | **21.0%** | 30.6% | 5.8% | 20.4% |
+
+  - **`s1enc2` gives eager `word␣│` cuts at `N=4/2`, `α₀=0.03`.** This is the batch-2 goal. Stage-1 eager is 69.5%, above `v3` (61–65% at `N=2/2`), with 1.1% lookahead and only 3.4% mid-word. Stage 0 is also eager (58.2%). Examples: `was a │little ┆girl │named`, `Bor┆vexila │loved ┆to │play ┆in the ┆sunny`, `The │or│der┆ │num┆ber┆ │that │is ready ┆for │collec┆t┆ion`, `little ┆blue │bird │sang ┆a │sweet ┆song`. So the second real layer in `Encoder₁` (the input of `Router₁`) moves the Stage-1 cut from the word end to after the space. A deeper Stage-0 decoder or encoder (`asymdec`, `enc2dec2`, `s0enc2`) does not.
+  - Longer training does not move `asymdec` to eager. From 3230 to 14400 its Stage-1 cuts become cleaner pre-space cuts (60.5% → 71.0%, mid-word 31.4% → 16.7%, lookahead 0%), but the eager share stays 0%.
+  - `s0mlp` brings back the lookahead (21% at both stages: `little b┆lue b┆ird`, `t│he`). A Stage-0 SwiGLU acts like the `DeltaMlp` term.
+  - `n32` is between the two: 16% eager, mostly pre-space.
+- **In-context merging (Fig 11): none clear, on any run.** Most per-mention splits are flat or alternate:
+  - `asymdec` ladder: the splits become flat as training goes on (14400: Borvexila `s0 = 1` ×6, Mipralune `0` ×6, Velnorith `1` ×5, Bartholomew `2 3 2 2 2 2`, all `s1 = 0`). Stage 1 gets coarser with training (order numbers `s1_chunks` per line: 10–13 at 3230, 12–13 at 5630, 8 at 9600, 6 at 14400), but it does not change within a text. Validation names (Hurricane `0 1 0 1 0 1 1`, Isabella 2–4) do not merge.
+  - `s1enc2`, weak hints only (one seed): the blue-bird refrain `s1_chunks = 7 6 6 5` and `s0 = 14 14 14 13`, Bartholomew `s0 = 4 2 3 2 2 2`, order numbers `s1 = 11 → 10`, Isabella `s1 = 1 → 0` from mention 2 on. Against that: Mipralune alternates `4 3 4 3 4 3`, and Bullseye `s1` goes up `0 → 1`.
+  - The other arms have trends in the wrong direction (`s0mlp` Borvexila `s1 = 0 1 0 2 2 2`, order numbers `s1 = 6 → 10–12`; `enc2dec2` refrain `s1 = 2 → 3`) or flat splits (`n32`: most names are one chunk from the first mention).
+- **Reading.**
+  - Goal (1): no batch-3 arm closes the gap to `v3` at 8×. The best `N=4/2` screen is `enc2dec2` (0.9076, +0.010 vs `v3`), and `n32` at 6× is 0.9027. Main width (`me`) is a cheap place to take params from.
+  - Goal (2): `s1enc2` is the first `N=4/2` arm with Cartesia-style eager `word␣│` cuts at both stages, and it keeps the Fig-9 shape. Its loss (+0.052 vs `mlp`) is the open problem.
+  - Next candidates: `s1enc2` funded from Main width (`me=1`) instead of a Main layer, so it keeps `mL=3` (or adds `dec=2/1`), possibly at `N=3/2`. Then a ladder of the best one to check whether the eager cuts and the Fig-11 hints hold to 14.4k.
