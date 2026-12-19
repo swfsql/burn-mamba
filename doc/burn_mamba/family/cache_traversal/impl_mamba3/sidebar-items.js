@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["zip_option","zip_rotation"]};
+window.SIDEBAR_ITEMS = {"fn":["zip_option"]};
