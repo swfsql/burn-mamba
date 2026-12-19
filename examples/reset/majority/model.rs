@@ -4,8 +4,8 @@
 
 use crate::dataset::{NUM_CLASSES, NUM_SYMBOLS};
 use burn_mamba::prelude::{
-    LatentShape, Mamba3Config, MambaBlockConfig, MambaLatentNetConfig, NetworkShape, RotationKind,
-    TapPattern,
+    LatentShape, Mamba3Config, MambaBlockConfig, MambaLatentNetConfig, NetworkShape,
+    RotationConfig, TapPattern,
 };
 
 /// A single Mamba-3 block at `state_rank = 1` and [`RotationKind::Real1D`],
@@ -67,7 +67,7 @@ pub fn model_config() -> MambaLatentNetConfig {
         .with_per_head_dim(1)
         .with_ngroups(1)
         .with_mimo_rank(1)
-        .with_rotation(RotationKind::Real1D) // a real transition: decay only
+        .with_rotation(RotationConfig::real()) // a real transition: decay only
         .with_tap_pattern(TapPattern::None) // no β tap: nothing here integrates
         .with_has_proj_bias(true);
 

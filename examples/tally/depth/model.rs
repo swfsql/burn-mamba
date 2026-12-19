@@ -33,7 +33,7 @@
 use crate::dataset::NUM_SYMBOLS;
 use burn_mamba::prelude::{
     Gain, LatentShape, Mamba3Config, MambaBlockConfig, MambaLatentNetConfig, NetworkShape,
-    RotationKind, TapPattern, Tropical,
+    RotationConfig, TapPattern, Tropical,
 };
 
 /// Number of output classes (see [`crate::dataset`]).
@@ -49,7 +49,7 @@ pub fn model_config(tropical: bool) -> MambaLatentNetConfig {
         .with_per_head_dim(1) // ⇒ nheads = 2: the register's head, and a reference
         .with_ngroups(1)
         .with_mimo_rank(1)
-        .with_rotation(RotationKind::Real1D) // a real transition: decay only
+        .with_rotation(RotationConfig::real()) // a real transition: decay only
         .with_tap_pattern(TapPattern::None) // no β tap: nothing here integrates
         .with_gain(Gain::Projected) // the decay is not the point of this rung
         .with_tropical(if tropical {

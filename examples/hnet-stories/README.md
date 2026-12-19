@@ -171,5 +171,5 @@ prompt (`-- --prompt <TEXT>`, repeatable).
 ## Changing the model
 
 The sizes are in `model.rs`. A new artifacts directory takes a changed
-config. Keep `rotation_fraction · state_rank` a multiple of 4 under
-`Quaternion4D`, which rotates whole 4-blocks of the state.
+config. `RotationConfig` assigns the state dimensions across the four rotation
+kinds, and any unused dimensions fall back to `Real1D`.

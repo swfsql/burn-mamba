@@ -229,7 +229,7 @@
 use crate::mamba3::in_proj_layout::GroupPlace;
 use crate::mamba3::positive::{Gain, Tropical};
 use crate::mamba3::prelude::*;
-use crate::mamba3::rotation::RotationKind;
+use crate::mamba3::rotation::RotationConfig;
 use crate::mamba3::tap_pattern::TapPattern;
 use crate::row_end::RowEnd;
 use crate::spec_check::check_shape;
@@ -680,11 +680,8 @@ pub struct Mamba3Config {
     /// Paper: `D`. Python: `d_model`.
     pub d_model: usize,
 
-    /// State rank — the size of the `r` axis of the state.
-    /// **Must be even** for every rotating [`RotationKind`] (the rotation turns
-    /// pairs of entries).
-    /// [`RotationKind::Real1D`] makes no pairs, so it also accepts an odd rank
-    /// (down to the scalar state `1`).
+    /// State rank — the size of the `r` axis of the state. Any positive rank is
+    /// valid: any dimensions left unused by rotating blocks go to `Real1D`.
     ///
     /// Paper: `N`. Python: `d_state`.
     #[config(default = 128)]
@@ -815,29 +812,6 @@ pub struct Mamba3Config {
     #[config(default = false)]
     pub has_proj_bias: bool,
 
-    /// Fraction of `state_rank` that the transition rotation turns (must be in
-    /// `(0.0, 1.0]`, and `rotation_dim` must be positive — and a multiple of 4
-    /// for 4D rotations).
-    ///
-    /// To disable the rotation, select the *kind* [`RotationKind::Real1D`], not
-    /// a fraction of zero. A real transition projects no rotation channels and
-    /// caches no accumulator. `Real1D` ignores this field.
-    ///
-    /// - `0.5`: partial rotation. Only `state_rank / 2` dimensions turn, and
-    ///   the rest are unchanged. This is the reference value in `mamba3.py`.
-    ///   Set it explicitly to reproduce that model.
-    /// - `1.0` (default): full rotation. Every B/C dimension turns.
-    ///
-    /// The default turns everything, for all rotation kinds. A partial
-    /// rotation is a capacity trade (it excludes "content" channels from the
-    /// turn), so a config must ask for it explicitly. For
-    /// [`Quaternion4D`](RotationKind::Quaternion4D) and
-    /// [`Rotor4D`](RotationKind::Rotor4D), the default also keeps the smallest
-    /// legal `state_rank` (4, one quaternion block) usable, because a partial
-    /// quaternion rotation must cover whole 4-blocks.
-    #[config(default = 1.0)]
-    pub rotation_fraction: f64,
-
     /// Whether to apply a gated RMSNorm before the output projection.
     ///
     /// When `true`, a per-head [`RmsNormGated`] (group size = `per_head_dim`)
@@ -847,24 +821,20 @@ pub struct Mamba3Config {
     #[config(default = false)]
     pub has_outproj_norm: bool,
 
-    /// Which rotational-state algebra to use for the data-dependent rotation
-    /// carried by the state transition and absorbed into `B`/`C` (see
-    /// [`RotationKind`]).
+    /// How `state_rank` is partitioned across the four rotational-state
+    /// algebras `[Rotor4D, Quaternion4D, Complex2D, Real1D]` (see
+    /// [`RotationConfig`]).
     ///
-    /// Defaults to the abelian [`Complex2D`](RotationKind::Complex2D), the
-    /// rotation of the reference Mamba-3.
-    /// [`Quaternion4D`](RotationKind::Quaternion4D) selects the non-abelian
-    /// quaternion rotation. Its in-projection uses
-    /// `nheads · 3 · num_quat_blocks` channels for per-head quaternion
-    /// generators, in place of the shared `num_rotation_angles` angle channels
-    /// (see [`Mamba3Spec::num_rotation_channels`]).
-    /// [`Rotor4D`](RotationKind::Rotor4D) selects the full `SO(4)` rotation of
-    /// each 4-block and doubles that channel count (a left and a right
-    /// generator per head and block).
-    /// [`Real1D`](RotationKind::Real1D) removes the rotation altogether: no
-    /// channels, no accumulator, a real transition.
-    #[config(default = "crate::mamba3::rotation::RotationKind::Complex2D")]
-    pub rotation: RotationKind,
+    /// Defaults to full `Complex2D` (`RotationConfig::complex()`, i.e.
+    /// `Blocks([0, 0, -1, 0])`). Use [`RotationConfig::proportions`] for
+    /// relative shares (for example `[0.125, 0.125, 0.25, 0.5]`),
+    /// [`RotationConfig::blocks`] for explicit block counts (for example
+    /// `[1, 0, 4, -1]`), [`RotationConfig::pure`] for a single kind, or
+    /// [`RotationConfig::partial`] for one kind plus `Real1D`. Any kind with
+    /// zero blocks is skipped completely. Unused dimensions fall back to
+    /// `Real1D`.
+    #[config(default = "crate::mamba3::rotation::RotationConfig::complex()")]
+    pub rotation: RotationConfig,
 
     /// How far a single micro-step may rotate the state, in **half-turns per
     /// unit `Δ`**: the bound on the per-micro-step angle is
@@ -961,19 +931,17 @@ impl Mamba3Config {
         self.d_inner() / self.per_head_dim
     }
 
-    /// Effective rotation dimension: the number of B/C channels that turn.
-    /// `state_rank` for a full rotation (`rotation_fraction = 1.0`),
-    /// `state_rank / 2` for `rotation_fraction = 0.5`, and `0` for
-    /// [`RotationKind::Real1D`], which rotates nothing.
+    /// Resolved rotation block counts and micro-step angle bound
+    /// ([`RotationSpec`]).
+    pub fn rotation_spec(&self) -> RotationSpec {
+        self.rotation.resolve(self.state_rank, self.rotation_range)
+    }
+
+    /// Effective rotation dimension: the number of B/C channels that turn
+    /// (`4·rotor_blocks + 4·quat_blocks + 2·complex_blocks`). It is `0` for a
+    /// real-only block.
     pub fn rotation_dim(&self) -> usize {
-        if self.rotation == RotationKind::Real1D {
-            return 0;
-        }
-        let mut d = (self.state_rank as f64 * self.rotation_fraction) as usize;
-        if !d.is_multiple_of(2) {
-            d -= 1;
-        }
-        d
+        self.rotation_spec().rotation_dim()
     }
 
     /// The block spec of this config: the sizes and the settings of the block,
@@ -986,34 +954,8 @@ impl Mamba3Config {
         let ngroups = self.ngroups;
         let state_rank = self.state_rank;
         let mimo_rank = self.mimo_rank;
-        let spec = Mamba3Spec {
-            nheads,
-            per_head_dim: self.per_head_dim,
-            state_rank,
-            ngroups,
-            mimo_rank,
-            micro_steps: self.micro_steps,
-            rotation: self.rotation,
-            rotation_dim: self.rotation_dim(),
-            rotation_range: self.rotation_range,
-            tap_pattern: self.tap_pattern,
-            dt_limit: self.dt_limit,
-            a_floor: self.a_floor,
-            gain: self.gain,
-            tropical: self.tropical,
-            siso_specialization: self.siso_specialization,
-            siso_specialization_decode: self.siso_specialization_decode,
-            untied: self.untied.clone(),
-        };
 
         assert!(state_rank > 0, "state_rank must be positive");
-        // The rotation turns pairs of entries, so it needs an even rank.
-        // `Real1D` makes no pairs, so it is the one kind that accepts an odd
-        // (for example, scalar) state.
-        assert!(
-            self.rotation == RotationKind::Real1D || state_rank.is_multiple_of(2),
-            "state_rank must be even for a rotating RotationKind (the rotation turns pairs)"
-        );
         assert!(self.per_head_dim > 0, "per_head_dim must be positive");
         assert_eq!(
             nheads * self.per_head_dim,
@@ -1025,42 +967,7 @@ impl Mamba3Config {
         assert!(self.a_floor > 0.0, "a_floor must be positive");
         assert!(mimo_rank >= 1, "mimo_rank must be at least 1");
         assert!(self.micro_steps >= 1, "micro_steps must be at least 1");
-        assert!(
-            self.rotation_fraction > 0.0 && self.rotation_fraction <= 1.0,
-            "rotation_fraction must be in (0.0, 1.0] (for no rotation use RotationKind::Real1D)"
-        );
-        if self.rotation != RotationKind::Real1D {
-            // Every rotating kind must turn something. The no-rotation
-            // ablation is its own kind (`Real1D`), not a fraction of zero.
-            assert!(
-                spec.num_rotation_angles() > 0,
-                "{:?} rotates nothing at state_rank = {} and rotation_fraction = {}. Use RotationKind::Real1D",
-                self.rotation,
-                self.state_rank,
-                self.rotation_fraction
-            );
-        }
-        if matches!(
-            self.rotation,
-            RotationKind::Quaternion4D | RotationKind::Rotor4D
-        ) {
-            assert!(
-                self.state_rank.is_multiple_of(4),
-                "{:?} requires state_rank to be a multiple of 4",
-                self.rotation
-            );
-            // `rotation_dim` covers a whole number of quaternion blocks, so a
-            // partial rotation must cover a multiple of 4. Without this check,
-            // the block would silently round `num_quat_blocks` up to its floor
-            // of 1 and rotate *everything* when asked for half.
-            assert!(
-                self.rotation_dim().is_multiple_of(4),
-                "{:?} rotates whole 4-blocks: rotation_fraction·state_rank = {} is not a multiple of 4",
-                self.rotation,
-                self.rotation_dim()
-            );
-        }
-        assert!(self.rotation_range > 0.0, "rotation_range must be positive");
+        let rotation = self.rotation.resolve(state_rank, self.rotation_range);
         let unties = |part| self.untied.contains(&part);
         assert!(
             mimo_rank > 1
@@ -1089,6 +996,24 @@ impl Mamba3Config {
             !self.gain.is_kalman() || self.kalman_kappa_init > 0.0,
             "kalman_kappa_init must be positive (κ = 0 is Gain::Projected)"
         );
+
+        let spec = Mamba3Spec {
+            nheads,
+            per_head_dim: self.per_head_dim,
+            state_rank,
+            ngroups,
+            mimo_rank,
+            micro_steps: self.micro_steps,
+            rotation,
+            tap_pattern: self.tap_pattern,
+            dt_limit: self.dt_limit,
+            a_floor: self.a_floor,
+            gain: self.gain,
+            tropical: self.tropical,
+            siso_specialization: self.siso_specialization,
+            siso_specialization_decode: self.siso_specialization_decode,
+            untied: self.untied.clone(),
+        };
         // The check of the layout: each group that the block projects has a
         // width above zero.
         spec.in_proj_layout();
@@ -1455,17 +1380,10 @@ impl Mamba3 {
         Some(TapFifo { b_bumhr: b_last_bumhr, x_buhp: x_last_buhp })
     }
 
-    /// The fresh-sequence rotation accumulator for the [`RotationKind`] of this
-    /// block: the identity rotation, in the matching [`RotationState`] variant.
+    /// The fresh-sequence rotation accumulator for the [`RotationSpec`] of this
+    /// block: the identity rotation for every active kind.
     pub fn zero_rotation_state(&self, batch: usize, device: &Device) -> RotationState {
-        RotationState::identity(
-            self.spec.rotation,
-            batch,
-            self.nheads(),
-            self.spec.num_rotation_angles(),
-            self.spec.num_quat_blocks(),
-            device,
-        )
+        RotationState::identity(self.spec.rotation, batch, self.nheads(), device)
     }
 }
 

@@ -97,11 +97,12 @@ fn build_init_cache(cfg: &Mamba3Config, batch: usize, random: bool) -> Mamba3Cac
         };
         Tensor::from_inner(t)
     };
-    // `Real1D` has no accumulator at all. Every other kind exercised here is
+    // A real-only block has no accumulator. Every other kind exercised here is
     // the abelian one.
-    let rotation = match cfg.rotation {
-        RotationKind::Real1D => RotationState::real(),
-        _ => RotationState::Angle(mk3([batch, nheads, num_rotation_angles])),
+    let rotation = if num_rotation_angles == 0 {
+        RotationState::real()
+    } else {
+        RotationState::from_angle(mk3([batch, nheads, num_rotation_angles]))
     };
     // The tap FIFO is as deep as the pattern's lag.
     let slots = cfg.tap_pattern.tap_slots(cfg.micro_steps);
@@ -173,10 +174,7 @@ fn run_with_grads(
     let out_inner = out.clone().inner();
     let ssm = cache.ssm_bhpr;
     let (k, v) = cache.frame.tap_fifo.map(|f| (f.b_bumhr, f.x_buhp)).unzip();
-    let angle = match cache.frame.rotation {
-        RotationState::Real(_) => None,
-        other => Some(other.angle()),
-    };
+    let angle = cache.frame.rotation.angles_bha;
     let final_ssm = ssm.clone().inner();
     let final_k = k.clone().map(|k| k.inner());
     let final_v = v.clone().map(|v| v.inner());
@@ -414,7 +412,7 @@ fn cfg_rotation_half() -> Mamba3Config {
         .with_state_rank(8)
         .with_expand(2)
         .with_per_head_dim(8)
-        .with_rotation_fraction(0.5)
+        .with_rotation(RotationConfig::partial(RotationKind::Complex2D, 0.5))
 }
 fn cfg_rotation_half_mimo() -> Mamba3Config {
     cfg_rotation_half().with_mimo_rank(2)
@@ -424,7 +422,7 @@ fn cfg_real1d() -> Mamba3Config {
         .with_state_rank(8)
         .with_expand(2)
         .with_per_head_dim(8)
-        .with_rotation(RotationKind::Real1D)
+        .with_rotation(RotationConfig::real())
 }
 fn cfg_real1d_mimo() -> Mamba3Config {
     cfg_real1d().with_mimo_rank(2)
@@ -450,7 +448,7 @@ fn cfg_rotation_half_outproj_norm_mimo() -> Mamba3Config {
         .with_expand(2)
         .with_per_head_dim(8)
         .with_mimo_rank(2)
-        .with_rotation_fraction(0.5)
+        .with_rotation(RotationConfig::partial(RotationKind::Complex2D, 0.5))
         .with_has_outproj_norm(true)
 }
 

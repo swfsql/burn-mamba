@@ -41,7 +41,7 @@ fn assert_same_option<const D: usize>(label: &str, a: &Option<Tensor<D>>, b: &Op
 /// rotation state.
 fn block(device: &Device) -> Mamba3 {
     Mamba3Config::new(16)
-        .with_state_rank(4)
+        .with_state_rank(8)
         .with_expand(2)
         .with_per_head_dim(4)
         .with_ngroups(2)
@@ -49,7 +49,7 @@ fn block(device: &Device) -> Mamba3 {
         .with_tap_pattern(TapPattern::VerticalPlusHorizontalCarryOver)
         .with_gain(Gain::Kalman)
         .with_tropical(Tropical::MaxPlus)
-        .with_rotation(RotationKind::Quaternion4D)
+        .with_rotation(RotationConfig::blocks([0, 1, 1, -1]))
         .init(device)
 }
 
@@ -63,12 +63,9 @@ fn assert_fields(label: &str, a: &Mamba3Cache, b: &Mamba3Cache) {
     assert_same_option(&format!("{label} tap FIFO x"), &a_x, &b_x);
     assert_same_option(&format!("{label} ln Λ"), &a.log_precision_bh, &b.log_precision_bh);
     assert_same_option(&format!("{label} tropical"), &a.tropical_bh, &b.tropical_bh);
-    match (&a.rotation, &b.rotation) {
-        (RotationState::Quaternion(a), RotationState::Quaternion(b)) => {
-            assert_same(&format!("{label} rotation"), a, b)
-        }
-        _ => panic!("{label}: expected quaternion rotation states"),
-    }
+    assert!(a.rotation.quats_bhk4.is_some() && a.rotation.angles_bha.is_some());
+    assert_same_option(&format!("{label} rotation quats"), &a.rotation.quats_bhk4, &b.rotation.quats_bhk4);
+    assert_same_option(&format!("{label} rotation angles"), &a.rotation.angles_bha, &b.rotation.angles_bha);
 }
 
 /// Two consecutive step caches.

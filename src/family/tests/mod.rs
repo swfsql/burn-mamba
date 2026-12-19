@@ -71,5 +71,5 @@ fn m3() -> Mamba3Config {
         .with_state_rank(8)
         .with_ngroups(1)
         .with_mimo_rank(1)
-        .with_rotation_fraction(0.5)
+        .with_rotation(RotationConfig::partial(RotationKind::Complex2D, 0.5))
 }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::mamba3::mamba3::Mamba3Config;
-use crate::mamba3::rotation::{RotationKind, RotationState};
+use crate::mamba3::rotation::{RotationConfig, RotationKind, RotationState};
 use burn::module::Param;
 use burn::tensor::Distribution;
 use burn_stack::utils::test_helpers::{dtype_tol, test_device};
@@ -37,7 +37,7 @@ fn cfg_real1d() -> Mamba3Config {
         .with_state_rank(8)
         .with_expand(2)
         .with_per_head_dim(8)
-        .with_rotation(RotationKind::Real1D)
+        .with_rotation(RotationConfig::real())
 }
 
 fn cfg_real1d_mimo() -> Mamba3Config {
@@ -76,7 +76,7 @@ fn build_cross_caches(
     // `Real1D` has no accumulator at all. The other kinds exercised here are
     // abelian. The code builds the angle once, so both caches start from the
     // same rotation.
-    let angle = (cfg.rotation != RotationKind::Real1D).then(|| {
+    let angle = (num_rotation_angles > 0).then(|| {
         if random {
             Tensor::<3>::random([batch, nheads, num_rotation_angles], dist, &device)
         } else {
@@ -84,7 +84,7 @@ fn build_cross_caches(
         }
     });
     let rotation = || match angle.clone() {
-        Some(a) => RotationState::Angle(Tensor::from_inner(a)),
+        Some(a) => RotationState::from_angle(Tensor::from_inner(a)),
         None => RotationState::real(),
     };
     // Zero tap history so the two cache forms agree logically.
@@ -143,9 +143,10 @@ fn build_single_ssd_cache(cfg: &Mamba3Config, batch: usize, random: bool) -> Mam
     };
     // `Real1D` has no accumulator at all. Every other kind exercised here is
     // the abelian one.
-    let rotation = match cfg.rotation {
-        RotationKind::Real1D => RotationState::real(),
-        _ => RotationState::Angle(mk3([batch, nheads, num_rotation_angles])),
+    let rotation = if num_rotation_angles == 0 {
+        RotationState::real()
+    } else {
+        RotationState::from_angle(mk3([batch, nheads, num_rotation_angles]))
     };
     let slots = cfg.tap_pattern.tap_slots(cfg.micro_steps);
     let tap = slots > 0;
@@ -302,10 +303,7 @@ fn run_with_grads_single_ssd(
     // pathway (`forward_single_ssd` delegates to the double-SSD form for it).
     let TapFifo { b_bumhr: k, x_buhp: v } =
         cache.frame.tap_fifo.expect("a β tap keeps its tap FIFO");
-    let angle = match cache.frame.rotation {
-        RotationState::Real(_) => None,
-        other => Some(other.angle()),
-    };
+    let angle = cache.frame.rotation.angles_bha;
     let final_ssm = ssm.clone().inner();
     let final_k = k.clone().inner();
     let final_v = v.clone().inner();
@@ -1022,7 +1020,7 @@ fn run_cross_pathway_continuation_parity(cfg: Mamba3Config, scan_options: Mamba3
                     b_bumhr: Tensor::from_inner(k_a),
                     x_buhp: Tensor::from_inner(v_a),
                 }),
-                rotation: RotationState::Angle(Tensor::from_inner(ang_a)),
+                rotation: RotationState::from_angle(Tensor::from_inner(ang_a)),
                 log_precision_bh: None,
                 tropical_bh: None,
             },
@@ -1048,7 +1046,7 @@ fn run_cross_pathway_continuation_parity(cfg: Mamba3Config, scan_options: Mamba3
                     b_bumhr: Tensor::from_inner(k_b),
                     x_buhp: Tensor::from_inner(v_b),
                 }),
-                rotation: RotationState::Angle(Tensor::from_inner(ang_b)),
+                rotation: RotationState::from_angle(Tensor::from_inner(ang_b)),
                 log_precision_bh: None,
                 tropical_bh: None,
             },
@@ -1103,11 +1101,10 @@ fn cross_pathway_continuation_parity_mimo_ngroups2() {
 
 fn cfg_quat() -> Mamba3Config {
     Mamba3Config::new(32)
-        .with_state_rank(8) // multiple of 4 (required by Quaternion4D)
+        .with_state_rank(8)
         .with_expand(2)
         .with_per_head_dim(8)
-        .with_rotation_fraction(1.0)
-        .with_rotation(RotationKind::Quaternion4D)
+        .with_rotation(RotationConfig::quaternion())
 }
 
 fn cfg_quat_mimo() -> Mamba3Config {
@@ -1119,8 +1116,7 @@ fn cfg_quat_partial() -> Mamba3Config {
         .with_state_rank(16)
         .with_expand(2)
         .with_per_head_dim(8)
-        .with_rotation_fraction(0.5)
-        .with_rotation(RotationKind::Quaternion4D)
+        .with_rotation(RotationConfig::partial(RotationKind::Quaternion4D, 0.5))
 }
 
 /// Quaternion4D: `forward_single_ssd ≡ forward_double_ssd` on values and

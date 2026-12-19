@@ -70,15 +70,12 @@ mod impl_mamba3 {
         }
     }
 
-    fn zip_rotation(a: RotationState, b: RotationState, z: &mut impl TensorZip) -> RotationState {
-        match (a, b) {
-            (RotationState::Real(u), RotationState::Real(_)) => RotationState::Real(u),
-            (RotationState::Angle(a), RotationState::Angle(b)) => RotationState::Angle(z.zip(a, b)),
-            (RotationState::Quaternion(a), RotationState::Quaternion(b)) => {
-                RotationState::Quaternion(z.zip(a, b))
+    impl CacheTensors for RotationState {
+        fn zip_tensors(self, other: Self, z: &mut impl TensorZip) -> Self {
+            Self {
+                quats_bhk4: zip_option(self.quats_bhk4, other.quats_bhk4, z),
+                angles_bha: zip_option(self.angles_bha, other.angles_bha, z),
             }
-            (RotationState::Rotor(a), RotationState::Rotor(b)) => RotationState::Rotor(z.zip(a, b)),
-            _ => panic!("the two caches differ in rotation kind"),
         }
     }
 
@@ -86,7 +83,7 @@ mod impl_mamba3 {
         fn zip_tensors(self, other: Self, z: &mut impl TensorZip) -> Self {
             Self {
                 tap_fifo: zip_option(self.tap_fifo, other.tap_fifo, z),
-                rotation: zip_rotation(self.rotation, other.rotation, z),
+                rotation: self.rotation.zip_tensors(other.rotation, z),
                 log_precision_bh: zip_option(self.log_precision_bh, other.log_precision_bh, z),
                 tropical_bh: zip_option(self.tropical_bh, other.tropical_bh, z),
             }

@@ -39,7 +39,7 @@ src/
 │  │  └─ ssd/            one-pass SSD paths, `diag.rs` (the diagonal γ-correction)
 │  │     ├─ serial_recalculated/  recompute backward (+ its `diag.rs`)
 │  │     └─ ssd_path/    `Mamba3SingleSsdInput`
-│  ├─ rotation/          `RotationKind`, `rotate_bc_forward`, `rope.rs` (RoPE trick)
+│  ├─ rotation/          `RotationKind`, `RotationConfig`, `RotationSpec`, `RotationState`, `rotate_bc_forward`, `rope.rs` (RoPE trick)
 │  ├─ product/           MambaProduct (micro-steps)
 │  ├─ positive/          positive systems: `scan.rs`, `kalman.rs` (gain), `tropical.rs`
 │  └─ quat_scan/         quaternion cumulative product, recompute backward

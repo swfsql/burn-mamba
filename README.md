@@ -57,7 +57,8 @@ fixed frequency schedule, and the purpose is rotational state dynamics. That
 lets Mamba-3 track state (parity, mod-k), which a real SSM with non-negative
 eigenvalues provably cannot do.
 
-That rotation need not be abelian. `RotationKind` selects its group:
+That rotation need not be abelian, and one block can mix all four kinds across
+`state_rank` through `RotationConfig`:
 
 - `Real1D`: the trivial group (no rotation: a real transition, and the
   ablation for the other kinds),

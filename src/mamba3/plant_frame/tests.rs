@@ -178,7 +178,7 @@ fn split_without_mu() {
 
 #[test]
 fn split_without_rotation() {
-    let cfg = all_on().with_rotation(RotationKind::Real1D);
+    let cfg = all_on().with_rotation(RotationConfig::real());
     assert_split("no rotation", cfg, Optional { rotation: false, ..ALL });
 }
 
@@ -277,7 +277,7 @@ fn muon_plan_without_each_optional_group() {
     assert_muon_plan("no lambda", no_lambda, Optional { lambda: false, mu: false, ..ALL });
     let no_mu = all_on().with_tap_pattern(TapPattern::HorizontalCarryOver);
     assert_muon_plan("no mu", no_mu, Optional { mu: false, ..ALL });
-    let no_rotation = all_on().with_rotation(RotationKind::Real1D);
+    let no_rotation = all_on().with_rotation(RotationConfig::real());
     assert_muon_plan("no rotation", no_rotation, Optional { rotation: false, ..ALL });
     let no_noise = all_on().with_gain(Gain::Kalman);
     assert_muon_plan("no noise", no_noise, Optional { noise: false, ..ALL });
@@ -362,14 +362,14 @@ fn assert_tail(mimo_rank: usize, out_norm: bool, u: usize) {
             tropical_ab_bsh: None,
             row_end: RowEnd::new(None, None, u),
             packed: None,
-            new_rotation: RotationState::Angle(angle_bha.clone()),
+            new_rotation: RotationState::from_angle(angle_bha.clone()),
             new_tap_fifo: Some(TapFifo { b_bumhr: b_last_bumhr.clone(), x_buhp: x_last_buhp.clone() }),
         },
         Mamba3Cache {
             ssm_bhpr: ssm_bhpr.clone(),
             frame: Mamba3FrameCache {
                 tap_fifo: None,
-                rotation: RotationState::Angle(angle_bha.clone().zeros_like()),
+                rotation: RotationState::from_angle(angle_bha.clone().zeros_like()),
                 log_precision_bh: None,
                 tropical_bh: None,
             },

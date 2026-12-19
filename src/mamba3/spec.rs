@@ -54,19 +54,10 @@ pub struct Mamba3Spec {
     /// [`crate::mamba3::product`]). `1` is stock Mamba-3.
     pub micro_steps: usize,
 
-    /// The transition rotation that the block applies to `B`/`C`
-    /// ([`RotationKind`]).
-    pub rotation: RotationKind,
-
-    /// The rotation dimension: the number of B/C entries that turn
-    /// ([`Mamba3Config::rotation_dim`]). It is even and `≤ state_rank`. The
-    /// rotation turns only the first `rotation_dim` entries of B/C. It is `0`
-    /// for [`RotationKind::Real1D`], which rotates nothing.
-    pub rotation_dim: usize,
-
-    /// How far one micro-step can rotate, in half-turns per unit `Δ` (see
-    /// [`Mamba3Config::rotation_range`]).
-    pub rotation_range: f64,
+    /// The resolved transition rotation of the block ([`RotationSpec`]):
+    /// how many `Rotor4D`, `Quaternion4D`, `Complex2D` and `Real1D` blocks
+    /// occupy `state_rank`, and the micro-step angle bound.
+    pub rotation: RotationSpec,
 
     /// The earlier sample(s) that the `β` tap of the trapezoid reads
     /// ([`TapPattern`]).
@@ -111,62 +102,50 @@ impl Mamba3Spec {
         self.ngroups * self.state_rank * self.mimo_rank
     }
 
-    /// The number of rotation angles: `rotation_dim / 2`, one for each pair of
-    /// entries. It is `0` for [`RotationKind::Real1D`]. The config checks that
-    /// each rotating kind turns at least one pair, so this is `> 0` wherever
-    /// the block reads it.
+    /// The rotated `state_rank` entries: `4·r + 4·q + 2·c`. It is `0` for a
+    /// real-only block.
+    pub fn rotation_dim(&self) -> usize {
+        self.rotation.rotation_dim()
+    }
+
+    /// The number of `Complex2D` rotation angles (`complex_blocks`). It is `0`
+    /// when `Complex2D` has no blocks.
     ///
     /// Python: `num_rope_angles`.
     pub fn num_rotation_angles(&self) -> usize {
-        self.rotation_dim / 2
+        self.rotation.complex_blocks
     }
 
-    /// The number of **state** quaternion blocks of the quaternion kinds:
-    /// `rotation_dim / 4`. For them, the config checks that it is a whole
-    /// number above zero. It is `0` for [`RotationKind::Real1D`]. Nothing
-    /// reads it for [`RotationKind::Complex2D`].
+    /// The number of `Quaternion4D` 4-blocks (`quat_blocks`).
     pub fn num_quat_blocks(&self) -> usize {
-        self.rotation_dim / 4
+        self.rotation.quat_blocks
     }
 
-    /// The number of in-projection channels of the rotation, per micro-step,
-    /// for each [`RotationKind`]:
+    /// The number of `Rotor4D` 4-blocks (`rotor_blocks`).
+    pub fn num_rotor_blocks(&self) -> usize {
+        self.rotation.rotor_blocks
+    }
+
+    /// The number of in-projection channels of the rotation, per micro-step:
+    /// `nheads · 3 · (2·rotor_blocks + quat_blocks) + complex_blocks`.
     ///
-    /// - [`Real1D`](RotationKind::Real1D): none. The rotation sub-projections
-    ///   of `in_proj` are absent, not of zero width (Burn has no zero-width
-    ///   tensors).
-    /// - [`Complex2D`](RotationKind::Complex2D): `num_rotation_angles` angle
-    ///   channels, shared across heads and scaled per head by `Δ`, as in the
-    ///   reference.
-    /// - [`Quaternion4D`](RotationKind::Quaternion4D) /
-    ///   [`Rotor4D`](RotationKind::Rotor4D):
-    ///   `nheads · 3 · num_rotation_blocks` quaternion-generator channels. This
-    ///   is one axis·angle generator **per head** and block, sent through
+    /// - When all rotating kinds have zero blocks (pure `Real1D`), this is `0`,
+    ///   and the `rotation` channel group is absent from `in_proj`.
+    /// - `Complex2D` adds `complex_blocks` angle channels shared across heads
+    ///   and scaled per head by `Δ`.
+    /// - `Rotor4D` and `Quaternion4D` add `nheads · 3 · (2·r + q)` per-head
+    ///   quaternion-generator channels, passed through
     ///   [`quat_from_scaled_axis`](crate::mamba3::rotation::quat_from_scaled_axis).
-    ///   For `Rotor4D`, it is also one generator per *factor*: one for the left
-    ///   quaternion and one for the right. For a non-abelian transition, the
-    ///   axis holds the expressiveness. Heads that share one axis and differ
-    ///   only in `Δ` track one word at different speeds, not different words.
     ///   See
     ///   [`generator_increment`](crate::mamba3::rotation::generator_increment).
     pub fn num_rotation_channels(&self) -> usize {
-        match self.rotation {
-            // A real transition has no rotation to parameterise.
-            RotationKind::Real1D => 0,
-            RotationKind::Complex2D => self.num_rotation_angles(),
-            // Three generator channels per (head, block) and **per factor**:
-            // one factor for Quaternion4D, two for Rotor4D.
-            RotationKind::Quaternion4D | RotationKind::Rotor4D => self.nheads * 3 * self.num_rotation_blocks(),
-        }
+        self.rotation.total_channels(self.nheads)
     }
 
-    /// The number of quaternion blocks of the rotation projection and of its
-    /// cumulative scan: [`Self::num_quat_blocks`] times
-    /// [`RotationKind::quat_factors`]. That is `2 · blocks` for
-    /// [`RotationKind::Rotor4D`], whose left and right factors share one
-    /// stacked block axis.
+    /// The number of quaternion factors in the shared quaternion scan:
+    /// `2 · rotor_blocks + quat_blocks`.
     pub fn num_rotation_blocks(&self) -> usize {
-        self.num_quat_blocks() * self.rotation.quat_factors()
+        self.rotation.quat_stack_blocks()
     }
 
     /// The table of the channel groups that the block projects.
@@ -204,16 +183,11 @@ impl Mamba3Spec {
         }
     }
 
-    /// All that the rotation needs, in one place: the algebra,
-    /// `rotation_dim`, and the bound of one micro-step. Each site that
-    /// computes the rotation of one micro-step ([`Mamba3::forward`],
-    /// [`Mamba3::step`]) uses this.
+    /// All that the rotation needs, in one place: the block counts and the
+    /// bound of one micro-step. Each site that computes the rotation of one
+    /// micro-step ([`Mamba3::forward`], [`Mamba3::step`]) uses this.
     pub fn rotation_spec(&self) -> RotationSpec {
-        RotationSpec {
-            kind: self.rotation,
-            rotation_dim: self.rotation_dim,
-            range: self.rotation_range,
-        }
+        self.rotation
     }
 
     /// Whether the specialized `mimo_rank == 1` **per-token** kernels run:

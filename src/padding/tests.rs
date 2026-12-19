@@ -196,12 +196,13 @@ macro_rules! mamba3_fields {
             out.push(rows(&fifo.b_bumhr));
             out.push(rows(&fifo.x_buhp));
         }
-        match &frame.rotation {
-            RotationState::Real(_) => {}
-            // On the circle: `θ` and `θ ± 2π` are the same rotation, and two
-            // runs can put an angle near `±π` on the two sides of the wrap.
-            RotationState::Angle(t) => out.push(rows(&Tensor::cat(vec![t.clone().cos(), t.clone().sin()], 2))),
-            RotationState::Quaternion(t) | RotationState::Rotor(t) => out.push(rows(t)),
+        // On the circle: `θ` and `θ ± 2π` are the same rotation, and two
+        // runs can put an angle near `±π` on the two sides of the wrap.
+        if let Some(t) = &frame.rotation.angles_bha {
+            out.push(rows(&Tensor::cat(vec![t.clone().cos(), t.clone().sin()], 2)));
+        }
+        if let Some(t) = &frame.rotation.quats_bhk4 {
+            out.push(rows(t));
         }
         out.extend(frame.log_precision_bh.as_ref().map(rows));
         out.extend(frame.tropical_bh.as_ref().map(rows));
@@ -211,7 +212,7 @@ macro_rules! mamba3_fields {
 
 #[cfg(feature = "mamba3")]
 fn mamba3(
-    rotation: RotationKind,
+    rotation: RotationConfig,
     tap_pattern: TapPattern,
     micro_steps: usize,
     mimo_rank: usize,
@@ -219,7 +220,7 @@ fn mamba3(
     tropical: Tropical,
 ) -> Mamba3Config {
     Mamba3Config::new(D_MODEL)
-        .with_state_rank(8)
+        .with_state_rank(16)
         .with_per_head_dim(8)
         .with_rotation(rotation)
         .with_tap_pattern(tap_pattern)
@@ -233,19 +234,19 @@ fn mamba3(
 ///
 /// - every tap pattern family (none, lag 1, lag `u`, two taps, a lag-1 tap that
 ///   closes at token boundaries),
-/// - every rotation kind, `u > 1`, MIMO, and both positive systems,
+/// - every rotation kind (plus a mixed layout), `u > 1`, MIMO, and both positive systems,
 /// - chunks short enough that the real tokens span several.
 #[cfg(feature = "mamba3")]
 #[test]
 fn padded_mamba3_is_each_row_alone() {
-    use {Gain as G, RotationKind as R, TapPattern as T, Tropical as Tr};
+    use {Gain as G, RotationConfig as RC, TapPattern as T, Tropical as Tr};
     let device = test_device().autodiff();
     let configs = [
-        mamba3(R::Complex2D, T::HorizontalCarryOver, 1, 1, G::Projected, Tr::None),
-        mamba3(R::Quaternion4D, T::Vertical, 3, 2, G::Kalman, Tr::MaxPlus),
-        mamba3(R::Rotor4D, T::VerticalPlusHorizontalCarryOver, 2, 1, G::KalmanProjectedNoise, Tr::None),
-        mamba3(R::Real1D, T::None, 2, 2, G::Projected, Tr::MaxPlus),
-        mamba3(R::Complex2D, T::HorizontalInToken, 3, 1, G::Kalman, Tr::None),
+        mamba3(RC::complex(), T::HorizontalCarryOver, 1, 1, G::Projected, Tr::None),
+        mamba3(RC::quaternion(), T::Vertical, 3, 2, G::Kalman, Tr::MaxPlus),
+        mamba3(RC::rotor(), T::VerticalPlusHorizontalCarryOver, 2, 1, G::KalmanProjectedNoise, Tr::None),
+        mamba3(RC::real(), T::None, 2, 2, G::Projected, Tr::MaxPlus),
+        mamba3(RC::blocks([1, 1, 2, -1]), T::HorizontalInToken, 3, 1, G::Kalman, Tr::None),
     ];
     let all_scan_options = [
         Mamba3ScanOptions::new(SsdPath::Minimal).with_chunk_len(Some(6)),
@@ -278,7 +279,7 @@ fn padded_mamba3_is_each_row_alone() {
 fn padded_mamba3_network_closes_each_row_at_its_own_end() {
     let device = test_device().autodiff();
     let block = mamba3(
-        RotationKind::Quaternion4D,
+        RotationConfig::quaternion(),
         TapPattern::Vertical,
         2,
         1,

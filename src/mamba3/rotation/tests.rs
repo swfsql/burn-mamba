@@ -883,26 +883,24 @@ fn scaled_axis_single_axis_matches_half_angle() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Config switch (step 1): RotationKind + in-projection sizing
+// 8. Config switch (step 1): RotationConfig + in-projection sizing
 // ---------------------------------------------------------------------------
 
 #[test]
 fn config_rotation_channels_and_d_in_proj() {
     use crate::mamba3::mamba3::Mamba3Config;
-    // state_rank=16 and the default rotation_fraction=1.0 ⇒ rotation_dim=16,
-    // num_rotation_angles=8, num_quat_blocks = 16/4 = 4. The explicit half
-    // below gives 8, 4 and 2.
+    // state_rank=16 and the default RotationConfig::complex() ⇒ rotation_dim=16,
+    // num_rotation_angles=8, and full Quaternion4D gives num_quat_blocks = 16/4 = 4.
     let base = Mamba3Config::new(64)
         .with_state_rank(16)
         .with_expand(2)
         .with_per_head_dim(8);
-    assert_eq!(base.rotation_fraction, 1.0);
+    assert_eq!(base.rotation, RotationConfig::complex());
     assert_eq!(base.rotation_dim(), 16);
 
-    // The default is the abelian kind. Its rotation sub-projection of `in_proj`
+    // The default is full Complex2D. Its rotation sub-projection of `in_proj`
     // has one channel for each angle
     // (num_rotation_channels == num_rotation_angles).
-    assert_eq!(base.rotation, RotationKind::Complex2D);
     assert_eq!(base.spec().num_rotation_channels(), base.spec().num_rotation_angles());
     let complex2d_d_in_proj = 2 * base.d_inner()
         + 2 * base.ngroups * base.state_rank * base.mimo_rank
@@ -912,11 +910,13 @@ fn config_rotation_channels_and_d_in_proj() {
 
     // Quaternion4D: rotation channels = nheads · 3 · num_quat_blocks (an
     // axis·angle generator per head and block), reflected in d_in_proj.
-    let q = base.clone().with_rotation(RotationKind::Quaternion4D);
-    assert_eq!(q.spec().num_quat_blocks(), 4); // 16 / 4, the default full rotation
+    let q = base.clone().with_rotation(RotationConfig::quaternion());
+    assert_eq!(q.spec().num_quat_blocks(), 4); // 16 / 4, the full rotation
     assert_eq!(q.spec().num_rotation_channels(), q.nheads() * 3 * 4);
-    // an explicit half is still honoured (and still whole 4-blocks)
-    let q_half = q.clone().with_rotation_fraction(0.5);
+    // An explicit half rotates 2 blocks and leaves 8 dims to Real1D.
+    let q_half = base
+        .clone()
+        .with_rotation(RotationConfig::partial(RotationKind::Quaternion4D, 0.5));
     assert_eq!(q_half.spec().num_quat_blocks(), 2);
     assert_eq!(q_half.rotation_dim(), 8);
     let q_expected = 2 * q.d_inner()
@@ -931,10 +931,11 @@ fn config_rotation_channels_and_d_in_proj() {
         q.spec().num_rotation_channels() as i64 - base.spec().num_rotation_channels() as i64
     );
 
-    // Rotor4D: the same blocks, but a generator per *factor*. So it has twice
-    // the channels of Quaternion4D, and twice the block axis of the scan.
-    let r = base.with_rotation(RotationKind::Rotor4D);
-    assert_eq!(r.spec().num_quat_blocks(), q.spec().num_quat_blocks());
+    // Rotor4D: the same 4-block count, but a generator per *factor*. So it has
+    // twice the channels of Quaternion4D, and twice the block axis of the scan.
+    let r = base.with_rotation(RotationConfig::rotor());
+    assert_eq!(r.spec().num_rotor_blocks(), q.spec().num_quat_blocks());
+    assert_eq!(r.spec().num_quat_blocks(), 0);
     assert_eq!(r.spec().num_rotation_blocks(), 2 * q.spec().num_quat_blocks());
     assert_eq!(r.spec().num_rotation_channels(), 2 * q.spec().num_rotation_channels());
     assert_eq!(
@@ -943,7 +944,7 @@ fn config_rotation_channels_and_d_in_proj() {
         "the extra right-factor generators are the only size difference"
     );
     assert_eq!(
-        r.init(&Default::default()).spec.num_rotation_blocks(),
+        r.init(&test_device()).spec.num_rotation_blocks(),
         r.spec().num_rotation_blocks()
     );
 }
@@ -977,11 +978,7 @@ fn rotor_generator_channels_are_left_then_right() {
     );
     let b = Tensor::<5>::random([batch, sequence, 1, nheads, state_rank], normal, &device);
     let c = Tensor::<5>::random([batch, sequence, 1, nheads, state_rank], normal, &device);
-    let spec = |kind| RotationSpec {
-        kind,
-        rotation_dim: state_rank,
-        range: 2.0,
-    };
+    let spec = |kind| RotationConfig::pure(kind).resolve(state_rank, 2.0);
 
     let (b_q, c_q, st_q) = rotate_bc_forward(
         Some(rot_quat),
@@ -1004,7 +1001,7 @@ fn rotor_generator_channels_are_left_then_right() {
         None,
     );
 
-    let (left_r, right_r) = split_rotor(st_r.rotor());
+    let (left_r, right_r) = split_rotor(st_r.quats());
     let ident = {
         let w = Tensor::ones([batch, nheads, blocks, 1], &device);
         let xyz = Tensor::zeros([batch, nheads, blocks, 3], &device);
@@ -1013,7 +1010,7 @@ fn rotor_generator_channels_are_left_then_right() {
     for (what, d) in [
         ("B", max_abs_diff(b_q, b_r)),
         ("C", max_abs_diff(c_q, c_r)),
-        ("left accumulator", max_abs_diff(st_q.quaternion(), left_r)),
+        ("left accumulator", max_abs_diff(st_q.quats(), left_r)),
         ("right accumulator", max_abs_diff(ident, right_r)),
     ] {
         assert!(
@@ -1038,15 +1035,16 @@ fn quaternion_rotation_field_survives_record_roundtrip() {
         .with_state_rank(16)
         .with_expand(2)
         .with_per_head_dim(8)
-        .with_rotation(RotationKind::Quaternion4D);
+        .with_rotation(RotationConfig::quaternion());
 
+    let expected_spec = cfg.rotation_spec();
     let block = cfg.init(&device);
-    assert_eq!(block.spec.rotation, RotationKind::Quaternion4D);
+    assert_eq!(block.spec.rotation, expected_spec);
 
     // Round-trip the record into a freshly-initialised (same-config) block.
     let record = block.clone().into_record();
     let block2 = cfg.init(&device).load_record(record);
-    assert_eq!(block2.spec.rotation, RotationKind::Quaternion4D);
+    assert_eq!(block2.spec.rotation, expected_spec);
 
     // The loaded block still runs the quaternion forward.
     let x = Tensor::<3>::random([2, 4, 32], Distribution::Normal(0.0, 1.0), &device);
@@ -1069,8 +1067,7 @@ fn quaternion_forward_step_parity_kind(kind: RotationKind, rotation_fraction: f6
         .with_expand(2)
         .with_per_head_dim(8)
         .with_mimo_rank(mimo_rank)
-        .with_rotation_fraction(rotation_fraction)
-        .with_rotation(kind)
+        .with_rotation(RotationConfig::partial(kind, rotation_fraction))
         .init(&device);
 
     let (batch, seq) = (2, 5);
@@ -1154,8 +1151,7 @@ fn quaternion_split_prefill_matches_full_kind(kind: RotationKind) {
         .with_state_rank(16)
         .with_expand(2)
         .with_per_head_dim(8)
-        .with_rotation_fraction(0.5)
-        .with_rotation(kind)
+        .with_rotation(RotationConfig::partial(kind, 0.5))
         .init(&device);
 
     let (batch, seq, split) = (2, 6, 4);
@@ -1210,8 +1206,7 @@ fn quaternion_forward_step_grad_parity_kind(kind: RotationKind) {
         .with_state_rank(16)
         .with_expand(2)
         .with_per_head_dim(8)
-        .with_rotation_fraction(1.0)
-        .with_rotation(kind)
+        .with_rotation(RotationConfig::pure(kind))
         .init(&device.clone().autodiff());
 
     let (batch, seq) = (2, 4);
@@ -1349,7 +1344,7 @@ fn complex_angle_scan_forward_step_parity() {
             .with_expand(2)
             .with_per_head_dim(8)
             .with_micro_steps(micro_steps)
-            .with_rotation(RotationKind::Complex2D)
+            .with_rotation(RotationConfig::complex())
             .init(&device.clone().autodiff());
 
         let x = Tensor::<3>::random([2, tokens, 32], Distribution::Normal(0.0, 1.0), &device);
@@ -1430,7 +1425,7 @@ fn complex_angle_scan_split_prefill_parity() {
         .with_state_rank(16)
         .with_expand(2)
         .with_per_head_dim(8)
-        .with_rotation(RotationKind::Complex2D)
+        .with_rotation(RotationConfig::complex())
         .init(&device.clone().autodiff());
 
     let x = Tensor::<3>::random([2, tokens, 32], Distribution::Normal(0.0, 1.0), &device);
@@ -1488,7 +1483,7 @@ fn rotor_right_factor_channels_receive_gradient() {
         .with_state_rank(16)
         .with_expand(2)
         .with_per_head_dim(8)
-        .with_rotation(RotationKind::Rotor4D);
+        .with_rotation(RotationConfig::rotor());
     let model = cfg.init(&device.clone().autodiff());
 
     let x = Tensor::<3>::random([2, 5, 32], Distribution::Normal(0.0, 1.0), &device);
@@ -1503,7 +1498,7 @@ fn rotor_right_factor_channels_receive_gradient() {
 
     // Columns: [… | rotation], and inside it [head][2·blocks][3].
     let [d_model, d_in_proj] = g.dims();
-    let (nheads, blocks) = (cfg.nheads(), cfg.spec().num_quat_blocks());
+    let (nheads, blocks) = (cfg.nheads(), cfg.spec().num_rotor_blocks());
     let rot = g
         .narrow(
             1,
@@ -1535,12 +1530,14 @@ fn rotation_state_constructors_and_accessors() {
 
     let a = RotationState::zeros_angle(2, 3, 4, &device);
     a.sanity();
+    assert!(a.quats_bhk4.is_none());
     assert_eq!(a.clone().angle().dims(), [2, 3, 4]);
 
     let r = RotationState::identity_rotor(2, 3, 5, &device);
     r.sanity();
+    assert!(r.angles_bha.is_none());
     // Both factors stacked along one block axis, both the identity.
-    let rt = r.rotor();
+    let rt = r.quats();
     assert_eq!(rt.dims(), [2, 3, 10, 4]);
     let (left, right) = split_rotor(rt);
     assert_eq!(left.dims(), [2, 3, 5, 4]);
@@ -1549,16 +1546,17 @@ fn rotation_state_constructors_and_accessors() {
         0.0,
         "both rotor factors start at the identity"
     );
+    let rotor_spec = RotationConfig::rotor().resolve(20, 2.0);
     assert_eq!(
-        RotationState::identity(RotationKind::Rotor4D, 2, 3, 4, 5, &device)
-            .rotor()
+        RotationState::identity(rotor_spec, 2, 3, &device)
+            .quats()
             .dims(),
         [2, 3, 10, 4]
     );
 
     let q = RotationState::identity_quaternion(2, 3, 5, &device);
     q.sanity();
-    let qt = q.quaternion();
+    let qt = q.quats();
     assert_eq!(qt.dims(), [2, 3, 5, 4]);
     // Identity quaternion: real part 1, vector part 0.
     let w = qt.clone().narrow(3, 0, 1);
@@ -1568,11 +1566,11 @@ fn rotation_state_constructors_and_accessors() {
 }
 
 #[test]
-#[should_panic(expected = "expected Quaternion")]
+#[should_panic(expected = "holds no quaternions")]
 fn rotation_state_wrong_unwrap_panics() {
     let device = test_device();
     let a = RotationState::zeros_angle(1, 1, 1, &device);
-    let _ = a.quaternion();
+    let _ = a.quats();
 }
 
 /// A bidirectional stack also runs with the quaternion rotation. Its one
@@ -1589,8 +1587,7 @@ fn quaternion_bidi_forward_runs() {
         .with_state_rank(16)
         .with_expand(2)
         .with_per_head_dim(8)
-        .with_rotation_fraction(1.0)
-        .with_rotation(RotationKind::Quaternion4D);
+        .with_rotation(RotationConfig::quaternion());
     let layers = MambaBidiLayersConfig::new(
         NetworkShape::new(1),
         BidiBlockConfig::new(MambaBlockConfig::Mamba3(block), OutputMergeConfig::Mean),
@@ -1767,8 +1764,8 @@ fn as_real1d(block: crate::mamba3::mamba3::Mamba3) -> crate::mamba3::mamba3::Mam
         .in_proj
         .bias
         .map(|b| Param::from_tensor(b.val().narrow(0, 0, keep)));
-    block.spec.rotation = RotationKind::Real1D;
-    block.spec.rotation_dim = 0;
+    block.spec.rotation =
+        RotationConfig::real().resolve(block.spec.state_rank, block.spec.rotation.range);
     block
 }
 
@@ -1780,7 +1777,7 @@ fn as_real1d(block: crate::mamba3::mamba3::Mamba3) -> crate::mamba3::mamba3::Mam
 ///
 /// The equality is what makes `Real1D` an ablation rather than a fourth model:
 /// it removes the rotation and changes nothing else.
-fn real1d_matches_zeroed_rotation(kind: RotationKind) {
+fn real1d_matches_zeroed_rotation(rotation: RotationConfig) {
     use crate::mamba3::mamba3::Mamba3Config;
     use crate::mamba3::scan_options::Mamba3ScanOptions;
     let device = test_device();
@@ -1788,7 +1785,7 @@ fn real1d_matches_zeroed_rotation(kind: RotationKind) {
         .with_state_rank(16)
         .with_expand(2)
         .with_per_head_dim(8)
-        .with_rotation(kind)
+        .with_rotation(rotation)
         .init(&device);
 
     let x = Tensor::<3>::random([2, 6, 32], Distribution::Normal(0.0, 1.0), &device);
@@ -1798,23 +1795,28 @@ fn real1d_matches_zeroed_rotation(kind: RotationKind) {
     let diff = max_abs_diff(zeroed, real);
     assert!(
         diff < dtype_tol(1e-5),
-        "{kind:?} with a zeroed generator differs from Real1D (max diff {diff})"
+        "{rotation:?} with a zeroed generator differs from Real1D (max diff {diff})"
     );
 }
 
 #[test]
 fn real1d_matches_zeroed_complex_rotation() {
-    real1d_matches_zeroed_rotation(RotationKind::Complex2D);
+    real1d_matches_zeroed_rotation(RotationConfig::complex());
 }
 
 #[test]
 fn real1d_matches_zeroed_quaternion_rotation() {
-    real1d_matches_zeroed_rotation(RotationKind::Quaternion4D);
+    real1d_matches_zeroed_rotation(RotationConfig::quaternion());
 }
 
 #[test]
 fn real1d_matches_zeroed_rotor_rotation() {
-    real1d_matches_zeroed_rotation(RotationKind::Rotor4D);
+    real1d_matches_zeroed_rotation(RotationConfig::rotor());
+}
+
+#[test]
+fn real1d_matches_zeroed_mixed_rotation() {
+    real1d_matches_zeroed_rotation(RotationConfig::blocks([1, 1, 2, -1]));
 }
 
 /// `Real1D` spends nothing on a rotation it does not have: no in-projection
@@ -1827,7 +1829,7 @@ fn real1d_projects_no_rotation_channels() {
         .with_expand(2)
         .with_per_head_dim(8);
     let complex = base.clone();
-    let real = base.with_rotation(RotationKind::Real1D);
+    let real = base.with_rotation(RotationConfig::real());
     assert_eq!(0, real.spec().num_rotation_channels());
     assert_eq!(0, real.rotation_dim());
     assert_eq!(
@@ -1837,10 +1839,8 @@ fn real1d_projects_no_rotation_channels() {
 
     let device = test_device();
     let block = real.init(&device);
-    assert!(matches!(
-        block.zero_rotation_state(2, &device),
-        RotationState::Real(_)
-    ));
+    let state = block.zero_rotation_state(2, &device);
+    assert!(state.quats_bhk4.is_none() && state.angles_bha.is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -1987,7 +1987,7 @@ fn complex_range_one_matches_the_reference_angle() {
 /// The knob reaches the block. A non-default `rotation_range` changes the
 /// output, and `forward` and `step` still agree under it. They must read the
 /// same [`RotationSpec`], not two copies of the formula.
-fn rotation_range_is_wired_through(kind: RotationKind) {
+fn rotation_range_is_wired_through(rotation: RotationConfig) {
     use crate::mamba3::mamba3::Mamba3Config;
     use crate::mamba3::scan_options::Mamba3ScanOptions;
     let device = test_device();
@@ -1995,8 +1995,7 @@ fn rotation_range_is_wired_through(kind: RotationKind) {
         .with_state_rank(16)
         .with_expand(2)
         .with_per_head_dim(8)
-        .with_rotation_fraction(1.0)
-        .with_rotation(kind);
+        .with_rotation(rotation);
 
     let default = base.clone().init(&device);
     let widened = base
@@ -2014,7 +2013,7 @@ fn rotation_range_is_wired_through(kind: RotationKind) {
     // the range, the two runs are the same computation, and `d` is exactly 0 in
     // every dtype. The effect itself is ~1e-2, below the f16 `dtype_tol(1e-4)`.
     let d = max_abs_diff(y_default, y_widened.clone());
-    assert!(d > 1e-4, "{kind:?}: the block ignores rotation_range: {d}");
+    assert!(d > 1e-4, "{rotation:?}: the block ignores rotation_range: {d}");
 
     // forward vs unrolled step under the same non-default range
     let mut cache = None;
@@ -2027,24 +2026,29 @@ fn rotation_range_is_wired_through(kind: RotationKind) {
     let d = max_abs_diff(y_widened, Tensor::cat(steps, 1));
     assert!(
         d < dtype_tol(1e-4),
-        "{kind:?}: forward/step disagree at range 1.37: {d}"
+        "{rotation:?}: forward/step disagree at range 1.37: {d}"
     );
     let _ = cache_widened;
 }
 
 #[test]
 fn rotation_range_is_wired_through_complex() {
-    rotation_range_is_wired_through(RotationKind::Complex2D);
+    rotation_range_is_wired_through(RotationConfig::complex());
 }
 
 #[test]
 fn rotation_range_is_wired_through_rotor() {
-    rotation_range_is_wired_through(RotationKind::Rotor4D);
+    rotation_range_is_wired_through(RotationConfig::rotor());
 }
 
 #[test]
 fn rotation_range_is_wired_through_quaternion() {
-    rotation_range_is_wired_through(RotationKind::Quaternion4D);
+    rotation_range_is_wired_through(RotationConfig::quaternion());
+}
+
+#[test]
+fn rotation_range_is_wired_through_mixed() {
+    rotation_range_is_wired_through(RotationConfig::blocks([1, 1, 2, -1]));
 }
 
 /// The scan multiplies unit quaternions, so its prefixes must stay unit. On the
@@ -2075,21 +2079,19 @@ fn cumulative_quaternion_stays_unit() {
     }
 }
 
-/// A partial quaternion rotation must cover whole 4-blocks. Half of a
-/// `state_rank` that is not a multiple of 8 is a configuration error, and the
-/// block does not round it silently.
+/// When a quaternion proportion leaves fewer than 4 dimensions for a block,
+/// those unused dimensions go to `Real1D`.
 #[test]
-#[should_panic(expected = "multiple of 4")]
-fn quaternion_partial_rotation_must_be_whole_blocks() {
+fn quaternion_partial_remainder_falls_back_to_real1d() {
     use crate::mamba3::mamba3::Mamba3Config;
-    let device = test_device();
-    let _ = Mamba3Config::new(8)
+    let cfg = Mamba3Config::new(8)
         .with_state_rank(4)
         .with_expand(1)
         .with_per_head_dim(8)
-        .with_rotation_fraction(0.5)
-        .with_rotation(RotationKind::Quaternion4D)
-        .init(&device);
+        .with_rotation(RotationConfig::partial(RotationKind::Quaternion4D, 0.5));
+    let spec = cfg.rotation_spec();
+    assert_eq!((spec.rotor_blocks, spec.quat_blocks, spec.complex_blocks, spec.real_dims), (0, 0, 0, 4));
+    assert!(spec.is_real_only());
 }
 
 /// Bounding the magnitude leaves the **axis** trainable even where the angle is
@@ -2249,4 +2251,530 @@ fn a_normalised_quaternion_has_an_unbiased_norm() {
             assert!(mean.abs() < eps / 20.0, "{dtype:?}, {name}: mean(|q| − 1) = {mean:+.2e}");
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// 14. Mixed rotation configs, JSON round-trip and unified quaternion scan
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rotation_config_proportions_resolution() {
+    let counts = |weights, state_rank| {
+        let s = RotationConfig::proportions(weights).resolve(state_rank, 2.0);
+        (s.rotor_blocks, s.quat_blocks, s.complex_blocks, s.real_dims)
+    };
+
+    // Exact mixed proportions: 12.5% Rotor4D, 12.5% Quaternion4D, 25% Complex2D, 50% Real1D.
+    assert_eq!(counts([0.125, 0.125, 0.25, 0.5], 32), (1, 1, 4, 16));
+
+    // Equal weights divide the dimension space equally, so Real1D gets more blocks.
+    assert_eq!(counts([1.0, 1.0, 1.0, 1.0], 16), (1, 1, 2, 4));
+    assert_eq!(counts([2.5, 2.5, 2.5, 2.5], 16), (1, 1, 2, 4));
+
+    // A single positive weight puts 100% into that kind.
+    assert_eq!(counts([0.0, 0.1, 0.0, 0.0], 16), (0, 4, 0, 0));
+    assert_eq!(counts([0.1, 0.0, 0.0, 0.0], 16), (4, 0, 0, 0));
+    assert_eq!(counts([0.0, 0.0, 0.1, 0.0], 16), (0, 0, 8, 0));
+    assert_eq!(counts([0.0, 0.0, 0.0, 0.1], 7), (0, 0, 0, 7));
+
+    // Unused dimensions go to Real1D even when Real1D weight is 0.0.
+    assert_eq!(counts([0.0, 0.1, 0.0, 0.0], 10), (0, 2, 0, 2));
+    assert_eq!(counts([1.0, 1.0, 1.0, 0.0], 12), (1, 1, 2, 0));
+    assert_eq!(counts([1.0, 1.0, 1.0, 0.0], 14), (1, 1, 2, 2));
+
+    // Floating-point rounding and large-scale normalisation stay exact.
+    assert_eq!(counts([1.0, 1.0, 1.0, 4.0], 28), (1, 1, 2, 16));
+    assert_eq!(counts([1e300, 1e300, 1e300, 1e300], 16), (1, 1, 2, 4));
+}
+
+#[test]
+fn rotation_config_blocks_resolution() {
+    let counts = |blocks, state_rank| {
+        let s = RotationConfig::blocks(blocks).resolve(state_rank, 2.0);
+        (s.rotor_blocks, s.quat_blocks, s.complex_blocks, s.real_dims)
+    };
+
+    // One Rotor4D block, skip Quaternion4D, four Complex2D blocks, rest Real1D.
+    assert_eq!(counts([1, 0, 4, -1], 20), (1, 0, 4, 8));
+    // Exact fit leaves zero Real1D dims.
+    assert_eq!(counts([1, 0, 4, -1], 12), (1, 0, 4, 0));
+
+    // `-1` works at any slot, and Real1D is not required.
+    assert_eq!(counts([-1, 0, 0, 0], 16), (4, 0, 0, 0));
+    assert_eq!(counts([0, -1, 0, 0], 14), (0, 3, 0, 2));
+    assert_eq!(counts([1, 0, -1, 0], 16), (1, 0, 6, 0));
+    assert_eq!(counts([1, 0, -1, 0], 15), (1, 0, 5, 1));
+
+    // Without `-1`, unused dims still go to Real1D even when its count is 0.
+    assert_eq!(counts([1, 0, 0, 0], 16), (1, 0, 0, 12));
+    assert_eq!(counts([0, 0, 0, 0], 5), (0, 0, 0, 5));
+}
+
+#[test]
+#[should_panic(expected = "at most one")]
+fn rotation_config_blocks_rejects_two_wildcards() {
+    let _ = RotationConfig::blocks([-1, 0, -1, 0]).resolve(16, 2.0);
+}
+
+#[test]
+#[should_panic(expected = ">= -1")]
+fn rotation_config_blocks_rejects_below_minus_one() {
+    let _ = RotationConfig::blocks([0, -2, 0, 0]).resolve(16, 2.0);
+}
+
+#[test]
+#[should_panic(expected = "exceeds state_rank")]
+fn rotation_config_blocks_rejects_overflow() {
+    let _ = RotationConfig::blocks([2, 0, 0, 0]).resolve(4, 2.0);
+}
+
+#[test]
+#[should_panic(expected = "non-negative")]
+fn rotation_config_proportions_rejects_negative() {
+    let _ = RotationConfig::proportions([-0.1, 0.5, 0.5, 0.1]).resolve(16, 2.0);
+}
+
+#[test]
+#[should_panic(expected = "positive")]
+fn rotation_config_proportions_rejects_all_zero() {
+    let _ = RotationConfig::proportions([0.0, 0.0, 0.0, 0.0]).resolve(16, 2.0);
+}
+
+/// Every [`RotationConfig`] form round-trips through Burn JSON config I/O.
+#[test]
+fn rotation_config_json_roundtrip() {
+    use crate::mamba3::mamba3::Mamba3Config;
+    use burn::config::{Config, config_to_json};
+
+    for rotation in [
+        RotationConfig::default(),
+        RotationConfig::real(),
+        RotationConfig::complex(),
+        RotationConfig::quaternion(),
+        RotationConfig::rotor(),
+        RotationConfig::proportions([0.125, 0.125, 0.25, 0.5]),
+        RotationConfig::blocks([1, 0, 4, -1]),
+        RotationConfig::blocks([1, 1, 2, 0]),
+    ] {
+        let cfg = Mamba3Config::new(32)
+            .with_state_rank(32)
+            .with_expand(2)
+            .with_per_head_dim(8)
+            .with_rotation(rotation);
+        let json = config_to_json(&cfg);
+        let loaded = Mamba3Config::load_binary(json.as_bytes()).expect("valid Mamba3Config JSON");
+        assert_eq!(cfg.rotation, loaded.rotation);
+        assert_eq!(cfg.spec(), loaded.spec());
+    }
+}
+
+/// Zero-count kinds allocate no in-projection channels and no cache tensors.
+#[test]
+fn zero_count_kinds_are_skipped_completely() {
+    use crate::mamba3::mamba3::Mamba3Config;
+    let device = test_device();
+    let base = Mamba3Config::new(32)
+        .with_state_rank(16)
+        .with_expand(2)
+        .with_per_head_dim(8);
+
+    // 1 Rotor4D (4 dims), 0 Quaternion4D, 4 Complex2D (8 dims), 4 Real1D.
+    let cfg = base.clone().with_rotation(RotationConfig::blocks([1, 0, 4, -1]));
+    let spec = cfg.spec();
+    assert_eq!(spec.num_rotor_blocks(), 1);
+    assert_eq!(spec.num_quat_blocks(), 0);
+    assert_eq!(spec.num_rotation_angles(), 4);
+    assert_eq!(spec.num_rotation_blocks(), 2);
+    assert_eq!(spec.num_rotation_channels(), cfg.nheads() * 3 * 2 + 4);
+    let block = cfg.init(&device);
+    let st = block.zero_rotation_state(2, &device);
+    assert_eq!(st.quats_bhk4.as_ref().unwrap().dims(), [2, cfg.nheads(), 2, 4]);
+    assert_eq!(st.angles_bha.as_ref().unwrap().dims(), [2, cfg.nheads(), 4]);
+
+    // Proportions with 0.0 for Rotor4D and Quaternion4D skip the quaternion tensor.
+    let angle_only = base
+        .clone()
+        .with_rotation(RotationConfig::proportions([0.0, 0.0, 0.5, 0.5]))
+        .init(&device);
+    let st = angle_only.zero_rotation_state(2, &device);
+    assert!(st.quats_bhk4.is_none());
+    assert_eq!(st.angles_bha.as_ref().unwrap().dims(), [2, base.nheads(), 4]);
+
+    // Proportions with 0.0 for Complex2D skip the angle tensor.
+    let quat_only = base
+        .clone()
+        .with_rotation(RotationConfig::proportions([0.25, 0.25, 0.0, 0.5]))
+        .init(&device);
+    let st = quat_only.zero_rotation_state(2, &device);
+    assert_eq!(st.quats_bhk4.as_ref().unwrap().dims(), [2, base.nheads(), 3, 4]);
+    assert!(st.angles_bha.is_none());
+}
+
+/// Check that the unified quaternion scan and mixed slice path in
+/// [`rotate_bc_forward`] match four independent single-kind calls on values
+/// and gradients. Covers both plain sequences and packed segments.
+#[test]
+fn mixed_rotate_bc_matches_independent_slices_values_and_grads() {
+    let device = test_device().autodiff();
+    let (batch, sequence, mimo_rank, nheads) = (2, 8, 1, 3);
+    let (r_blocks, q_blocks, c_blocks, real_dims) = (2, 3, 4, 3);
+    let state_rank = 4 * r_blocks + 4 * q_blocks + 2 * c_blocks + real_dims; // 31 (odd)
+    let range = 1.75;
+    let normal = Distribution::Normal(0.0, 1.0);
+
+    let r_stack = 2 * r_blocks;
+    let total_stack = r_stack + q_blocks;
+    let r_ch = nheads * 3 * r_stack;
+    let q_ch = nheads * 3 * q_blocks;
+
+    // Raw generator channels per head, laid out [head, stack, 3].
+    let rot_r_raw = Tensor::<5>::random([batch, sequence, nheads, r_stack, 3], normal, &device);
+    let rot_q_raw = Tensor::<5>::random([batch, sequence, nheads, q_blocks, 3], normal, &device);
+    let rot_c_raw = Tensor::<3>::random([batch, sequence, c_blocks], normal, &device);
+    let dt_raw = Tensor::<3>::random([batch, sequence, nheads], Distribution::Uniform(0.1, 0.8), &device);
+    let b_raw = Tensor::<5>::random([batch, sequence, mimo_rank, nheads, state_rank], normal, &device);
+    let c_raw = Tensor::<5>::random([batch, sequence, mimo_rank, nheads, state_rank], normal, &device);
+
+    let prev_r_raw = quat_normalize(Tensor::<4>::random([batch, nheads, r_stack, 4], normal, &device));
+    let prev_q_raw = quat_normalize(Tensor::<4>::random([batch, nheads, q_blocks, 4], normal, &device));
+    let prev_c_raw = Tensor::<3>::random([batch, nheads, c_blocks], normal, &device);
+
+    let orig_r_raw = quat_normalize(Tensor::<4>::random([batch, nheads, r_stack, 4], normal, &device));
+    let orig_q_raw = quat_normalize(Tensor::<4>::random([batch, nheads, q_blocks, 4], normal, &device));
+    let orig_c_raw = Tensor::<3>::random([batch, nheads, c_blocks], normal, &device);
+
+    let head_b = Tensor::<5>::random([batch, sequence, mimo_rank, nheads, state_rank], normal, &device);
+    let head_c = Tensor::<5>::random([batch, sequence, mimo_rank, nheads, state_rank], normal, &device);
+    let head_st_q = Tensor::<4>::random([batch, nheads, total_stack, 4], normal, &device);
+    let head_st_a = Tensor::<3>::random([batch, nheads, c_blocks], normal, &device);
+
+    // Packed segment starts: row 0 resets at pos 4, and row 1 resets at pos 2 and 6.
+    let start_bs = Tensor::<2, Int>::from_data(
+        TensorData::new(
+            vec![
+                -1i32, -1, -1, -1, 4, 4, 4, 4,
+                -1, -1, 2, 2, 2, 2, 6, 6,
+            ],
+            [batch, sequence],
+        ),
+        &device,
+    );
+
+    for use_packed in [false, true] {
+        let label = if use_packed { "packed" } else { "plain" };
+
+        // ── Combined mixed call ──────────────────────────────────────────────
+        let p_rot_r = rot_r_raw.clone().detach().require_grad();
+        let p_rot_q = rot_q_raw.clone().detach().require_grad();
+        let p_rot_c = rot_c_raw.clone().detach().require_grad();
+        let p_dt = dt_raw.clone().detach().require_grad();
+        let p_b = b_raw.clone().detach().require_grad();
+        let p_c = c_raw.clone().detach().require_grad();
+        let p_prev_r = prev_r_raw.clone().detach().require_grad();
+        let p_prev_q = prev_q_raw.clone().detach().require_grad();
+        let p_prev_c = prev_c_raw.clone().detach().require_grad();
+
+        let rot_quats_mix = Tensor::cat(vec![p_rot_r.clone(), p_rot_q.clone()], 3)
+            .reshape([batch, sequence, r_ch + q_ch]);
+        let rot_mix = Tensor::cat(vec![rot_quats_mix, p_rot_c.clone()], 2);
+        let prev_mix = RotationState::new(
+            Some(Tensor::cat(vec![p_prev_r.clone(), p_prev_q.clone()], 2)),
+            Some(p_prev_c.clone()),
+        );
+        let seg_mix = use_packed.then(|| {
+            (
+                &start_bs,
+                RotationState::new(
+                    Some(Tensor::cat(vec![orig_r_raw.clone(), orig_q_raw.clone()], 2)),
+                    Some(orig_c_raw.clone()),
+                ),
+            )
+        });
+        let spec_mix = RotationConfig::blocks([
+            r_blocks as isize,
+            q_blocks as isize,
+            c_blocks as isize,
+            real_dims as isize,
+        ])
+        .resolve(state_rank, range);
+
+        let (b_mix, c_mix, st_mix) = rotate_bc_forward(
+            Some(rot_mix),
+            p_dt.clone(),
+            prev_mix,
+            p_b.clone(),
+            p_c.clone(),
+            1,
+            spec_mix,
+            seg_mix,
+        );
+        let st_mix_q = st_mix.quats_bhk4.clone().unwrap();
+        let st_mix_a = st_mix.angles_bha.clone().unwrap();
+
+        let loss_mix = (b_mix.clone() * head_b.clone()).sum()
+            + (c_mix.clone() * head_c.clone()).sum()
+            + (st_mix_q.clone() * head_st_q.clone()).sum()
+            + (st_mix_a.clone() * head_st_a.clone()).sum();
+        let g_mix = loss_mix.backward();
+
+        // ── Four independent single-kind calls ───────────────────────────────
+        let s_rot_r = rot_r_raw.clone().detach().require_grad();
+        let s_rot_q = rot_q_raw.clone().detach().require_grad();
+        let s_rot_c = rot_c_raw.clone().detach().require_grad();
+        let s_dt = dt_raw.clone().detach().require_grad();
+        let s_b = b_raw.clone().detach().require_grad();
+        let s_c = c_raw.clone().detach().require_grad();
+        let s_prev_r = prev_r_raw.clone().detach().require_grad();
+        let s_prev_q = prev_q_raw.clone().detach().require_grad();
+        let s_prev_c = prev_c_raw.clone().detach().require_grad();
+
+        let (r_w, q_w, c_w) = (4 * r_blocks, 4 * q_blocks, 2 * c_blocks);
+        let (br_in, cr_in) = (s_b.clone().narrow(4, 0, r_w), s_c.clone().narrow(4, 0, r_w));
+        let (bq_in, cq_in) = (s_b.clone().narrow(4, r_w, q_w), s_c.clone().narrow(4, r_w, q_w));
+        let (bc_in, cc_in) = (
+            s_b.clone().narrow(4, r_w + q_w, c_w),
+            s_c.clone().narrow(4, r_w + q_w, c_w),
+        );
+        let (bd_in, cd_in) = (
+            s_b.clone().narrow(4, r_w + q_w + c_w, real_dims),
+            s_c.clone().narrow(4, r_w + q_w + c_w, real_dims),
+        );
+
+        let (br_out, cr_out, st_r) = rotate_bc_forward(
+            Some(s_rot_r.clone().reshape([batch, sequence, r_ch])),
+            s_dt.clone(),
+            RotationState::from_quats(s_prev_r.clone()),
+            br_in,
+            cr_in,
+            1,
+            RotationConfig::rotor().resolve(r_w, range),
+            use_packed.then(|| (&start_bs, RotationState::from_quats(orig_r_raw.clone()))),
+        );
+        let (bq_out, cq_out, st_q) = rotate_bc_forward(
+            Some(s_rot_q.clone().reshape([batch, sequence, q_ch])),
+            s_dt.clone(),
+            RotationState::from_quats(s_prev_q.clone()),
+            bq_in,
+            cq_in,
+            1,
+            RotationConfig::quaternion().resolve(q_w, range),
+            use_packed.then(|| (&start_bs, RotationState::from_quats(orig_q_raw.clone()))),
+        );
+        let (bc_out, cc_out, st_c) = rotate_bc_forward(
+            Some(s_rot_c.clone()),
+            s_dt.clone(),
+            RotationState::from_angle(s_prev_c.clone()),
+            bc_in,
+            cc_in,
+            1,
+            RotationConfig::complex().resolve(c_w, range),
+            use_packed.then(|| (&start_bs, RotationState::from_angle(orig_c_raw.clone()))),
+        );
+        let (bd_out, cd_out, _) = rotate_bc_forward(
+            None,
+            s_dt.clone(),
+            RotationState::real(),
+            bd_in,
+            cd_in,
+            1,
+            RotationConfig::real().resolve(real_dims, range),
+            use_packed.then(|| (&start_bs, RotationState::real())),
+        );
+
+        let b_sep = Tensor::cat(vec![br_out, bq_out, bc_out, bd_out], 4);
+        let c_sep = Tensor::cat(vec![cr_out, cq_out, cc_out, cd_out], 4);
+        let st_sep_q = Tensor::cat(vec![st_r.quats(), st_q.quats()], 2);
+        let st_sep_a = st_c.angle();
+
+        let loss_sep = (b_sep.clone() * head_b.clone()).sum()
+            + (c_sep.clone() * head_c.clone()).sum()
+            + (st_sep_q.clone() * head_st_q.clone()).sum()
+            + (st_sep_a.clone() * head_st_a.clone()).sum();
+        let g_sep = loss_sep.backward();
+
+        // Values must agree tightly.
+        for (name, d) in [
+            ("B", max_abs_diff(b_mix, b_sep)),
+            ("C", max_abs_diff(c_mix, c_sep)),
+            ("final quats", max_abs_diff(st_mix_q, st_sep_q)),
+            ("final angles", max_abs_diff(st_mix_a, st_sep_a)),
+        ] {
+            assert!(d < dtype_tol(VAL_TOL), "{label} {name}: diff = {d:.3e}");
+        }
+
+        // Gradients must agree on every leaf input.
+        assert!(
+            max_abs_diff(p_rot_r.grad(&g_mix).unwrap(), s_rot_r.grad(&g_sep).unwrap()) < dtype_tol(GRAD_TOL),
+            "{label}: rot_r grad mismatch"
+        );
+        assert!(
+            max_abs_diff(p_rot_q.grad(&g_mix).unwrap(), s_rot_q.grad(&g_sep).unwrap()) < dtype_tol(GRAD_TOL),
+            "{label}: rot_q grad mismatch"
+        );
+        assert!(
+            max_abs_diff(p_rot_c.grad(&g_mix).unwrap(), s_rot_c.grad(&g_sep).unwrap()) < dtype_tol(GRAD_TOL),
+            "{label}: rot_c grad mismatch"
+        );
+        assert!(
+            max_abs_diff(p_dt.grad(&g_mix).unwrap(), s_dt.grad(&g_sep).unwrap()) < dtype_tol(GRAD_TOL),
+            "{label}: dt grad mismatch"
+        );
+        assert!(
+            max_abs_diff(p_b.grad(&g_mix).unwrap(), s_b.grad(&g_sep).unwrap()) < dtype_tol(GRAD_TOL),
+            "{label}: b grad mismatch"
+        );
+        assert!(
+            max_abs_diff(p_c.grad(&g_mix).unwrap(), s_c.grad(&g_sep).unwrap()) < dtype_tol(GRAD_TOL),
+            "{label}: c grad mismatch"
+        );
+        assert!(
+            max_abs_diff(p_prev_r.grad(&g_mix).unwrap(), s_prev_r.grad(&g_sep).unwrap()) < dtype_tol(GRAD_TOL),
+            "{label}: prev_r grad mismatch"
+        );
+        assert!(
+            max_abs_diff(p_prev_q.grad(&g_mix).unwrap(), s_prev_q.grad(&g_sep).unwrap()) < dtype_tol(GRAD_TOL),
+            "{label}: prev_q grad mismatch"
+        );
+        assert!(
+            max_abs_diff(p_prev_c.grad(&g_mix).unwrap(), s_prev_c.grad(&g_sep).unwrap()) < dtype_tol(GRAD_TOL),
+            "{label}: prev_c grad mismatch"
+        );
+    }
+}
+
+/// Full-block parity (`forward_single_ssd == forward_double_ssd == step`) on
+/// values and gradients for mixed rotation layouts: proportions, explicit
+/// blocks with skipped kinds, zero-Real1D, odd `state_rank`, MIMO, and
+/// MambaProduct (`u = 2`).
+#[test]
+fn mixed_rotation_block_full_parity() {
+    use crate::mamba3::mamba3::Mamba3Config;
+    use crate::mamba3::scan_options::{Mamba3ScanOptions, Pathway};
+
+    let device = test_device();
+    let cases = [
+        ("proportions-siso", 32, 1, 1, RotationConfig::proportions([0.125, 0.125, 0.25, 0.5])),
+        ("proportions-mimo", 16, 2, 1, RotationConfig::proportions([1.0, 1.0, 1.0, 1.0])),
+        ("blocks-skip-quat", 16, 1, 1, RotationConfig::blocks([1, 0, 4, -1])),
+        ("blocks-no-real", 12, 1, 1, RotationConfig::blocks([1, 1, 2, 0])),
+        ("blocks-odd-rank", 11, 1, 1, RotationConfig::blocks([1, 1, 1, 1])),
+        ("blocks-micro2", 16, 1, 2, RotationConfig::blocks([1, 1, 2, -1])),
+    ];
+
+    for (label, state_rank, mimo_rank, micro_steps, rotation) in cases {
+        let cfg = Mamba3Config::new(32)
+            .with_state_rank(state_rank)
+            .with_expand(2)
+            .with_per_head_dim(8)
+            .with_mimo_rank(mimo_rank)
+            .with_micro_steps(micro_steps)
+            .with_rotation(rotation);
+        let model = cfg.init(&device.clone().autodiff());
+
+        let (batch, tokens) = (2, 5);
+        let x = Tensor::<3>::random([batch, tokens, 32], Distribution::Normal(0.0, 1.0), &device);
+        let head = Tensor::<3>::random([batch, tokens, 32], Distribution::Normal(0.0, 1.0), &device);
+
+        let single_opts = Mamba3ScanOptions::new(SsdPath::SerialRecalculated)
+            .with_chunk_len(Some(4 * micro_steps))
+            .with_pathway(Pathway::SingleSsd);
+        let double_opts = single_opts.clone().with_pathway(Pathway::DoubleSsd);
+
+        let p_s = Param::from_tensor(Tensor::from_inner(x.clone()));
+        let p_d = Param::from_tensor(Tensor::from_inner(x.clone()));
+        let p_t = Param::from_tensor(Tensor::from_inner(x));
+
+        let (y_s, _) = model.forward(p_s.val(), None, single_opts, None);
+        let (y_d, _) = model.forward(p_d.val(), None, double_opts, None);
+
+        let mut cache = None;
+        let mut outs = Vec::with_capacity(tokens);
+        for t in 0..tokens {
+            let (o, c) = model.step(p_t.val().narrow(1, t, 1).squeeze_dim::<2>(1), cache);
+            outs.push(o.unsqueeze_dim::<3>(1));
+            cache = Some(c);
+        }
+        let y_t = Tensor::cat(outs, 1);
+
+        assert!(
+            max_abs_diff(y_s.clone(), y_d.clone()) < dtype_tol(1e-3),
+            "{label}: single vs double output mismatch"
+        );
+        assert!(
+            max_abs_diff(y_s.clone(), y_t.clone()) < dtype_tol(1e-3),
+            "{label}: single vs step output mismatch"
+        );
+
+        let g_s = (y_s * Tensor::from_inner(head.clone())).sum().backward();
+        let g_d = (y_d * Tensor::from_inner(head.clone())).sum().backward();
+        let g_t = (y_t * Tensor::from_inner(head)).sum().backward();
+
+        let dw_s = model.in_proj.weight.val().grad(&g_s).unwrap();
+        let dw_d = model.in_proj.weight.val().grad(&g_d).unwrap();
+        let dw_t = model.in_proj.weight.val().grad(&g_t).unwrap();
+        assert!(
+            max_abs_diff(dw_s.clone(), dw_d) < dtype_tol(1e-2),
+            "{label}: single vs double in_proj grad mismatch"
+        );
+        assert!(
+            max_abs_diff(dw_s.clone(), dw_t) < dtype_tol(1e-2),
+            "{label}: single vs step in_proj grad mismatch"
+        );
+
+        // Gradients must reach every active rotation channel slice.
+        let spec = cfg.spec();
+        let d_in_proj = dw_s.dims()[1];
+        let rot_cols = spec.num_rotation_channels();
+        let rot_grad = dw_s.narrow(1, d_in_proj - rot_cols, rot_cols);
+        let quat_ch = spec.rotation.quat_channels(cfg.nheads());
+        let angle_ch = spec.rotation.angle_channels();
+        if quat_ch > 0 {
+            let m: f32 = rot_grad.clone().narrow(1, 0, quat_ch).abs().max().into_scalar();
+            assert!(m > 1e-8, "{label}: no grad reached quaternion channels ({m:e})");
+        }
+        if angle_ch > 0 {
+            let m: f32 = rot_grad.narrow(1, quat_ch, angle_ch).abs().max().into_scalar();
+            assert!(m > 1e-8, "{label}: no grad reached angle channels ({m:e})");
+        }
+    }
+}
+
+/// Split-prefill continuity for a mixed rotation block carrying both quaternion
+/// and angle accumulators across the seam.
+#[test]
+fn mixed_rotation_split_prefill_matches_full() {
+    use crate::mamba3::mamba3::Mamba3Config;
+    use crate::mamba3::scan_options::Mamba3ScanOptions;
+
+    let device = test_device();
+    let model = Mamba3Config::new(32)
+        .with_state_rank(16)
+        .with_expand(2)
+        .with_per_head_dim(8)
+        .with_rotation(RotationConfig::blocks([1, 1, 2, -1]))
+        .init(&device);
+
+    let (batch, seq, split) = (2, 8, 5);
+    let x = Tensor::<3>::random([batch, seq, 32], Distribution::Normal(0.0, 1.0), &device);
+    let opts = Mamba3ScanOptions::new(SsdPath::Minimal);
+
+    let (out_full, cache_full) = model.forward(x.clone(), None, opts.clone(), None);
+    let (out_a, mid) = model.forward(x.clone().narrow(1, 0, split), None, opts.clone(), None);
+    let (out_b, cache_split) = model.forward(x.narrow(1, split, seq - split), Some(mid), opts, None);
+    let out_split = Tensor::cat(vec![out_a, out_b], 1);
+
+    assert!(max_abs_diff(out_full, out_split) < dtype_tol(1e-3));
+    assert!(max_abs_diff(cache_full.ssm_bhpr, cache_split.ssm_bhpr) < dtype_tol(1e-3));
+    assert!(
+        max_abs_diff(
+            cache_full.frame.rotation.quats_bhk4.unwrap(),
+            cache_split.frame.rotation.quats_bhk4.unwrap(),
+        ) < dtype_tol(1e-3)
+    );
+    let (a, b) = (
+        cache_full.frame.rotation.angles_bha.unwrap(),
+        cache_split.frame.rotation.angles_bha.unwrap(),
+    );
+    let d_ang = max_abs_diff(a.clone().sin(), b.clone().sin()).max(max_abs_diff(a.cos(), b.cos()));
+    assert!(d_ang < dtype_tol(1e-3));
 }

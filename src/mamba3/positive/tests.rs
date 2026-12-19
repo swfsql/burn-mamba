@@ -509,7 +509,7 @@ impl Case {
             .with_tropical(self.tropical)
             .with_tap_pattern(self.tap_pattern)
             .with_micro_steps(self.u)
-            .with_rotation(self.rotation)
+            .with_rotation(self.rotation.into())
             .with_mimo_rank(self.mimo)
             .with_has_outproj_norm(self.norm)
     }

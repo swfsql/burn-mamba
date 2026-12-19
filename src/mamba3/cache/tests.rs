@@ -14,7 +14,7 @@ fn block(device: &Device) -> Mamba3 {
         .with_per_head_dim(4)
         .with_state_rank(8)
         .with_mimo_rank(2)
-        .with_rotation(RotationKind::Quaternion4D)
+        .with_rotation(RotationConfig::quaternion())
         .with_tap_pattern(TapPattern::HorizontalCarryOver)
         .with_gain(Gain::Kalman)
         .with_tropical(Tropical::MaxPlus)
@@ -64,7 +64,7 @@ fn cache_with_state_puts_the_state_in_each_row() {
     let zero = block.zero_cache(BATCH, &device);
     let frame = &cache.frame;
     assert!(frame.tap_fifo.is_some() && frame.log_precision_bh.is_some() && frame.tropical_bh.is_some());
-    assert!(matches!(frame.rotation, RotationState::Quaternion(_)));
+    assert!(frame.rotation.quats_bhk4.is_some() && frame.rotation.angles_bha.is_none());
     let rest = Mamba3Cache { ssm_bhpr: zero.ssm_bhpr.clone(), ..cache };
     rest.zip_tensors(zero, &mut AssertEqual);
 }

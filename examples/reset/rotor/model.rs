@@ -4,8 +4,8 @@
 
 use crate::dataset::{NUM_CLASSES, NUM_SYMBOLS};
 use burn_mamba::prelude::{
-    LatentShape, Mamba3Config, MambaBlockConfig, MambaLatentNetConfig, NetworkShape, RotationKind,
-    TapPattern,
+    LatentShape, Mamba3Config, MambaBlockConfig, MambaLatentNetConfig, NetworkShape,
+    RotationConfig, TapPattern,
 };
 
 /// A single Mamba-3 block at `state_rank = 2`, unrolled, is one data-dependent
@@ -41,8 +41,7 @@ use burn_mamba::prelude::{
 /// Necessary config choices:
 ///
 /// - `state_rank = 2` ⇒ exactly one rotation pair. With
-///   `rotation_fraction = 1`, the whole state rotates. The rotor *is* the
-///   state.
+///   all of `state_rank = 2` rotates. The rotor *is* the state.
 /// - `per_head_dim = 1`, `expand = 1` ⇒ `nheads = 2`: the cos axis and the sin
 ///   axis, and nothing else.
 /// - `TapPattern::None`: the construction pins `λ ≈ 1`, so the `β` tap is dead
@@ -61,16 +60,14 @@ use burn_mamba::prelude::{
 pub fn model_config() -> MambaLatentNetConfig {
     // d_inner = expand·d_model = 2, per_head_dim = 1 ⇒ nheads = 2 (the cos head
     // and the sin head), each with its own Δ, A and D.
-    // state_rank = 2 ⇒ the state is a single plane, and rotation_fraction = 1.0
-    // rotates all of it.
+    // state_rank = 2 ⇒ the state is a single plane, and all of it rotates.
     let mamba_block = Mamba3Config::new(2)
         .with_state_rank(2) // one rotation pair — the rotor itself
         .with_expand(1)
         .with_per_head_dim(1)
         .with_ngroups(1)
         .with_mimo_rank(1)
-        .with_rotation_fraction(1.0)
-        .with_rotation(RotationKind::Complex2D)
+        .with_rotation(RotationConfig::complex())
         .with_tap_pattern(TapPattern::None) // no β tap: nothing here integrates
         .with_has_proj_bias(true);
 

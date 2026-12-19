@@ -221,15 +221,17 @@ the data.
 _Avoid_: vanilla RoPE, standard RoPE, RoPE
 
 **Rotation kind**:
-The group of the rotated part of the state: `Real1D`, `Complex2D`,
-`Quaternion4D` or `Rotor4D`. `Real1D` is the trivial group, so "no rotation"
-means `Real1D`.
+One of the four rotation groups that can act on a slice of the state:
+`Rotor4D` (4D), `Quaternion4D` (4D), `Complex2D` (2D) or `Real1D` (1D,
+trivial). A block can mix all four kinds across `state_rank`.
 _Avoid_: RoPE kind
 
-**Rotation fraction**:
-The share of the state that the rotation turns. The rest of the state does not
-turn.
-_Avoid_: RoPE fraction
+**Rotation config**:
+The setting (`RotationConfig`) that assigns `state_rank` across
+`[Rotor4D, Quaternion4D, Complex2D, Real1D]` by relative proportions or by
+explicit block counts (with at most one `-1` wildcard). Zero entries skip
+that kind completely. Any unused dimensions go to `Real1D`.
+_Avoid_: RoPE fraction, rotation fraction
 
 **Rotation range**:
 The bound on the angle of one micro-step, in units of `π·Δ`.

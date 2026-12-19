@@ -19,7 +19,7 @@ fn cfg() -> Mamba3Config {
 
 fn cfg_none(kind: RotationKind, micro_steps: usize) -> Mamba3Config {
     cfg()
-        .with_rotation(kind)
+        .with_rotation(kind.into())
         .with_micro_steps(micro_steps)
         .with_tap_pattern(TapPattern::None)
 }
@@ -58,7 +58,7 @@ const PATTERNS: [TapPattern; 6] = [
 
 fn cfg_for(pattern: TapPattern, kind: RotationKind, micro_steps: usize) -> Mamba3Config {
     cfg()
-        .with_rotation(kind)
+        .with_rotation(kind.into())
         .with_micro_steps(micro_steps)
         .with_tap_pattern(pattern)
 }
@@ -249,7 +249,7 @@ fn none_equals_lambda_saturated_at_one() {
     use burn::module::Param;
     let device = test_device();
     let config = cfg()
-        .with_rotation(RotationKind::Real1D)
+        .with_rotation(RotationKind::Real1D.into())
         .with_has_proj_bias(true);
     let none = config.clone().with_tap_pattern(TapPattern::None).init(&device);
     let mut carry = config.clone().init(&device);
@@ -302,7 +302,7 @@ fn none_equals_lambda_saturated_at_one() {
 
 fn cfg_vertical(kind: RotationKind, micro_steps: usize) -> Mamba3Config {
     cfg()
-        .with_rotation(kind)
+        .with_rotation(kind.into())
         .with_micro_steps(micro_steps)
         .with_tap_pattern(TapPattern::Vertical)
 }
@@ -516,7 +516,7 @@ fn vertical_grads_match_step() {
 #[test]
 fn the_lag_u_patterns_are_the_carry_over_at_one_micro_step() {
     let device = test_device();
-    let base = cfg().with_rotation(RotationKind::Complex2D);
+    let base = cfg().with_rotation(RotationKind::Complex2D.into());
     let carry = base.clone().init(&device);
     let x = input(&base, 6);
     let scan_options = Mamba3ScanOptions::default();
@@ -795,7 +795,7 @@ fn share_weights_except_in_proj(from: &Mamba3, into: &mut Mamba3) {
 fn horizontal_in_token_is_none_at_one_micro_step() {
     let device = test_device();
     let config = cfg()
-        .with_rotation(RotationKind::Real1D)
+        .with_rotation(RotationKind::Real1D.into())
         .with_has_proj_bias(true);
     let none = config.clone().with_tap_pattern(TapPattern::None).init(&device);
     let mut in_token = config

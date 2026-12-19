@@ -148,7 +148,7 @@ fn config_without_rotation() -> MambaLatentNetConfig {
     };
     *mamba_block = mamba_block
         .clone()
-        .with_rotation(burn_mamba::mamba3::prelude::RotationKind::Real1D);
+        .with_rotation(burn_mamba::mamba3::prelude::RotationConfig::real());
     cfg
 }
 

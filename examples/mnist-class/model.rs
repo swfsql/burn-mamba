@@ -4,7 +4,7 @@
 
 use burn_mamba::prelude::{
     ClassLatent, LatentShape, LayerUntied, Mamba3Config, Mamba3Untied, MambaBlockConfig,
-    MambaLatentNetConfig, MultiGateResidualConfig, NetworkShape, ResidualsConfig, RotationKind,
+    MambaLatentNetConfig, MultiGateResidualConfig, NetworkShape, ResidualsConfig, RotationConfig,
 };
 use burn_stack::utils::{GradHorizon, Schedule};
 
@@ -51,13 +51,10 @@ pub fn model_config() -> MambaLatentNetConfig {
         // head writes and reads its state through its own B/C.
         .with_ngroups(2)
         .with_mimo_rank(1)
-        // The rotation of the transition: Real1D | Complex2D | Quaternion4D |
-        // Rotor4D. `rotation_fraction = 0.5` turns half of the state rank (one
-        // quaternion block per head), and the other half stays unrotated.
-        .with_rotation_fraction(0.5)
+        // One Quaternion4D block per head, and the other four dims stay unrotated.
+        .with_rotation(RotationConfig::blocks([0, 1, 0, -1]))
         .with_has_proj_bias(false)
         .with_has_outproj_norm(true)
-        .with_rotation(RotationKind::Quaternion4D)
         // Each virtual layer holds its own copy of these tensors:
         // - the per-head tail of the in-projection (Δ, A, λ and the rotation),
         // - the small per-head and norm tensors.

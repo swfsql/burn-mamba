@@ -29,7 +29,7 @@
 use crate::dataset::NUM_SYMBOLS;
 use burn_mamba::prelude::{
     Gain, LatentShape, Mamba3Config, MambaBlockConfig, MambaLatentNetConfig, NetworkShape,
-    RotationKind, TapPattern, Tropical,
+    RotationConfig, TapPattern, Tropical,
 };
 
 /// Number of output classes (see [`crate::dataset`]).
@@ -44,7 +44,7 @@ pub fn model_config(kalman: bool) -> MambaLatentNetConfig {
         .with_per_head_dim(1) // ⇒ nheads = 3: the estimator, a reference, a spare
         .with_ngroups(1)
         .with_mimo_rank(1)
-        .with_rotation(RotationKind::Real1D)
+        .with_rotation(RotationConfig::real())
         .with_tap_pattern(TapPattern::None)
         .with_gain(if kalman {
             Gain::KalmanProjectedNoise

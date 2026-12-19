@@ -270,7 +270,7 @@ fn mamba3_config(
         .with_state_rank(shape.state_rank)
         .with_per_head_dim(shape.per_head_dim)
         .with_mimo_rank(mimo_rank)
-        .with_rotation(rotation)
+        .with_rotation(rotation.into())
         // The chunkwise and per-token flags are independent knobs (their
         // backend preferences are different). The bench compares "all
         // specialized" with "all general", so it moves them together.

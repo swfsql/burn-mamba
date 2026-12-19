@@ -39,9 +39,8 @@ pub fn tiny_net(device: &Device) -> MambaVocabNet {
         .with_per_head_dim(8)
         .with_has_proj_bias(true)
         .with_has_outproj_norm(true)
-        .with_rotation_fraction(1.0)
         .with_siso_specialization_decode(true)
-        .with_rotation(RotationKind::Complex2D);
+        .with_rotation(RotationConfig::complex());
     let stack = NetworkShape::new(5)
         .with_class_latents(vec![ClassLatent::Start; N_LATENTS])
         .with_residuals(ResidualsConfig::MultiGate {

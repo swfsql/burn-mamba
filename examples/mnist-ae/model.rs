@@ -43,7 +43,7 @@ use burn::prelude::*;
 use burn_mamba::prelude::{
     BidiBlockConfig, BlockConfig, ClassLatent, Mamba3Config, Mamba3ScanOptions, Mamba3Untied,
     MambaBidiLayers, MambaBidiLayersConfig, MambaBlockConfig, MambaScanOptions, NetworkShape,
-    OutputMergeConfig, RotationKind, Schedule, SsdPath,
+    OutputMergeConfig, RotationConfig, Schedule, SsdPath,
 };
 
 /// How the decoder conditions its per-position queries on the latent `z`.
@@ -331,12 +331,10 @@ pub fn model_config(n_latent: usize) -> AeConfig {
         // with ngroups = nheads every head has its own B/C
         .with_ngroups(2)
         .with_mimo_rank(1)
-        // one quaternion block per head turned, the other half unrotated
-        .with_rotation_fraction(0.5)
+        // One quaternion block per head turns, and the other half stays unrotated.
+        .with_rotation(RotationConfig::blocks([0, 1, 0, -1]))
         .with_has_proj_bias(false)
         .with_has_outproj_norm(true)
-        // Non-abelian quaternion rotation: more expressive per parameter.
-        .with_rotation(RotationKind::Quaternion4D)
         // Held once per virtual layer instead of shared by all of them.
         .with_untied(vec![
             Mamba3Untied::InProjTail,

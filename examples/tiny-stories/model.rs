@@ -8,7 +8,7 @@
 use crate::dataset::VOCAB_SIZE;
 use burn_mamba::prelude::{
     Mamba3Config, MambaBlockConfig, MambaVocabNetConfig, NetworkShape, ResidualsConfig,
-    RotationKind, VocabShape,
+    RotationConfig, VocabShape,
 };
 use burn_stack::utils::{ClassLatent, GradHorizon, Schedule};
 
@@ -51,13 +51,11 @@ pub fn model_config() -> MambaVocabNetConfig {
         .with_per_head_dim(32)
         .with_ngroups(1)
         .with_mimo_rank(1)
-        // rotation_fraction = 1.0 (rotate 100% of the B/C projections)
-        .with_rotation_fraction(1.0)
         .with_has_proj_bias(true)
         .with_has_outproj_norm(true)
-        // The abelian rotation: text needs no state-tracking group other than a
-        // (data-dependent) phase. The reset-* examples use `quaternion`/`rotor`.
-        .with_rotation(RotationKind::Complex2D);
+        // Full abelian rotation: text needs no state-tracking group other than
+        // a data-dependent phase. The reset-* examples use `quaternion`/`rotor`.
+        .with_rotation(RotationConfig::complex());
 
     // the real layers, cycled to `N_VIRTUAL_LAYERS` for depth at no parameter
     // cost

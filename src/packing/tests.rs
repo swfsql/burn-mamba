@@ -234,10 +234,11 @@ impl TestCache for Mamba3Cache {
             v.visit(&fifo.b_bumhr);
             v.visit(&fifo.x_buhp);
         }
-        match &frame.rotation {
-            RotationState::Real(_) => {}
-            RotationState::Angle(t) => v.visit_angle(t),
-            RotationState::Quaternion(t) | RotationState::Rotor(t) => v.visit(t),
+        if let Some(t) = &frame.rotation.angles_bha {
+            v.visit_angle(t);
+        }
+        if let Some(t) = &frame.rotation.quats_bhk4 {
+            v.visit(t);
         }
         frame.log_precision_bh.iter().for_each(|t| v.visit(t));
         frame.tropical_bh.iter().for_each(|t| v.visit(t));
@@ -533,7 +534,7 @@ fn packed_mamba2_streams_are_the_batch_of_their_sequences() {
 
 #[cfg(feature = "mamba3")]
 fn mamba3(
-    rotation: RotationKind,
+    rotation: RotationConfig,
     tap_pattern: TapPattern,
     micro_steps: usize,
     mimo_rank: usize,
@@ -541,7 +542,7 @@ fn mamba3(
     tropical: Tropical,
 ) -> Mamba3Config {
     Mamba3Config::new(D_MODEL)
-        .with_state_rank(8)
+        .with_state_rank(16)
         .with_per_head_dim(8)
         .with_rotation(rotation)
         .with_tap_pattern(tap_pattern)
@@ -555,18 +556,18 @@ fn mamba3(
 ///
 /// - every tap pattern family (none, lag 1, lag `u`, two taps, a lag-1 tap that
 ///   closes at token boundaries),
-/// - every rotation kind, `u > 1`, MIMO, and both positive systems.
+/// - every rotation kind (plus a mixed layout), `u > 1`, MIMO, and both positive systems.
 #[cfg(feature = "mamba3")]
 #[test]
 fn packed_mamba3_streams_are_the_batch_of_their_sequences() {
-    use {Gain as G, RotationKind as R, TapPattern as T, Tropical as Tr};
+    use {Gain as G, RotationConfig as RC, TapPattern as T, Tropical as Tr};
     let device = test_device().autodiff();
     let configs = [
-        mamba3(R::Complex2D, T::HorizontalCarryOver, 1, 1, G::Projected, Tr::None),
-        mamba3(R::Quaternion4D, T::Vertical, 3, 2, G::Kalman, Tr::MaxPlus),
-        mamba3(R::Rotor4D, T::VerticalPlusHorizontalCarryOver, 2, 1, G::KalmanProjectedNoise, Tr::None),
-        mamba3(R::Real1D, T::None, 2, 2, G::Projected, Tr::MaxPlus),
-        mamba3(R::Complex2D, T::HorizontalInToken, 3, 1, G::Kalman, Tr::None),
+        mamba3(RC::complex(), T::HorizontalCarryOver, 1, 1, G::Projected, Tr::None),
+        mamba3(RC::quaternion(), T::Vertical, 3, 2, G::Kalman, Tr::MaxPlus),
+        mamba3(RC::rotor(), T::VerticalPlusHorizontalCarryOver, 2, 1, G::KalmanProjectedNoise, Tr::None),
+        mamba3(RC::real(), T::None, 2, 2, G::Projected, Tr::MaxPlus),
+        mamba3(RC::blocks([1, 1, 2, -1]), T::HorizontalInToken, 3, 1, G::Kalman, Tr::None),
     ];
     for config in &configs {
         let block = config.init(&device);

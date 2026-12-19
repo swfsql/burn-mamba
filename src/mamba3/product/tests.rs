@@ -15,7 +15,7 @@ fn cfg(kind: RotationKind, micro_steps: usize) -> Mamba3Config {
         .with_state_rank(8)
         .with_expand(2)
         .with_per_head_dim(8)
-        .with_rotation(kind)
+        .with_rotation(kind.into())
         .with_micro_steps(micro_steps)
 }
 

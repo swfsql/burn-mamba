@@ -20,7 +20,8 @@ use crate::cli::ModelFlags;
 use crate::dataset::VOCAB_SIZE;
 use burn::prelude::*;
 use burn_mamba::prelude::{
-    Mamba3Config, Mamba3Untied, MambaBlockConfig, MambaHNetVocabNet, MambaHNetVocabNetConfig, RotationKind,
+    Mamba3Config, Mamba3Untied, MambaBlockConfig, MambaHNetVocabNet, MambaHNetVocabNetConfig,
+    RotationConfig,
 };
 use burn_stack::modules::hnet::{HNetShape, HNetStageShape, HNetVocabShape};
 use burn_stack::modules::{LayerUntied, ModelConfigExt, MultiGateResidualConfig, NetworkShape, ResidualsConfig};
@@ -98,14 +99,12 @@ impl ModelConfigExt for HNetStoriesConfig {
     }
 }
 
-/// A Mamba-3 block at width [`WIDTH`]. `rotation_fraction · state_rank` must
-/// be a multiple of 4 under `Quaternion4D` (it rotates whole 4-blocks).
+/// A Mamba-3 block at width [`WIDTH`].
 fn mamba3(
     state_rank: usize,
     expand: usize,
     per_head_dim: usize,
-    rotation: RotationKind,
-    rotation_fraction: f64,
+    rotation: RotationConfig,
     untied: &[Mamba3Untied],
 ) -> MambaBlockConfig {
     MambaBlockConfig::Mamba3(
@@ -116,7 +115,6 @@ fn mamba3(
             .with_ngroups(1)
             .with_mimo_rank(1)
             .with_rotation(rotation)
-            .with_rotation_fraction(rotation_fraction)
             .with_has_proj_bias(true)
             .with_has_outproj_norm(true)
             .with_untied(untied.to_vec()),
@@ -173,11 +171,11 @@ fn vocab_shape(flags: &ModelFlags, hnet: HNetShape) -> HNetVocabShape {
 /// | Part | 2 stages (default) | 1 stage |
 /// |---|---|---|
 /// | stage 0 encoder / decoder | 1 real layer ×2 / 2 real layers | 1 real layer ×2 / 1 real layer ×2 |
-/// | stage 0 block | rank 96, head 32, `Quaternion4D` 0.042 | rank 128, head 16, `Real1D` |
+/// | stage 0 block | rank 96, head 32, 1 `Quaternion4D` block + `Real1D` | rank 128, head 16, `Real1D` |
 /// | stage 1 encoder / decoder | 2 real layers / 1 real layer ×2 | – |
-/// | stage 1 block | rank 64, head 32, `Quaternion4D` 0.0625 | – |
+/// | stage 1 block | rank 64, head 32, 1 `Quaternion4D` block + `Real1D` | – |
 /// | main stack | 2 real layers ×6 (virtual) | 5 real layers |
-/// | main block | expand 1, rank 48, head 16, `Quaternion4D` 0.084 | expand 2, rank 64, head 16, `Quaternion4D` 0.0625 |
+/// | main block | expand 1, rank 48, head 16, 1 `Quaternion4D` block + `Real1D` | expand 2, rank 64, head 16, 1 `Quaternion4D` block + `Real1D` |
 /// | router | `MlpPredictor`, `End` | `DeltaMlp`, `End` |
 /// | `Nˢ` / `αˢ` | 3, 2 / 0.03, 0.01 | 1.25 / 0.3 |
 /// | `λˢ` | 1.2, 1.1, 1.0 | 1.118, 1.0 |
@@ -207,8 +205,8 @@ pub fn model_config(flags: &ModelFlags) -> HNetStoriesConfig {
             let hnet = HNetShape::new(stages, stack(5, 5)).with_chunk_multiple(64);
             let model = MambaHNetVocabNetConfig::new(
                 vocab_shape(flags, hnet),
-                vec![mamba3(128, 2, 16, RotationKind::Real1D, 1.0, &STAGE_UNTIED)],
-                mamba3(64, 2, 16, RotationKind::Quaternion4D, 0.0625, &[]),
+                vec![mamba3(128, 2, 16, RotationConfig::real(), &STAGE_UNTIED)],
+                mamba3(64, 2, 16, RotationConfig::blocks([0, 1, 0, -1]), &[]),
             );
             HNetStoriesConfig::new(model, vec![1.25], vec![1.118, 1.0]).with_ratio_weights(Some(vec![0.3]))
         }
@@ -221,10 +219,10 @@ pub fn model_config(flags: &ModelFlags) -> HNetStoriesConfig {
             let model = MambaHNetVocabNetConfig::new(
                 vocab_shape(flags, hnet),
                 vec![
-                    mamba3(96, 2, 32, RotationKind::Quaternion4D, 0.042, &STAGE_UNTIED),
-                    mamba3(64, 2, 32, RotationKind::Quaternion4D, 0.0625, &STAGE_UNTIED),
+                    mamba3(96, 2, 32, RotationConfig::blocks([0, 1, 0, -1]), &STAGE_UNTIED),
+                    mamba3(64, 2, 32, RotationConfig::blocks([0, 1, 0, -1]), &STAGE_UNTIED),
                 ],
-                mamba3(48, 1, 16, RotationKind::Quaternion4D, 0.084, &MAIN_UNTIED),
+                mamba3(48, 1, 16, RotationConfig::blocks([0, 1, 0, -1]), &MAIN_UNTIED),
             );
             HNetStoriesConfig::new(model, vec![3.0, 2.0], vec![1.2, 1.1, 1.0])
                 .with_ratio_weights(Some(vec![0.03, 0.01]))
