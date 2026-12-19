@@ -7,7 +7,7 @@
 use crate::prelude::*;
 use burn::config::config_to_json;
 use burn::prelude::*;
-use burn_stack::modules::hnet::{HNetShape, HNetStageShape, HNetVocabShape, RouterKind, RoutingMode};
+use burn_stack::modules::hnet::{ChunkCap, HNetShape, HNetStageShape, HNetVocabShape, RouterKind, RoutingMode};
 use burn_stack::utils::test_helpers::test_device;
 
 /// One block config of each enabled family.
@@ -161,7 +161,8 @@ fn hnet_vocab_net_end_mode_configs_survive_a_json_round_trip() {
                     .with_routing_mode(RoutingMode::End)
                     .with_router_kind(router_kind)
                     .with_learnable_init_smooth(true)
-                    .with_force_last(true);
+                    .with_force_last(true)
+                    .with_chunk_cap(Some(ChunkCap::BatchTokens(1024)));
                 let hnet = HNetShape::new(vec![stage_shape], stack());
                 let shape = HNetVocabShape::new(hnet, 20)
                     .with_pad_vocab_size_multiple(8)
@@ -176,6 +177,7 @@ fn hnet_vocab_net_end_mode_configs_survive_a_json_round_trip() {
                 assert_eq!(parsed_stage.router_kind, router_kind);
                 assert!(parsed_stage.learnable_init_smooth);
                 assert!(parsed_stage.force_last);
+                assert_eq!(parsed_stage.chunk_cap, Some(ChunkCap::BatchTokens(1024)));
                 assert_eq!(parsed.shape.n_start_embeddings, 2);
                 assert!(parsed.shape.force_end_on_start);
                 assert_eq!(parsed.init(&device).num_params(), config.init(&device).num_params());

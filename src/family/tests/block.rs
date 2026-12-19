@@ -454,6 +454,91 @@ fn hnet_end_mode_matches_step_for_cosine_and_predictor() {
     }
 }
 
+/// Per-stage [`ChunkCap`](burn_stack::modules::hnet::ChunkCap) bounds kept
+/// positions on a Mamba-2/Mamba-3 H-Net and masks the overflow tail in
+/// `routing[0].pad_bs`. The unmasked prefix matches an uncapped shorter run,
+/// and `forward_with_caps` or `forward_opened_with_caps` disables the cap.
+#[test]
+#[cfg(all(feature = "mamba2", feature = "mamba3", feature = "optim"))]
+fn hnet_chunk_cap_truncates_and_matches_mamba_prefix() {
+    use burn::optim::{AdamWConfig, GradientsParams};
+    use burn_stack::modules::hnet::{
+        ChunkCap, HNetShape, HNetStageShape, HNetVocabShape, Router, RouterKind, RoutingMode,
+    };
+    use burn_stack::optim::FallbackConfig;
+
+    const VOCAB: usize = 11;
+    const BATCH: usize = 2;
+    const SEQ: usize = 12;
+    let device = test_device().autodiff();
+    device.seed(7);
+    let scan_options = (MambaScanOptions::mamba2_default(), MambaScanOptions::mamba3_default());
+    let pairs: Vec<i64> = (0..(BATCH * SEQ) as i64).flat_map(|i| [(i * 5 + 1) % VOCAB as i64, i % 2]).collect();
+    let x = Tensor::<1, Int>::from_ints(pairs.as_slice(), &device).reshape([BATCH, SEQ, 2]);
+
+    let wide = MambaBlockConfig::Mamba3(m3());
+    let narrow = MambaBlockConfig::Mamba2(m2_of_width(8));
+    let stack = || NetworkShape::new(2);
+    let stage_shape = HNetStageShape::with_stacks(stack(), stack())
+        .with_routing_mode(RoutingMode::End)
+        .with_router_kind(RouterKind::MlpPredictor)
+        .with_chunk_cap(Some(ChunkCap::PerRow(3)));
+    let hnet_shape = HNetShape::new(vec![stage_shape], stack());
+    let config = MambaHNetVocabNetConfig::new(
+        HNetVocabShape::new(hnet_shape, VOCAB)
+            .with_missing_lm_head(true)
+            .with_n_start_embeddings(2)
+            .with_force_end_on_start(true),
+        vec![narrow],
+        wide,
+    );
+    let mut net: MambaHNetVocabNet = config.init(&device);
+    if let Router::MlpPredictor(r) = &mut net.hnet.stages[0].router {
+        r.fc2.bias = r.fc2.bias.clone().map(|b| {
+            b.map(|t| Tensor::full(t.shape(), 1.5, &t.device()).set_require_grad(t.is_require_grad()))
+        });
+    }
+
+    // Default cap truncates overflowing rows. `&[None]` disables it.
+    let (y_cap, _, r_cap) = net.forward(x.clone(), None, scan_options.clone(), None);
+    let pad = r_cap[0].pad_bs.clone().expect("default cap must mark truncated tail");
+    let pad_vec: Vec<i64> = pad.clone().int().into_data().try_into_vec_as().unwrap();
+    let kept_vec: Vec<i64> = r_cap[0].kept_bs.clone().int().into_data().try_into_vec_as().unwrap();
+    for b in 0..BATCH {
+        let row_pad = &pad_vec[b * SEQ..(b + 1) * SEQ];
+        let row_kept = &kept_vec[b * SEQ..(b + 1) * SEQ];
+        let len = row_pad.iter().position(|&v| v != 0).unwrap_or(SEQ);
+        assert!(len > 0 && len < SEQ, "row {b}: expected truncation, got len={len}");
+        assert!(row_pad[len..].iter().all(|&v| v != 0), "row {b}: pad must be right padding");
+        assert_eq!(row_kept.iter().filter(|&&v| v != 0).count(), 3, "row {b}: kept count");
+        assert!(row_kept[len..].iter().all(|&v| v == 0), "row {b}: masked tail must not keep");
+
+        let (y_ref, _, _) = net.forward_with_caps(
+            x.clone().narrow(0, b, 1).narrow(1, 0, len),
+            None,
+            scan_options.clone(),
+            None,
+            &[None],
+        );
+        let d = max_rel_diff(y_cap.clone().narrow(0, b, 1).narrow(1, 0, len), y_ref);
+        assert!(d < dtype_tol(TOL), "row {b}: capped prefix differs from uncapped by {d}");
+    }
+
+    // `forward_opened` respects the default cap and `forward_opened_with_caps(..., &[None])` disables it.
+    let (opened_cap, _, r_open_cap) = net.forward_opened(x.clone(), scan_options.clone(), None);
+    assert_eq!(r_open_cap[0].pad_bs.as_ref().expect("opened cap pads tail").dims(), [BATCH, SEQ + 2]);
+    let (_, _, r_open_uncap) = net.forward_opened_with_caps(x, scan_options, None, &[None]);
+    assert!(r_open_uncap[0].pad_bs.is_none(), "override &[None] disables cap");
+
+    // Masked backward and optimizer step succeed cleanly.
+    let plan = config.muon_plan();
+    let mut optim = plan.build(&FallbackConfig::AdamW(AdamWConfig::new()), &muon_config(0.0));
+    let real = r_open_cap[0].pad_bs.clone().unwrap().bool_not().float().unsqueeze_dim::<3>(2);
+    let loss = (opened_cap * real).sum() + r_open_cap[0].ratio_loss(3.0).sum();
+    let grads = GradientsParams::from_grads(loss.backward(), &net);
+    let _net = optim.step(1e-3, net, grads);
+}
+
 // ---------------------------------------------------------------------------
 // The mismatch rules
 // ---------------------------------------------------------------------------
