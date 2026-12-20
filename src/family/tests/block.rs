@@ -527,8 +527,22 @@ fn hnet_chunk_cap_truncates_and_matches_mamba_prefix() {
     // `forward_opened` respects the default cap and `forward_opened_with_caps(..., &[None])` disables it.
     let (opened_cap, _, r_open_cap) = net.forward_opened(x.clone(), scan_options.clone(), None);
     assert_eq!(r_open_cap[0].pad_bs.as_ref().expect("opened cap pads tail").dims(), [BATCH, SEQ + 2]);
-    let (_, _, r_open_uncap) = net.forward_opened_with_caps(x, scan_options, None, &[None]);
+    let (_, _, r_open_uncap) = net.forward_opened_with_caps(x.clone(), scan_options.clone(), None, &[None]);
     assert!(r_open_uncap[0].pad_bs.is_none(), "override &[None] disables cap");
+
+    // `force_keep_all` exercises the stage cap even when the router bias is strongly negative.
+    net.hnet.force_keep_all = true;
+    if let Router::MlpPredictor(r) = &mut net.hnet.stages[0].router {
+        r.fc2.bias = r.fc2.bias.clone().map(|b| {
+            b.map(|t| Tensor::full(t.shape(), -10.0, &t.device()).set_require_grad(t.is_require_grad()))
+        });
+    }
+    let (_, _, r_forced) = net.forward(x, None, scan_options, None);
+    let forced_kept: Vec<i64> = r_forced[0].kept_bs.clone().int().into_data().try_into_vec_as().unwrap();
+    for b in 0..BATCH {
+        assert_eq!(forced_kept[b * SEQ..(b + 1) * SEQ].iter().filter(|&&v| v != 0).count(), 3);
+    }
+    net.hnet.force_keep_all = false;
 
     // Masked backward and optimizer step succeed cleanly.
     let plan = config.muon_plan();
