@@ -15,10 +15,11 @@ Read `ORIENTATION.md` (goals, constraints, tooling) and `notes.md` (full experim
   - Beats flat Mamba-3 `h16-V7u` (`0.7197`) by **`-0.0028`** and matches old LH-Net `R-N125` (`0.7169`) at **`-387 MB` less VRAM**.
 - **Goal (2) — 2-Stage Eager Leader (`s2-n32-a003-mlp-s1enc2-dec2`, 2 stages, 984,479 params, 2333 MB peak)**:
   - Now the default of `cargo run --example hnet-stories`.
-  - Valid bpc (seed 0): `0.9232` (3230) → `0.8441` (5630) → **`0.7792`** (9600) — `+0.035` behind the 1-stage leader, `+0.017` behind the best-loss 2-stage `s2-heavy-s0-v3` (`0.7620` @9600 / `0.7320` @14.4k).
-  - **Fig 9 (early Stage-1 collapse & recovery)**: reproduced (short 10–40 step window across `α₀=0.03` arms and `m15`).
-  - **Eager `word␣│` boundaries**: **reproduced** — `97.1%` Stage-1 eager, `0.2%` lookahead, `0.7%` mid-word at 9600 (holding flat from 3230).
-  - **Fig 11 (in-context merging of repeated novel names / phrases)**: **not reproduced** on any pure-Mamba-3 run (1 or 2 stages, up to 14.4k steps, or on the `17.8M`-param Colab diagnostic `m15-s2-n42-a003-mlp`, which reached `0.7886` @3230 with zero in-context merging).
+  - Valid bpc (seed 0): `0.9232` (3230) → `0.8441` (5630) → **`0.7792`** (9600, ~73.2M chars / ~16M BPE-eq tokens, 34.8% of 1 epoch) — `+0.035` behind the 1-stage leader, `+0.017` behind the best-loss 2-stage `s2-heavy-s0-v3` (`0.7620` @9600 / `0.7320` @14.4k).
+  - Post-season probes at 9600: `--long-stories` `0..1024 = 0.8955`, `1024..2048 = 0.9080`, `2048.. = 0.8868` per char (`-0.0347 ± 0.0188` per-story tail vs. start); `--context-use -n 2048` far gain `+0.1646 ± 0.0020`, **name re-mention `letters` gain `+0.8760 ± 0.0129`** (`+1.4168 ± 0.0178` vs. swapped story, matching/exceeding the 14.4k 1-stage leader's `+0.8565`).
+  - **Fig 9 (early Stage-1 collapse & recovery)**: reproduced (short 10–40 step window across `α₀=0.03` arms and `m15`, sitting inside the 128-step LR warmup).
+  - **Eager `word␣│` boundaries**: **reproduced** — `97.1%` Stage-1 eager, `0.2%` lookahead, `0.7%` mid-word at 9600 (holding flat from 3230). Verified not to be a blind whitespace regex: on 82-char length-matched English vs. gibberish (16 words, 15 spaces), Stage 1 cuts `10/15` spaces on English (merging phrases like `The little │`, `a sweet song │`) vs. `15/15` on gibberish, and `21.7%` of all Stage-1 chunks across the 13 standard probes are multi-word phrases; it also segments the OOD H-Net paper abstract with 0 mid-word Stage-1 cuts and splits contractions (`Don'│t `, `I'│ll `).
+  - **Fig 11 (in-context merging of repeated novel names / phrases)**: **not reproduced** on any pure-Mamba-3 run (1 or 2 stages, up to 14.4k steps, including a repeated 3-word entity `New Borvexila Bay` staying 3 Stage-1 chunks ×5, and on the `17.8M`-param Colab diagnostic `m15-s2-n42-a003-mlp`, which reached `0.7886` @3230 with zero in-context merging).
 
 ---
 
@@ -26,14 +27,39 @@ Read `ORIENTATION.md` (goals, constraints, tooling) and `notes.md` (full experim
 
 Before designing Season 3 experiments, do not re-test hypotheses already settled by Batches 1–5 and `m15`:
 
-- **Not just `< 1M` capacity**: `m15-s2-n42-a003-mlp` (`17.8M` params, 4-layer outer stages, 512d Main + SwiGLU) showed zero Fig-11 merging and drifted into lookahead cuts at `N=4/2`, `α₀=0.03`.
+- **Naive scaling of an `N=4/2` pure-Mamba-3 layout**: `m15-s2-n42-a003-mlp` (`17.8M` params, `enc=4/3 dec=4/3`, 512d Main + SwiGLU, `N=4/2`, `α=0.03/0.01`, 3,230 steps) showed zero Fig-11 merging and drifted into lookahead cuts (`25.5%` S1 / `37.7%` S0). *(Caveat: `m15` ran before `n32-s1enc2-dec2` was discovered and only for 3,230 steps — testing the `n32-s1enc2-dec2` eager shape at ~15–20M and longer horizons remains open in Track C.)*
 - **Not just training horizon at `< 1M`**: `asymdec` to `14,400` steps and `n32-s1enc2-dec2` to `9,600` steps showed flat per-mention splits with no emerging downward trend.
 - **Not just `Start` vs. `End` or proxy supervision**: `End` + pure end-to-end training decisively beat `Start` and CAB/surprisal proxy losses, while `MlpPredictor` + 2-layer `Encoder₁` (`enc=1/2`) cleanly solved eager boundaries without any auxiliary loss.
 - **Not `Encoder₀` depth alone**: adding a 2nd real layer to `Encoder₀` (`s0enc2`, `enc2dec2`) improved loss (`0.8998` @3230 on `n32-enc2dec2`) but did not trigger eager cuts or Fig-11 merging.
 
 ---
 
-## 3. Recommended Next Experiments (Season 3 / `hybrid` Branch)
+## 3. Blind Spots & New Diagnostics for Season 3
+
+Post-season stress testing and sampling exposed six failure modes that the status-quo metrics (`valid bpc`, `bclass.py`, `--chunk-probe`, `--long-stories`, `--context-use`) currently hide:
+
+1. **The "Space-Gating Ceiling" (invisible to `bclass.py`)**:
+   - On space-free English (`Onceuponatime...`) and `CamelCase` (`OnceUponATime...`), Stage 1 of `n32-s1enc2-dec2` drops to **0 cuts** (while Stage 0 still catches capitals in `CamelCase`). Stage 1 learned *which spaces/punctuation to keep*, not delimiter-free segmentation — a major blind spot for CJK, DNA, dense code, or MIDI.
+   - **Add to probes**: (a) `Δ_skip = skip_rate(English) − skip_rate(length-matched gibberish)` (currently `+33%`: `10/15` vs `15/15`) to separate phrase-aware gating from blind whitespace cutting, and (b) delimiter-free / `CamelCase` / zero-space motif probes.
+2. **Stage-0 single-character "glue" waste (`B┆`, `L┆`, `named┆ │`)**:
+   - Stage 0 fires with `p0 ≈ 0.98` on almost every capital letter (likely exploiting the sharp `UPPER`-flag embedding spike in the cased vocab) and often fires right *before* spaces (`named┆ │`), spending Stage-0 chunk budget on 1-char lone-capital and lone-space chunks instead of morphemes (`wonder┆ed`).
+   - **Add to `bclass.py`**: track **1-char Stage-0 chunk fraction** (broken down by lone-capital and lone-space), and test whether softening `UPPER` injection into `Router₀` or deepening `Encoder₀` shifts Stage 0 toward true subword stems.
+3. **Dataset-incentive confound for Fig 11 (not just architecture)**:
+   - TinyStories stories are ~800 chars, recycle ~20 common names, and almost never repeat boilerplate templates or novel OOV entities — so even an attention-equipped router might hit optimal TinyStories loss via static phrase gating with zero gradient incentive to learn in-context induction.
+   - **Control experiment**: test `hybrid` (SWA in `Encoder₁` and/or `Encoder₀`) both on plain TinyStories *and* with **5–10% synthetic novel-entity / repeated-format stories** mixed into training (procedurally generated 8–12 char names repeated 6×, or repeated boilerplate lines) to separate *architectural capability* from *data incentive*.
+4. **Teacher-forced recall (`--context-use`) hides autoregressive copy collapse**:
+   - `n32-s1enc2-dec2` scored `+0.876` bpc on teacher-forced name re-mentions, yet in free-running generation `tiny silver compass` (from ~950 chars earlier) mutated into `compassionate`, and `Borvexila` drifted into `Borver / Borven / Borve / Borves`. Teacher forcing resets spelling errors at every character and masks fuzzy SSM memory.
+   - **Add eval**: a fast (~10s GPU) **autoregressive exact-copy eval** (50 prompts placing a novel name or rare object at char 0–200, followed by 400–1,000 chars of filler and a recall cue, scored by greedy exact match + character edit distance).
+5. **Missing Cartesia Part-2 axis: OOD loss-to-loss transfer**:
+   - Ranking solely by in-distribution TinyStories `wv` hides whether learned 2-stage word/phrase chunks transfer better out of distribution (Cartesia Part 2's core finding; `n32-s1enc2-dec2` already segments the OOD H-Net abstract cleanly).
+   - **Add eval**: a fixed ~50–100 KB **OOD prose/dialogue validation split** scored alongside `wv` on flat, 1-stage, and 2-stage checkpoints to plot `(in-domain bpc, OOD bpc)`.
+6. **Batch-mean `L2/L1` hides boundary evolution (and warmup confounds Fig 9)**:
+   - Our step 0–40 Stage-1 collapse sits inside the 128-step LR warmup, and scalar `chunks@` averages don't show *which* boundaries move over training.
+   - **Add logging**: snapshot exact Stage-0/Stage-1 boundaries on **one fixed ~500-char held-out text** at ~15–20 log-spaced steps (`0, 10, 20, 40, 80, 160, 320, 640, 1280, 2630, ...`) — a direct mini Cartesia Fig-9 timeline.
+
+---
+
+## 4. Recommended Next Experiments (Season 3 / `hybrid` Branch)
 
 ### Track A — Cracking Fig-11 In-Context Tokenization (Highest Priority)
 1. **Fix probe saturation at `N=3/2` first**:
@@ -57,7 +83,7 @@ Before designing Season 3 experiments, do not re-test hypotheses already settled
 
 ---
 
-## 4. Operational Workflow (Proven in Batches 1–5)
+## 5. Operational Workflow (Proven in Batches 1–5)
 
 1. **Always run a 150-step local smoke first** (`./smoke.sh <cfg> 150`): verifies `< 3600 MiB` process peak (`prof` peak + ~140 MiB), `chunks@` Fig-9 dynamics, and sane LR multipliers before spending cloud time.
 2. **Screen at `3,230` steps (`2630 + 600`) before extending**: every ranking at 3230 in Season 2 held cleanly at 5630 and 9600.
