@@ -1,9 +1,15 @@
 # Notes: Cartesia H-Net ≤1M-param search (1m-b)
 
-Workspace: `/shared/projects/burn-mamba/examples/hnet-stories/tmp/1m-b/`
-Repos: `burn-mamba` (patched to local `../burn-stack` in `Cargo.toml`).
+Workspace: `examples/hnet-stories/tmp/1m-b/`
+Repos: `burn-mamba` and `burn-stack` (originally developed with a local `../burn-stack` patch; now pinned in `Cargo.toml`).
 
 **Authorship.** Each `##` heading ends with the model that wrote its section, in parentheses (for example `(Gemini 4 Neon)` or `(Claude Opus 5.5)`). A model that adds a section, or a part of a section, puts its own name there.
+
+> **TL;DR & Quick Index (Season 2 Complete — Pure Mamba-3 `< 1M`):**
+> - **1-stage loss leader (`--stages 1`)**: `s1-r128-q0625-mgr1` (998.8k params, 3095–3192 MB) — **0.7169** bpc @14.4k (2-seed mean), beating flat `h16-V7u` (`0.7197`) by `-0.0028` and tying old LH-Net `R-N125` (`0.7169`) at `-387 MB` less VRAM.
+> - **2-stage eager leader (example default)**: `s2-n32-a003-mlp-s1enc2-dec2` (984.5k params, 2333 MB) — **0.7792** bpc @9600, **97.1% eager `word␣│` Stage-1 cuts** (`0.2%` lookahead, `0.7%` mid-word), with short Fig-9 Stage-1 collapse-and-recovery.
+> - **Fig 11 (in-context merging)**: **not observed** on any pure-Mamba-3 run (up to 14.4k steps or at 17.8M params in `m15`), pointing to attention/SWA in `Encoder₁` as the next test.
+> - Jump straight to [Season closing remarks](#season-closing-remarks-claude-opus-55) (final scoreboard & transferable lessons) or [Research Strategy & Handshake](#season-closing-remarks--research-strategy--handshake-gemini) (mechanistic picture & `hybrid` roadmap); the full chronological lab notebook follows below.
 
 ## Goals (Gemini 4 Neon)
 1. **Great val score (`wv`, whole valid 256 cased stories = 207,187 chars)** on `hnet-stories`, beating non-H-Net flat `tiny-stories` (`h16-V7u`) and old LH-Net `1m-a` leader (`R-N125-r128s11V2-m5-mg4`).
@@ -104,7 +110,7 @@ Baselines (seed 0 / 2-seed mean): flat `h16-V7u` = **`0.8644` / `0.8602`**; old 
 | 1-stage `s1-r128-q0625` (s0, Colab L4) | 998.3k | 3097 | 0.8639 | - | - | - | `mgr_depth=0, mgr_pvl=0`; confirms `mgr_depth=1` gives `-0.0042` at 3230. |
 | **2-stage `s2-d128-n252`** (`DeltaMlp`, `N=2.5/2`, s0) | **995.5k** | **2525** | **0.9588** | **0.8695** | **0.7999** | **0.7644** | Clean Fig-9 collapse (`kept/row = 2.1` @step 20 → recovery); drifted partially to lookahead at `5×` (`B│or┆v`). |
 | **2-stage `s2-cartesia-mlp-v2`** (`MlpPredictor`, `N=2.5/2`, s0) | **994.9k** | **3152** | **0.9675** | **0.8707** | **0.7999** | **0.7660** | Clean Fig-9 collapse (`kept/row = 0.0 → 0.1 → 11.5`); `DeltaMlp` (`0.7644`) edged `MlpPredictor` (`0.7660`) by `-0.0016` at 627 MB less VRAM. |
-| **2-stage `s2-heavy-s0-v3`** (untied S0/S1 `InProjTail` + all-Q4D, `N=2/2`, `DeltaMlp`, `gd=1`, s0) | **996.7k** | **2525** | **0.8979** | **0.8267** | **0.7620** | **0.7320** | **2-STAGE CHAMPION!** **`-0.0324`** vs `s2-d128-n252` @14.4k! Clean Fig-9 collapse (`kept/row=0.8` @0, dip `0.020` @40 → recovery @60), **100% eager `word␣│` chunks (` :1.00/1.00`, ZERO lookahead drift through 14,400 steps!)**, and Fig-11 in-context merging (`Krixel` `1→0` S1 splits, `Mipralune` `3→2→1`, `Borvexila` `3→2`, `Bartholomew` `2→1`)! |
+| **2-stage `s2-heavy-s0-v3`** (untied S0/S1 `InProjTail` + all-Q4D, `N=2/2`, `DeltaMlp`, `gd=1`, s0) | **996.7k** | **2525** | **0.8979** | **0.8267** | **0.7620** | **0.7320** | **2-STAGE LOSS LEADER!** **`-0.0324`** vs `s2-d128-n252` @14.4k! Clean Fig-9 collapse (`kept/row=0.8` @0, dip `0.020` @40 → recovery @60), space-ending `word␣│` chunks (` :1.00/1.00`, zero lookahead drift through 14,400 steps), and early Fig-11 hints (`Krixel` `1→0` S1 splits, `Mipralune` `3→2→1`, `Borvexila` `3→2`, `Bartholomew` `2→1`). *(Later re-probed with `bclass.py` across all probe texts: Stage-1 eager share is 61–65% rather than 100%, and the early Fig-11 trends did not hold on re-probing — see Session 2 Batch 1 & Season Closing Remarks.)* |
 
 ### Final Evaluation Details (`--long-stories` & `--context-use -n 2048`)
 - **`s1-r128-q0625-mgr1-14400-d`** (s0, `0.7164`, `3095 MB`):
@@ -118,11 +124,11 @@ Baselines (seed 0 / 2-seed mean): flat `h16-V7u` = **`0.8644` / `0.8602`**; old 
 - Both `s2-d128-n252` (`DeltaMlp`) and `s2-cartesia-mlp-v2` (`MlpPredictor`) show textbook **Fig-9 Stage-1 collapse & recovery**, and reach **`0.7644`** (sub-0.77!) at 14,400 steps under `<1M` params & `2525 MB` VRAM.
 - **Why both drifted to lookahead (`w│as`, `B│orv`) and didn't show Cartesia Stage-0 Fig-11 merging**:
   1. In `burn-stack`, `RoutingMode::End` and `RoutingMode::Start` have identical causal flow after `t=0` (`z_up[t]` feeds `Decoder[t]` predicting `x[t+1]`), so when `Decoder₀` is tiny (`dV=2, r=48, Real1D`), putting `b=1` on `'g'` (letting Main see `"little g"`) has lower LM loss than putting `b=1` on `' '` (forcing tiny `Decoder₀` to spell `"girl"` alone).
-  2. In Cartesia's actual `in-context.md` / `in-context.jsonl`, **Stage 0 itself** merges `borvexila` into 1 chunk by occ #4 (`borv│ex┆ila` → `b│orvexila` → `borvexila │`), which requires genuine associative memory in **`Encoder₀`** (our `r=48 Real1D` Stage 0 was too thin; next test: heavy Stage 0 `eV=3 dV=3 r=96 Q4D`!).
+  2. In Cartesia's [Part 1 Fig 11 ("New words")](https://www.cartesia.ai/blog/from-tokens-to-bytes-part-1), **Stage 0 itself** merges `borvexila` into 1 chunk by occ #4 (`borv│ex┆ila` → `b│orvexila` → `borvexila │`), which requires genuine associative memory in **`Encoder₀`** (our `r=48 Real1D` Stage 0 was too thin; next test: heavy Stage 0 `eV=3 dV=3 r=96 Q4D`!).
 
 ## External compute available (optional) (Gemini 4 Neon)
-- Kaggle CLI installed, token path `/shared/projects/burn-mamba/.kaggle/access_token` (NEVER read/print!).
-- `colab` CLI installed at `/opt/venv/bin/colab` and signed in (`hnet-l4` & `hnet-l4b` both stopped; `175.28` CU remaining).
+- Kaggle CLI (`kaggle/kg.sh`), token path `.kaggle/access_token` at repo root (gitignored — NEVER read/print!).
+- `colab` CLI in `PATH` (`hnet-l4` & `hnet-l4b` both stopped).
 - Local RTX 2060 (6 GiB, process ceiling < 3.6 GiB / peak < 3550 MB) is primary when free.
 
 ## Session 2026-12-12 evening (resumed after the cancel) (Gemini 4 Neon)
@@ -383,10 +389,10 @@ Both lanes `done` (04:43 → 06:52 / 06:54 UTC on T4 × 2).
 
 **Step-1 queue `colab/m15-smoke-queue.txt`** (one line): `PARAMS_TIMEOUT=30 ./params.sh m15-s2-n42-a003-mlp`, then `SMOKE_MOVE_WEIGHTS=/content/smoke-weights ./smoke.sh m15-s2-n42-a003-mlp 100 -- --max-vram 13800 --vram-cleanup-every 1 --grad-checkpointing --ssd-path recalc --ssd-chunk-len 32 --profile 50 --chunk-log 10`. No source runs, no extra corpus caches (`qsrc.py`).
 
-**Launch (after review):** `colab new -s m15 --gpu L4`, then `nohup colab/qpush.py --drive --keep m15 colab/m15-smoke-queue.txt >> colab/m15-smoke.log 2>&1 &`. Checks: the Drive mount and the caches `MyDrive/hnet-1m-b/bin/<tag>/` and `MyDrive/hnet-1m-b/corpus/*.txt`; params `< 20,000,000` (else `mmlp=768` or `mL=3` on the same warm session); process peak (`prof` peak + ~140 MiB) `< 14,000 MiB`; ms/step; `chunks@0..100`. Then `colab stop -s m15`. Colab balance before the launch: 175.11 CU, no active session.
+**Launch (after review):** `colab new -s m15 --gpu L4`, then `nohup colab/qpush.py --drive --keep m15 colab/m15-smoke-queue.txt >> colab/m15-smoke.log 2>&1 &`. Checks: the Drive mount and the caches `MyDrive/hnet-1m-b/bin/<tag>/` and `MyDrive/hnet-1m-b/corpus/*.txt`; params `< 20,000,000` (else `mmlp=768` or `mL=3` on the same warm session); process peak (`prof` peak + ~140 MiB) `< 14,000 MiB`; ms/step; `chunks@0..100`. Then `colab stop -s m15`.
 
 ### m15 step-1 smoke results (Colab L4, batch `20261217-052733`, binary `v0.94.0-c083c350`, run `runs/m15-s2-n42-a003-mlp-smoke`)
-Host: NVIDIA L4 (23,034 MiB), 12 vCPUs, 54 GiB RAM. The whole step (session start to `colab stop`) cost 0.53 CU (175.11 → 174.58).
+Host: NVIDIA L4 (23,034 MiB), 12 vCPUs, 54 GiB RAM. The whole step (session start to `colab stop`) cost 0.53 CU.
 
 | check | result | limit |
 |---|---:|---:|
@@ -400,13 +406,13 @@ Host: NVIDIA L4 (23,034 MiB), 12 vCPUs, 54 GiB RAM. The whole step (session star
 - **Time.** At 1162 ms/step, a 2630 + 600 screen is ~63 min of training on an L4, plus the setup (~8 min with no Drive cache: the binary upload and the parquet download).
 - **Early collapse and recovery (Fig 9): present.** Stage 0 holds ~1 kept/row at steps 0–20 and comes back at step 30 (`L1/L0 = 0.201`). It is near its target from step 40 (0.29, overshoot 0.357 at 50). Stage 1 stays at 0–8 kept/row at steps 30–50 while Stage 0 is up, comes back at step 60 (0.394), dips at 70 (0.186), and is near its target at 80–90 (0.546, 0.378). This is the Fig-9 shape: only Stage 1 is down while Stage 0 is active, for ~20–30 steps.
 - **Drive cache: fail.** `colab drivemount` returned 0, and the session log shows `drive_auth_needed` → `drive_auth_success` (05:27:49). But `run_queue_fg.py` saw no `/content/drive/MyDrive` in the probe (05:28) or at the end. So the binary came from the uploaded parts, the parquet came from the network, and nothing went to Drive (`MyDrive/hnet-1m-b/bin/<tag>/` and `corpus/*.txt` are not made). A later check on the warm session (`colab exec` of a script that lists `/content/drive`) printed nothing in 4+ min. I stopped it and the session. The cause is not known. Step 2 must assume no Drive cache (~8 min of setup) until a cheap CPU session isolates the `drivemount` problem.
-- **Drive mount, root cause (CPU session `drv-dbg`, 2026-12-17 ~05:53 UTC, stopped after the check).** `colab drivemount` runs `google.colab.drive.mount('/content/drive')` in the kernel. The CLI prints an OAuth consent URL and waits for Enter. With no terminal (`nohup`, a script), it reads EOF and continues at once ("Credentials propagated"), but nobody granted access. DriveFS then asks the VM metadata server for the account (`172.28.0.1:8009/computeMetadata/v1/instance/guest-attributes/auth/user-id`), gets HTTP 404, and stops (`CANNOT_START_CORE`). `drive.mount` raises `ValueError: mount failed`, but the CLI exits 0. So `qpush.py` printed `drive: mounted` (it checks only the exit code), and `/content/drive` never existed. Fix: run `colab drivemount -s <session>` in an interactive terminal, grant access in the browser, press Enter, then start `qpush.py` without `--drive`. Tested on CPU session `drv-test` (~06:01 UTC): `/content/drive` is a `fuse.drive` mount and `MyDrive` lists its folders. It is not known if the grant holds for a later session. The mount gives the VM the whole Drive (no folder scope). The cache moved to `MyDrive/ai/hnet-1m-b/`. `qpush.py --drive` still checks only the exit code of the CLI.
+- **Drive mount, root cause (CPU session `drv-dbg`, 2026-12-17 ~05:53 UTC, stopped after the check).** `colab drivemount` runs `google.colab.drive.mount('/content/drive')` in the kernel. The CLI prints an OAuth consent URL and waits for Enter. With no terminal (`nohup`, a script), it reads EOF and continues at once ("Credentials propagated"), but nobody granted access. DriveFS then asks the VM metadata server for the account (`172.28.0.1:8009/computeMetadata/v1/instance/guest-attributes/auth/user-id`), gets HTTP 404, and stops (`CANNOT_START_CORE`). `drive.mount` raises `ValueError: mount failed`, but the CLI exits 0. So `qpush.py` printed `drive: mounted` (it checks only the exit code), and `/content/drive` never existed. Fix: run `colab drivemount -s <session>` in an interactive terminal, grant access in the browser, press Enter, then start `qpush.py` without `--drive`. Tested on CPU session `drv-test` (~06:01 UTC): `/content/drive` is a `fuse.drive` mount and `MyDrive` lists its folders. It is not known if the grant holds for a later session. The mount gives the VM the whole Drive (no folder scope). (Later replaced by the scoped `colab/gdrive.py` API flow described in `ORIENTATION.md` §4.) `qpush.py --drive` still checks only the exit code of the CLI.
 - **The grant holds for one VM only** (checked: a new session asked again). The Colab rate: 2.73 CU/h for an L4, ~0.08 CU/h for a CPU session, billed for all the time that a VM is assigned, busy or idle.
 - **`runtime.unassign()` from `colab exec` works** (CPU session `unassign-test`, 06:49 UTC). The call returns at once, the `colab exec` ends with rc 0, and the session is gone within 20 s (`colab usage`: 1 assignment left). This is the base of the Colab Drive path (ORIENTATION §4): the VM copies its outputs to Drive and releases itself, and `colab/qpull.py` pulls them later on a CPU session with Drive.
 - `colab exec` streams only the prints of `run_queue_fg.py`, not the output of the queue steps. So the `params.sh` line did not reach `colab/m15-smoke.log`, and `params/` is not in the output archive. The count above is from the smoke `stdout.log` (the same model init).
 
 ### m15 step-2 screen (Colab L4, batch `20261217-055124`, session `m15-s2`, no Drive; probe on the VM: `runs/m15-s2-n42-a003-mlp-d/cprobe.txt`)
-Queue `colab/m15-screen-queue.txt`: `screen.sh … 2630 600` with `--max-vram 13800`, then `cprobe.sh` (full validation split, built from the parquet on the VM). The queue took 61.9 min. `qpush.py` downloaded the 258 MB archive and stopped the session. The session cost ~3.0 CU (the balance fell 174.58 → 171.46, with ~0.1 CU of CPU sessions in the same window).
+Queue `colab/m15-screen-queue.txt`: `screen.sh … 2630 600` with `--max-vram 13800`, then `cprobe.sh` (full validation split, built from the parquet on the VM). The queue took 61.9 min. `qpush.py` downloaded the 258 MB archive and stopped the session. The session cost ~3.0 CU.
 
 | cfg | params | valid@2630 | **valid@3230** | Δ vs `v3` (0.8979) | max peak (+~140 MiB) | ms/step (L4) |
 |---|---:|---:|---:|---:|---:|---:|
@@ -428,7 +434,7 @@ Queue `colab/m15-screen-queue.txt`: `screen.sh … 2630 600` with `--max-vram 13
 **Goal of batch 3.** Two lanes on Kaggle T4 × 2. Lane A runs the batch-2 loss leader `s2-n42-a003-mlp-asymdec` to the full horizon (`5630 / 9600 / 14400`). It checks the long loss against `v3` and the Fig-11 merging that the 3230-step leaves did not show. Lane B screens 4 new `< 1M` arms at 3230 steps. The binary is the same (`v0.94.0-c083c350`), with no code changes.
 
 ### Arms (`gen.py`, from the batch-2 configs; all `rkind=MlpPredictor`, `alphas=0.03/0.01`, `lrm=1.2/1.1/1.0`)
-The counts come from `params.sh` (flex). Measured layer costs, from trial configs (moved to `/tmp/1m-b-b3-trials/`): a Main real layer is 124,716 params, a Stage-0 layer (`d=128 r=96`) 125,248, a Stage-1 layer (`d=128 r=64`) 116,480, and `smlp=128` on Stage 0 (enc + dec) 98,816.
+The counts come from `params.sh` (flex). Measured layer costs (from temporary trial configs): a Main real layer is 124,716 params, a Stage-0 layer (`d=128 r=96`) 125,248, a Stage-1 layer (`d=128 r=64`) 116,480, and `smlp=128` on Stage 0 (enc + dec) 98,816.
 
 | cfg | base | change | params |
 |---|---|---|---:|

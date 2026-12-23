@@ -1,112 +1,106 @@
 # Orientation: Cartesia H-Net ≤1M Search (`1m-b`)
 
-This file orients any fresh or compacted session on the exact goals, constraints, code changes, workspace tooling, key empirical findings, and active compute fleet for `examples/hnet-stories/tmp/1m-b/`.
+This file orients any fresh or compacted session on the goals, constraints, codebase state, workspace tooling, and key findings for `examples/hnet-stories/tmp/1m-b/`.
+
+> **Local setup note:** If a gitignored `LOCAL.md` exists alongside this file, read it for local offline paper mirrors and host/cloud specifics.
 
 ---
 
 ## 1. Mission & Reference Reading
 
-Read this file first for **goals, constraints, code layout, and tooling**, then read `notes.md` for **exact baseline numbers, experiment tables, and active runs**.
+Read this file first for **goals, constraints, code layout, and tooling**, then read `handoff.md` (current end-of-season state and next experiments) and `notes.md` (full experiment tables and closing remarks).
 
 ### Primary References
 - **Cartesia H-Net blog posts** (the core design inspiration):
-  - `/shared/projects/papers/hnet/cartesia/README.md`
-  - `/shared/projects/papers/hnet/cartesia/md/part-1.md` (eager vs lookahead chunking, non-cosine routing, end-to-end vs proxy supervision)
-  - `/shared/projects/papers/hnet/cartesia/md/part-2.md` (2-stage hierarchy, Fig 9 early Stage-1 collapse-and-recovery, Fig 11 in-context repeated-name tokenization)
-- **Original H-Net paper**: `/shared/projects/papers/hnet/sections/`
-- **Prior router research**: `/shared/projects/burn-stack/.scratch/hnet-causal-router/research.md`
-- **Glossaries**: `GLOSSARY.md` in both `/shared/projects/burn-stack/` and `/shared/projects/burn-mamba/`
-- **Prior ≤1M baselines** *(caveat: built on older `burn-stack`/`burn-mamba` revisions with outdated config schemas & CLI flags; use their scores as baselines, but treat their architectural directions skeptically)*:
-  - `/shared/projects/burn-mamba/examples/hnet-stories/tmp/1m-a/ORIENTATION.md` (and `notes.md` §1)
-  - `/shared/projects/burn-mamba/examples/tiny-stories/tmp/1m-cased/ORIENTATION.md`
+  - Part 1 — *From Tokens to Bytes I: Scaling Hierarchical Networks*: <https://www.cartesia.ai/blog/from-tokens-to-bytes-part-1> (scaling ladders, eager vs. lookahead LH-Net chunking, 2-stage hierarchy, **Fig 9** early Stage-1 collapse-and-recovery, **Fig 11** in-context tokenization of repeated new words/phrases/motifs).
+  - Part 2 — *From Tokens to Bytes II: Learning from Raw Data*: <https://www.cartesia.ai/blog/from-tokens-to-bytes-part-2> (pretokenization, loss-to-loss scaling laws, end-to-end H-Net vs. BLT entropy proxy).
+- **Original H-Net paper**: Hwang, Wang, & Gu (2025), *Dynamic Chunking for End-to-End Hierarchical Sequence Modeling* (<https://arxiv.org/abs/2507.07955>).
+- **Glossary**: `GLOSSARY.md` at the repo root (and in `burn-stack`).
+- **Prior ≤1M baselines in this repo** *(caveat: built on older `burn-stack`/`burn-mamba` revisions with older config schemas & CLI flags; use their scores as baselines, but treat their architectural directions skeptically)*:
+  - `../1m-a/ORIENTATION.md` and `../1m-a/notes.md` §1 (1-stage LH-Net `R-N125`)
+  - `../../../tiny-stories/tmp/1m-cased/ORIENTATION.md` (flat Mamba-3 `h16-V7u`)
 
-### Two Core Goals (Full design & code-breaking power across `burn-stack` and `burn-mamba`)
+### Two Core Goals (Full design power across `burn-stack` and `burn-mamba`)
 1. **Goal (1) — Validation performance (`wv`, whole valid 256 cased stories = 207,187 chars, `bits = primary + case`)**: beat flat non-H-Net `tiny-stories` (`h16-V7u`) and old LH-Net (`1m-a` leader `R-N125`) across milestones (see `notes.md` for exact two-seed targets).
-2. **Goal (2) — Cartesia emergent behaviors on a 2-stage H-Net** (not just loss — must be verified directly in logs & `--chunk-probe`):
-   - **Early Stage-1 collapse & recovery (Part 2, Fig 9)**: early in training, Stage 1 collapses to very few tokens (down to ~0–1 chunk per story, `kept/row ≈ 0..1`) while Stage 0 stays active, then recovers smoothly.
-   - **Eager tokenization + in-context repeated-name grouping (Part 1 & Part 2, Fig 11)**:
-     - **Eager word boundaries** with trailing space included (`word␣│`, Cartesia `Ever␣` style) — NOT lookahead (`w│as`, `p│lay`). Note: switching `Start → End` downsampling alone does *not* guarantee eager boundaries; router choice (`MlpPredictor` vs `DeltaMlp`), Stage-0 decoder capacity, and dechunk gating determine whether boundaries stay eager or drift to lookahead!
-     - **In-context name merging**: as a story progresses and a novel multi-syllable name repeats (e.g., `Borvexila`, `Mipralune`, `Velnorith`, `Krixel`, `Bartholomew`), Stage 1 learns to group later occurrences into fewer chunks / a single token.
+2. **Goal (2) — Cartesia emergent behaviors on a 2-stage H-Net** (verified directly in `--chunk-log` and `--chunk-probe`, not just loss):
+   - **Early Stage-1 collapse & recovery (Part 1, Fig 9)**: early in training, Stage 1 collapses to very few chunks per story (`kept/row ≈ 0..1`) while Stage 0 is active, then recovers smoothly.
+   - **Eager word boundaries (Part 1, Fig 10a)**: trailing-space-included boundaries (`word␣│`, Cartesia `Ever␣` style) — NOT lookahead (`w│as`, `p│lay`). Note: switching `Start → End` downsampling alone does *not* guarantee eager boundaries; router kind (`MlpPredictor` vs. `DeltaMlp`), `Encoder₁` depth, `Decoder₀` depth, and compression rate jointly decide whether cuts are eager, pre-space (`word│␣`), or lookahead.
+   - **In-context tokenization (Part 1, Fig 11)**: as a story or sequence progresses and a novel multi-syllable name or repeated phrase recurs (e.g., `Borvexila`, `Mipralune`, `Velnorith`, `Krixel`, `Bartholomew`, repeated order-number lines, refrains), later occurrences merge into fewer chunks.
 
 ---
 
 ## 2. Hard Constraints & Safety Rules
 
-- **Parameter ceiling**: Strictly **< 1,000,000 params** (target ~985k–999k). Check with `./params.sh <cfg>` on `flex`.
+- **Parameter ceiling**: Strictly **< 1,000,000 params** (target ~980k–999k) for `< 1M` search arms. Check with `./params.sh <cfg>` on `flex`.
 - **VRAM ceiling**: **< 3.6 GiB preferred / < 3.8 GiB max** measured *inside the process* (`prof` line `peak` + ~140 MiB CUDA context; never judge by `nvidia-smi`). Always run with `--max-vram 3750 --vram-cleanup-every 1 --grad-checkpointing` (wired automatically by `args.sh`).
 - **Backend**: CUDA built with `--features default,backend-cuda` (**NO fusion, NO autotune**). Accounting and `--chunk-probe` run on `BURN_DEVICE=flex`.
-- **Training recipe**: Bucketed cased TinyStories (`buckets: [1024,1536,2048,3072,4160]`, `batch_chars: 7450`, `--ssd-path recalc --ssd-chunk-len 32`), trunk LR `4e-3` (0..4630) → `1e-3` (4630..8000) → cosine `1e-3→5e-4` (8000..12000), with cosine decay leaves at `2630+600`, `4630+1000`, `8000+1600`, `12000+2400`.
-- **Compute hygiene**:
-  - One local GPU job at a time (RTX 2060, 6 GiB); avoid heavy host `cargo` builds while local GPU trains.
-  - **NEVER read or print `/shared/projects/burn-mamba/.kaggle/access_token`** — only pass by path via `kaggle/kg.sh`.
-  - **NEVER read or print the files in `/shared/projects/burn-mamba/.gdrive/`** (`client.json`: the OAuth client and its secret; `token.json`: the Drive refresh token). Only `colab/gdrive.py` reads them, by path. The directory is gitignored (mode 700, files 600).
-  - Always `colab stop -s <name>` after downloading Colab outputs so compute units are not burned idle.
-  - Never `rm` training run directories; use `>>` instead of `>` for shell logs (`dcg` safety hook); write scripts with Write/Edit tools instead of heredocs.
+- **Training recipe**: Bucketed cased TinyStories (`buckets: [1024,1536,2048,3072,4160]`, `batch_chars: 7450`, `--ssd-path recalc --ssd-chunk-len 32`), trunk LR `4e-3` (0..4630) → `1e-3` (4630..8000) → cosine `1e-3→5e-4` (8000..12000), with cosine decay leaves at `2630+600` (3230), `4630+1000` (5630), `8000+1600` (9600), and `12000+2400` (14400).
+- **Compute & safety hygiene**:
+  - One local GPU job at a time; avoid heavy host `cargo` builds while a local GPU trains.
+  - **NEVER read or print credentials** (`.kaggle/access_token`, `.gdrive/*`) — only pass them by path via the helper scripts (`kaggle/kg.sh`, `colab/gdrive.py`).
+  - Always `colab stop -s <name>` after downloading Colab outputs (when using `--keep` or `--no-drive`) so compute units are not burned idle.
+  - Never `rm` training run directories; use `>>` instead of `>` for shell logs; edit hand-written files directly rather than via shell redirection.
 
 ---
 
-## 3. Code Changes Made (Both Repos)
+## 3. Code State (Both Repos)
 
-`/shared/projects/burn-mamba/Cargo.toml` patches `burn-stack` to local `../burn-stack`.
+`Cargo.toml` pins `burn-stack` at commit `61fc8e3` (for local development against a sibling `../burn-stack` checkout, uncomment the `[patch]` block at the bottom of `Cargo.toml`).
 
-- **`/shared/projects/burn-stack/src/modules/hnet/`**:
-  - `routing.rs`: Added `RouterKind::DeltaMlp` (2-layer SiLU MLP over `[x̂ₜ, x̂ₜ − x̂ₜ₋₁]`, final `bias = -0.4`), `ScaledCosine` (`scale=4.0, bias=-4.2`), `LinearPredictor` (`bias=-0.4`), and `MlpPredictor` (`d → max(d/2,16) → 1`, SiLU, final `bias=-0.4`).
-  - `mod.rs`, `shape.rs`, `src/reference/tests/forward_only.rs`:
-    - Added MGR-inspired `gated_dechunk: bool` (`dechunk_gate: Option<Linear>` `d → 2`, zero-init so `2·σ(0) = 1.0` at init, 258 params, scales `(up, residual)` before `confident()`).
-    - Added zero-init residual `width_proj: bool` (`up_proj`/`down_proj`, preserving extra channels instead of `narrow_last` truncation).
+- **`burn-stack` (`src/modules/hnet/`)**:
+  - `routing.rs`: `RouterKind::{Cosine, Predictor, ScaledCosine, LinearPredictor, MlpPredictor, DeltaMlp}`. `MlpPredictor` (`d → max(d/2,16) → 1`, SiLU, final `bias = -0.4`) is unary (`f(x̂ₜ)`); `DeltaMlp` reads `[x̂ₜ, x̂ₜ − x̂ₜ₋₁]`.
+  - `mod.rs`, `shape.rs`:
+    - `gated_dechunk: bool` (zero-init `d → 2` gate scaling `(up, residual)` via `2·σ(...)`, identity at init).
+    - `width_proj: bool` (zero-init residual `up_proj`/`down_proj` across width changes instead of `narrow_last`).
     - Zero-initialized `residual_proj.bias`.
-  - `tests.rs`: **60/60 unit tests pass** (`cargo test --manifest-path /shared/projects/burn-stack/Cargo.toml --lib hnet -- --test-threads=1`), covering `forward == step` (Masked & Gathered), windowed forward, padded-row isolation, and gradient parity for all new routers, `gated_dechunk`, and `width_proj`.
-- **`/shared/projects/burn-mamba/src/mamba3/`**:
-  - `mamba3.rs`: Relaxed `rotation_fraction` assert from `[0.5, 1.0]` to `(0.0, 1.0]` (unlocking cheap fractional `Quaternion4D` / `Rotor4D` at `0.0625` / `0.125` / `0.25`!).
-  - `rotation/tests.rs`: Added quarter-rotation (`0.25`) forward==step parity tests for `Quaternion4D` and `Rotor4D` (**8/8 pass**).
-- **`/shared/projects/burn-mamba/examples/hnet-stories/`**:
-  - `cli.rs`, `model.rs`, `training.rs`, `inference.rs`, `main.rs`:
-    - Added `--router-kind` variants (`scaled-cosine`, `linear-predictor`, `mlp-predictor`, `delta-mlp`), per-stage `ratio_weights: Option<Vec<f64>>`, optional `cab_weight: f64` (default `0.0`), `chunks@<w>` with `kept/row` in `--chunk-log`, and `--chunk-probe`. The probe prints `┆`/`│` boundaries on 6 built-in repeated-name stories (per-occurrence `sN_splits` and probabilities) and 2 repeated-phrase texts (Cartesia order numbers, a TinyStories refrain: per-unit `sN_chunks`). It also prints `--chunk-probe-valid <N>` (default 5) validation stories with a name of 5+ mentions.
-  - Installed CUDA binary: `bin/hn-cuda` (`v0.94.0-bb145daf-dirty-f267c9c4`).
+    - Per-stage `ChunkCap` and `force_keep_all` support.
+  - Unit tests (`cargo test --lib hnet -- --test-threads=1` in `burn-stack`) cover `forward == step` (Masked & Gathered), windowed forward, padded-row isolation, and gradient parity.
+- **`burn-mamba` (`src/mamba3/`)**:
+  - Unified mixed `RotationConfig` across all four rotation kinds (`Real1D`, `Complex2D`, `Quaternion4D`, `Rotor4D`), supporting small fractional slices (e.g., 1 `Quaternion4D` block at `0.0625`).
+- **`examples/hnet-stories/`**:
+  - Default model is now `s2-n32-a003-mlp-s1enc2-dec2` (2 stages, 984,479 params, 97.1% eager Stage-1 `word␣│` cuts), and `--stages 1` selects `s1-r128-q0625-mgr1` (998,776 params). See `examples/hnet-stories/README.md` for standalone usage.
+  - CLI & config additions: `--router-kind`, per-stage `ratio_weights`, optional cosine ratio-weight annealing (`ratio_weights_end`, `ratio_anneal_steps`), optional `cab_weight` (default `0.0`), `chunks@<w>` with `kept/row` in `--chunk-log`, and `--chunk-probe` (6 repeated-name stories, 2 repeated-phrase probes, and `--chunk-probe-valid <N>` held-out validation stories with 5+ name mentions).
 
 ---
 
-## 4. Workspace Structure (`/shared/projects/burn-mamba/examples/hnet-stories/tmp/1m-b/`)
+## 4. Workspace Structure (`examples/hnet-stories/tmp/1m-b/`)
 
-- `notes.md` — Chronological experiment tables (`ab1`–`ab5`, `scr1`, `scr2`, long milestones).
-- `gen.py` — Config generator (`key=val` CLI). Supports `untie=light` (unties `Norm, DtBias, D, BNorm, CNorm, OutNorm` while keeping `InProjTail` tied), `gd=1`, `wproj=1`, `alphas=a0/a1`, `cab`, `rkind=DeltaMlp|MlpPredictor|ScaledCosine|...`.
-- `params.sh <cfg>` — Fast `flex` parameter count check.
+All paths below are relative to `examples/hnet-stories/tmp/1m-b/`.
+
+- `handoff.md` — End-of-season summary and concrete next experiments (for `hybrid` / SWA / attention and follow-up controls).
+- `notes.md` — Complete chronological experiment log (`ab1`–`ab5`, `scr1`–`scr2`, 14.4k ladders, `m15`, Batches 1–5, and Season Closing Remarks).
+- `gen.py` — Config generator (`key=val` CLI). Supports `untie=light`, `gd=1`, `wproj=1`, `alphas=a0/a1`, `alphas_end=…`, `anneal=<start>:<end>`, `cab`, `rkind=DeltaMlp|MlpPredictor|ScaledCosine|...`.
+- `params.sh <cfg>` — Fast `flex` parameter count check (`PARAMS_TIMEOUT` seconds, default 15).
+- `smoke.sh <cfg> <steps> [-- <args>]` — Generic GPU smoke runner (checks VRAM peak and early `chunks@` collapse).
 - `screen.sh <run> <cfg> <T1> <T2> -- <args>` — Runs phase-1 trunk (`T1`) + cosine decay leaf (`T2`, saved in `runs/<run>-d`).
 - `extend.sh <src> <dst> <T1> <T2> -- <args>` — Extends an existing trunk (`runs/<src>`) for `T1` more steps + decay leaf `T2` (`runs/<dst>-d`).
 - `summ.py <run>` — Summarizes `metrics.jsonl` (train curve, all `valid@step` bit scores, wall time).
-- `cprobe.sh <run> [flags]` — Runs `--chunk-probe` on `BURN_DEVICE=flex` against a trained checkpoint. The flags go to `--chunk-probe` (e.g. `--chunk-probe-valid 0` on an offline host).
-- Queue files (one job per line, steps joined by `&&` or `;`; `qsrc.py` finds the source runs) go to any GPU host: this host (`nohup ./lqueue.sh <queue-file> &`), Kaggle (`kaggle/kqueue.txt` + `kaggle/kpush.sh`) or Colab (`nohup colab/qpush.py [--no-drive] [--keep] <session> <queue-file> &`, which runs `colab/run_queue_fg.py` on the VM). Call the `colab` CLI through `PATH` (`colab <cmd> --help` lists the arguments).
-- **Colab and Drive.** `colab/gdrive.py` is a Drive API client with the scope `drive.file`: it sees only the files that it made, under its app root `hnet-cache` (now in the user's `ai/` folder). Its credentials are in `.gdrive/` (see §2). The user approved it once (device flow). No grant is needed per session.
-  1. The agent makes the session (`colab new -s <s> --gpu L4`) and runs `nohup colab/qpush.py <s> <queue-file> &` (several sessions can run in parallel).
-  2. The VM gets the client and the refresh token in a separate upload, takes the binary, the corpus caches and the parquet from Drive when they are there, runs the queue, uploads `<batch>.tgz` and `<batch>.done` to `hnet-1m-b/out/`, deletes the credentials and releases itself (`runtime.unassign()`).
-  3. `qpush.py` then pulls the batch from Drive to this host (`colab/qpull.py`: download, MD5 check, merge into `runs/`, `summ.py`, `colab/pulled.txt`). If this host stopped during the run, `colab/qpull.py` pulls the missing batches later. No Colab session is needed for a pull.
-  - Drive layout, under `hnet-cache/`: `dataset/tiny-stories/` (corpus text caches and the parquet), `hnet-1m-b/bin/<tag>/`, `hnet-1m-b/out/`.
-  - No automatic fallback: if Drive does not work here, `qpush.py` stops before any upload. If Drive does not work on the VM, it stops the session and stops. If the upload of the outputs fails at the end, the VM tries again every 2 min for 30 min. If it still fails, the VM prints `DISCARDED`, releases itself, and the outputs are lost (the cost stays bounded even if this host is gone too). With `--keep`, the VM stays up instead and `qpush.py` downloads the archive from it.
-  - No Drive only when asked: `--no-drive` (refused with `--keep`). The binary goes up in parts, the VM downloads the parquet, and `qpush.py` downloads the archive and stops the session. The outputs are only on the VM until that download, so if this host stops during the run, nothing stops the VM. Use it only when Drive does not work.
-- `long.sh <run>` / `ctx.sh <run>` — Evaluates `--long-stories` and `--context-use -n 2048` for final comparisons.
-- `kaggle/` — Private Kaggle `T4 × 2` runner (`kg.sh`, `kpush.sh`, `kpull.sh`, `runner.py`, `kbatches.txt`, kernel `swfsql/hnet-1m-b-runner`, corpus dataset `swfsql/hnet-corpus`). When the CLI endpoint `SaveKernel` answers 404, `kpush.sh` pushes the same body through the REST endpoint `www.kaggle.com/api/v1/kernels/push` (`push_rest.py`, run as `kg.sh --exec`, so the token stays in `kg.sh`).
-- `colab/` — Google Colab L4 runner scripts: the generic queue runner (`qpush.py` here, `run_queue_fg.py` on the VM) and the older one-off scripts (`upload_l4b.py`, `run_l4b_fg.py`, `status_l4.py`). Three Colab-specific gotchas solved here (`run_queue_fg.py` handles all three):
-  1. **Keep the Jupyter kernel busy**: NEVER run a detached background daemon on Colab and leave the kernel idle (Colab's idle detector reclaims the VM). Always run via foreground `colab exec -s <name> --timeout 0 -f colab/run_l4b_fg.py` (backgrounded on the *local* side), emitting periodic stdout heartbeats (every 60s) so the session stays alive.
-  2. **Avoid Rust TLS on Xeon**: download TinyStories parquet directly in Python (`urllib.request`) into `~/.cache/burn-dataset/tinystories-gpt4-clean/tinystories_gpt4_clean.parquet` before invoking `hn-cuda` (prevents SIGILL in `hn-cuda`'s HTTPS downloader on Colab Xeons).
-  3. **Chunked uploads**: split large binaries/archives into 4 MB parts for `colab upload` (avoids HTTP write timeout on ~220 KB/s host uplink).
+- `cprobe.sh <run> [flags]` — Runs `--chunk-probe` on `BURN_DEVICE=flex` against a trained checkpoint (pass `--chunk-probe-valid 0` on offline hosts).
+- `bclass.py <cprobe.txt> [--s1]` — Classifies every boundary in a chunk-probe log into eager (`word␣│`), pre-space (`word│␣`), lookahead (`␣w│ord`), and mid-word.
+- `long.sh <run>` / `ctx.sh <run>` / `infer.sh <run> <dir> [temp]` — Final evaluations (`--long-stories`, `--context-use -n 2048`, and prompted/unprompted sampling on `flex`).
+- **Queue execution across GPU hosts** (one queue format: one job per line, steps joined by `&&` or `;`; `qsrc.py` discovers source runs):
+  - Local GPU: `nohup ./lqueue.sh <queue-file> &`
+  - Kaggle `T4 × 2`: `kaggle/` (`kg.sh`, `kpush.sh`, `kpull.sh`, `runner.py`, `push_rest.py` REST fallback when CLI `SaveKernel` returns 404). Set your own Kaggle username in gitignored `kaggle/owner.txt` and token in `.kaggle/access_token`.
+  - Colab GPU VM: `colab/` (`qpush.py`, `qpull.py`, `run_queue_fg.py`, `gdrive.py`).
+    - Default mode uses Drive via `colab/gdrive.py` (`drive.file` scope, caching the binary, corpus caches, and parquet under `hnet-cache/`, uploading `<batch>.tgz` + `<batch>.done`, and calling `runtime.unassign()` so the VM releases itself). Use `--keep` to leave the VM warm or `--no-drive` if Drive is unavailable.
+    - Three Colab gotchas handled by `run_queue_fg.py`: (1) keep the Jupyter kernel busy via foreground `colab exec --timeout 0` with 60s stdout heartbeats (never detach an idle kernel); (2) download the TinyStories parquet in Python (`urllib.request`) before invoking `hn-cuda` (avoids Rust TLS SIGILL on Colab Xeons); (3) split large uploads into 4 MB chunks.
 
 ---
 
-## 5. Key Design Principles (see `notes.md` for all numbers & runs)
+## 5. Key Empirical Principles (Season 2: Pure Mamba-3 `< 1M`)
 
-1. **`End` mode over `Start` mode**: eliminates early training spikes and improves val across both 1-stage and 2-stage setups.
-2. **Pure end-to-end routing**: LM + ratio loss beats proxy/CAB supervision; `DeltaMlp` is strongest for raw val loss, while pure unary `MlpPredictor` (`f(xₜ)`) has zero `xₜ − xₜ₋₁` lookahead term.
-3. **Equal-width + `light` untying + `gated_dechunk` + fractional `Quaternion4D`**:
-   - Avoids `narrow_last` channel loss and Stage-0 lookahead drift (`w│as`, `p│lay`).
-   - Word-level compression (`N=2.5/2`, ~5×) produces Cartesia `word␣│` space-included tokens, whereas `N=1.5/1.5` splits spaces separately.
-4. **In-context name grouping dataflow**: `Router₁` only sees `Encoder₁` (never Main), so `Encoder₁` needs genuine recurrent memory (`r=64..96`, `eV=2..3`, `Q4D`) plus long training (`9600–14400` steps).
+See `notes.md` ("Season closing remarks") for the complete scoreboard and ablation evidence.
+
+1. **`End` mode + pure end-to-end routing**: `End` eliminates early `Start`-mode spikes and beats `Start` on both 1-stage and 2-stage runs. Auxiliary surprisal/CAB losses hurt (`+0.045` bits).
+2. **`MlpPredictor` kills lookahead drift**: `DeltaMlp` (`[x̂ₜ, x̂ₜ − x̂ₜ₋₁]`) is best for raw loss at low compression (`N=1.25`), but at `N=4/2` it fires on the sharp `␣ → w` transition (`47.3%` S1 lookahead). Unary `MlpPredictor` drops lookahead to `0–12%` and saves `-0.060` bits at `N=4/2`.
+3. **2-layer `Encoder₁` flips pre-space (`word│␣`) to eager (`word␣│`)**: `Router₁` reads only `Encoder₁`. Adding a second real layer in `Encoder₁` (`enc=1/2`) moved Stage-1 cuts from `0%` eager (`word│␣`) to **`97.1%` eager / `0.2%` lookahead** at `N=3/2` (`n32-s1enc2-dec2`, holding flat from 3230 to 9600 steps).
+4. **`Decoder₀` × compression interaction & cheap budget via Main `me=1`**: A 2-layer `Decoder₀` saves `-0.020` to `-0.065` bits, keeps `97.1%` eager cuts at `N=3/2`, but undoes eager cuts at `N=4/2`. Cutting Main inner width (`me=2 → 1`) frees ~113k params cheaply and funds deeper outer stages.
+5. **Fig 9 vs. Fig 11 on pure Mamba-3**: Short Fig-9 Stage-1 collapse-and-recovery appears reliably with `α₀=0.03` and `bias=-0.4`. However, **Fig-11 in-context merging did not emerge** on any pure-Mamba-3 run up to 14.4k steps or even on a `17.8M` Colab diagnostic (`m15`), pointing to attention/SWA in `Encoder₁` (induction-head lookup) as the primary next lever.
 
 ---
 
 ## 6. How to Check Compute Hosts
 
-- **Local RTX 2060**: `tail -n 15 runs/<active>/stdout.log`
-- **Kaggle `T4 × 2`**: `./kaggle/kg.sh kernels status swfsql/hnet-1m-b-runner` and pull with `./kaggle/kpull.sh` (`kaggle/kbatches.txt` lists pushed batches).
-- **Colab L4**: inspect the local background task log for `colab exec -s <name> --timeout 0 -f colab/run_l4b_fg.py` (do NOT detach with an idle kernel); always `colab stop -s <name>` after downloading outputs.
-
-For active runs, milestone tables, and next decisions, see `notes.md`.
+- **Local GPU**: `tail -n 15 runs/<active>/stdout.log` (or `tail -n 20 lqueue.log`).
+- **Kaggle `T4 × 2`**: `./kaggle/kg.sh kernels status <owner>/hnet-1m-b-runner` and pull with `./kaggle/kpull.sh`.
+- **Colab**: inspect the local background task log for `colab/qpush.py`; when not using Drive auto-unassign, always run `colab stop -s <name>` after downloading outputs.
