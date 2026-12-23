@@ -40,10 +40,10 @@ Post-season stress testing and sampling exposed six failure modes that the statu
 
 1. **The "Space-Gating Ceiling" (invisible to `bclass.py`)**:
    - On space-free English (`Onceuponatime...`) and `CamelCase` (`OnceUponATime...`), Stage 1 of `n32-s1enc2-dec2` drops to **0 cuts** (while Stage 0 still catches capitals in `CamelCase`). Stage 1 learned *which spaces/punctuation to keep*, not delimiter-free segmentation — a major blind spot for CJK, DNA, dense code, or MIDI.
-   - **Add to probes**: (a) `Δ_skip = skip_rate(English) − skip_rate(length-matched gibberish)` (currently `+33%`: `10/15` vs `15/15`) to separate phrase-aware gating from blind whitespace cutting, and (b) delimiter-free / `CamelCase` / zero-space motif probes.
+   - **Caveat & clean experiment**: zero-shot space-free text is heavily OOD for a model trained 100% on spaced English. Beyond adding `Δ_skip = skip_rate(English) − skip_rate(length-matched gibberish)` (currently `+33%`: `10/15` vs `15/15`) to `--chunk-probe`/`bclass.py`, train a bare 2-stage model on **space-stripped TinyStories** (an English analog of Cartesia's 4-letter DNA test) — or add lightweight space-free/`CamelCase` augmentation — to test whether our H-Net discovers word/morpheme boundaries from predictability alone without whitespace crutches.
 2. **Stage-0 single-character "glue" waste (`B┆`, `L┆`, `named┆ │`)**:
-   - Stage 0 fires with `p0 ≈ 0.98` on almost every capital letter (likely exploiting the sharp `UPPER`-flag embedding spike in the cased vocab) and often fires right *before* spaces (`named┆ │`), spending Stage-0 chunk budget on 1-char lone-capital and lone-space chunks instead of morphemes (`wonder┆ed`).
-   - **Add to `bclass.py`**: track **1-char Stage-0 chunk fraction** (broken down by lone-capital and lone-space), and test whether softening `UPPER` injection into `Router₀` or deepening `Encoder₀` shifts Stage 0 toward true subword stems.
+   - Stage 0 fires on almost every mid-sentence capital (`B┆orvexila`, `L┆ily`, `named H┆urricane` at `p0 = 0.95–0.98`) while staying quiet right after a period (`attractive. Hurricane`, `p0 = 0.44–0.45`) — so it is reacting to **surprisal on the factorized `UPPER` flag** (giving Main a 1-char heads-up on proper nouns), and also often cuts right *before* spaces (`named┆ │`). This spends Stage-0 chunk budget on 1-char lone-capital and lone-space chunks instead of morphemes (`wonder┆ed`).
+   - **Add to `bclass.py` & ablations**: track **1-char Stage-0 chunk fraction** (lone-capital and lone-space), and test random all-lowercase/all-uppercase augmentation (or a lowercase-only ablation) to see if Stage 0 shifts toward true subword stems.
 3. **Dataset-incentive confound for Fig 11 (not just architecture)**:
    - TinyStories stories are ~800 chars, recycle ~20 common names, and almost never repeat boilerplate templates or novel OOV entities — so even an attention-equipped router might hit optimal TinyStories loss via static phrase gating with zero gradient incentive to learn in-context induction.
    - **Control experiment**: test `hybrid` (SWA in `Encoder₁` and/or `Encoder₀`) both on plain TinyStories *and* with **5–10% synthetic novel-entity / repeated-format stories** mixed into training (procedurally generated 8–12 char names repeated 6×, or repeated boilerplate lines) to separate *architectural capability* from *data incentive*.
@@ -77,8 +77,15 @@ Post-season stress testing and sampling exposed six failure modes that the statu
 2. **1-stage headroom & mixed-algebra follow-up** (no new `hybrid` code needed):
    - `s1-r128-q0625-mgr1` has ~387 MB VRAM headroom (`3095` vs `3482 MB`) and uses `RotationConfig`; testing a mixed `Rotor4D`/`Quaternion4D`/`Complex2D` state or extra virtual pass (`mV=6`) could push 1-stage below `0.7169` at 14.4k.
 
-### Track C — Medium-Scale Control (`~15–20M`, Colab L4 / T4)
-- Re-run a clean `m15` v2 using the **`n32-s1enc2-dec2` shape** (`N=3/2`, deeper `Encoder₁`, shallower `Decoder₀`, stronger `α₁ = 0.03` since `α₁ = 0.01` drifted to `L2/L1 ≈ 0.69` at 17.8M) — both pure Mamba-3 (separating shape from scale on `m15`'s lookahead drift) and with SWA/attention once `hybrid` is ready.
+### Track C — Compute/VRAM-Matched Main Stack & Medium-Scale Controls
+- **Relax the strict `< 1M` param cap into a compute/VRAM-matched track (high leverage)**:
+  - Cartesia never parameter-matched their 2-stage H-Net to SmolLM3 (`3.67B` vs `3.08B`, `+19%`) or to isotropic Byte Transformers (where `N×` compression allows ~`N×` more Main params at equal FLOPs/byte).
+  - Under our rigid `< 1M` cap, `n32-s1enc2-dec2` runs Main **6× fewer times per char** and uses **`1.1 GB` less VRAM** (`2.3` vs `3.5 GB`) than the 996k flat baseline, yet had to starve Main down to `expand = 1` and 2 real layers.
+  - Alongside `< 1M` controls, run a **FLOP/wall-clock + `< 3.6 GiB` VRAM-matched** 2-stage H-Net (allowing a ~2–4M param Main stack at the same ms/step and VRAM as the 996k flat Mamba-3 baseline) and score both in-domain `wv` and OOD bpc. (This also avoids the `1 Transformer layer ≈ 2 Mamba layers` depth confound.)
+- **Medium-scale (`~15–20M`, Colab L4 / T4) `m15` v2**:
+  - Re-run `m15` using the **`n32-s1enc2-dec2` shape** (`N=3/2`, deeper `Encoder₁`, shallower `Decoder₀`, stronger `α₁ = 0.03` since `α₁ = 0.01` drifted to `L2/L1 ≈ 0.69` at 17.8M) — both pure Mamba-3 (separating shape from scale on `m15`'s lookahead drift) and with SWA/attention once `hybrid` is ready.
+- **Space-stripped TinyStories ablation**:
+  - Train a bare 2-stage `n32-s1enc2-dec2` on space-stripped TinyStories (no whitespace) to test whether pure-Mamba-3 H-Net discovers word/morpheme boundaries without explicit delimiters.
 - Optional cheap `< 1M` completion without new code: extend `s2-n32-a003-mlp-s1enc2-dec2` from its 8000-step trunk to `14,400` (`4000 2400`, est. `~0.748` bpc) + seed 1.
 
 ---
