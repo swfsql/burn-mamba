@@ -24,7 +24,7 @@ rely on it.
 | `MM/` | `../py/VikramLex/mamba3-minimal/` (commit `15ba998`) |
 | `HN/` | `../papers/hnet/` |
 | `HNM` | `HN/sections/2_method_v2.tex` |
-| `MGR` | `../papers/multi-gate-res/tex/main.tex` |
+| `MGR` | `../papers/residuals/multi-gate-res/tex/main.tex` |
 | `BM/` | `../burn-mamba/` |
 | `BS/` | `../burn-stack/` |
 
@@ -74,7 +74,7 @@ Notation table of `BM/CLAUDE.md`, `BS/src/modules/layer.rs`,
 | The figure PDFs (`M3/fig/mamba3-arch.pdf`, `M1/../fig/architecture.pdf`, `MGR` `images/flow_mgr.pdf`, tried) | The Read tool failed: `pdftoppm` is not installed. I used the TeX captions. No claim here cites a figure. |
 | `../papers/misc/tiny-stories/` | The directory holds only the TinyStories paper. No glossary term comes from it. I read its title line only. |
 | A Muon paper | Not found. `papers/misc/` has none. The approved sources only cite Muon (`MGR:285`, `MGR:621`). |
-| `../papers/multi-gate-res/html/` | Same title as the TeX. I read the title and counted a term. I did not compare the text. |
+| `../papers/residuals/multi-gate-res/html/` | Same title as the TeX. I read the title and counted a term. I did not compare the text. |
 | `M3/ref/*.rs` | First 12 lines of `data.rs` only: music data code. The term searches excluded `*.rs`. |
 | `M3/.structure.tex.swp`, `*.bib`, `*.bbl` | Not read. The term searches excluded them. |
 | `papers/deltanet`, `papers/hrm`, `../hnet` | Excluded by the task. So this research checks `DeltaProduct` only against the approved sources. |

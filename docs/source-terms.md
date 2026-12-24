@@ -169,7 +169,7 @@ Multi-Gate Residuals are in `../burn-stack/docs/source-terms.md`.
 | paper `Q` for the chunk length | `Q` is the query in Mamba-2. `Q` is `C` in the kernels. | `M2/efficient.tex:59`, `M2/glossary.tex:28`, `SSM/modules/mamba3.py:186` |
 | paper `C` for the chunk length | `C` is also the output projection in the Mamba-3 paper. `c` is the chunk index in einops, which is our `n`. | `M3/structure/methods_mimo.tex:31`, `M3/structure/methods_mimo.tex:53`, `SSM/modules/ssd_minimal.py:48` |
 | paper `A`, `B` | Discrete in Mamba-2, continuous in Mamba-3. See [Where the sources disagree with each other](#where-the-sources-disagree-with-each-other). | `M2/glossary.tex:23`, `M2/background.tex:61`, `M3/structure/preliminaries.tex:43`, `M3/structure/preliminaries.tex:85` |
-| `β` in **Tap**, and in the **β gate** of burn-stack | Two sources use one letter. The Tap takes its `β` from the Mamba-3 paper. `β_i` of Multi-Gate Residuals is the gate of a stream. | `M3/structure/methods_trap.tex:138`, `../papers/multi-gate-res/tex/main.tex:193` |
+| `β` in **Tap**, and in the **β gate** of burn-stack | Two sources use one letter. The Tap takes its `β` from the Mamba-3 paper. `β_i` of Multi-Gate Residuals is the gate of a stream. | `M3/structure/methods_trap.tex:138`, `../papers/residuals/multi-gate-res/tex/main.tex:193` |
 
 ### Spellings of one dimension
 
