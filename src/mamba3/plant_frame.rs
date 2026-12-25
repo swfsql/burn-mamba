@@ -369,6 +369,7 @@ impl Mamba3 {
         // When `out_norm` is `Some`, a per-head gated RMSNorm replaces the SiLU
         // gate: `RmsNormGated(y, z) = norm(y) * silu(z)`, with the norm over
         // `per_head_dim`.
+        let silu = Silu::new().with_bias(self.spec.activation_bias);
         let z_bthp = z_bti.reshape([batch, tokens, nheads, per_head_dim]);
         let y_bti = if mimo_rank > 1 {
             let mimo_z_hmp = self.mimo_z_hmp.as_ref().map(|p| p.val()).unwrap();
@@ -387,7 +388,7 @@ impl Mamba3 {
 
             let combined_btmhp = match &self.out_norm {
                 Some(norm) => norm.forward(y_btmhp, z_btmhp),
-                None => y_btmhp * Silu::new().forward(z_btmhp),
+                None => y_btmhp * silu.forward(z_btmhp),
             };
             san(&combined_btmhp);
 
@@ -405,7 +406,7 @@ impl Mamba3 {
             let y_bthp: Tensor<4> = y_btmhp.squeeze_dim(2);
             let combined_bthp = match &self.out_norm {
                 Some(norm) => norm.forward(y_bthp, z_bthp),
-                None => y_bthp * Silu::new().forward(z_bthp),
+                None => y_bthp * silu.forward(z_bthp),
             };
             combined_bthp.reshape([batch, tokens, d_inner])
         };

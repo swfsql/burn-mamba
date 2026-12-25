@@ -19,6 +19,7 @@ use crate::mamba3::prelude::*;
 use crate::mamba3::rotation::RotationSpec;
 use crate::mamba3::tap_pattern::TapPatternSpec;
 use crate::spec_check::{check_in_proj, check_shape};
+use burn_stack::modules::ActivationBias;
 
 /// The sizes and the settings of one [`Mamba3`] block, apart from its
 /// parameters. [`Mamba3Config::spec`] computes it.
@@ -89,6 +90,10 @@ pub struct Mamba3Spec {
     /// The parameters held once per application instead of tied
     /// ([`Mamba3Config::untied`]).
     pub untied: Vec<Mamba3Untied>,
+
+    /// Optional post-activation bias correction for the output gate SiLU
+    /// ([`Mamba3Config::activation_bias`]).
+    pub activation_bias: Option<ActivationBias>,
 }
 
 impl Mamba3Spec {

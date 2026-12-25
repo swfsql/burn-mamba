@@ -456,3 +456,64 @@ fn tail_mimo_with_out_norm() {
     assert_tail(2, true, 1);
     assert_tail(3, true, 2);
 }
+
+/// `Mamba3` applies `activation_bias` in both direct SiLU gating and
+/// `out_norm`, keeps `forward == step` parity, preserves record compatibility,
+/// and supports JSON round-trip.
+#[test]
+fn mamba3_activation_bias_parity_and_config() {
+    use burn::config::{Config, config_to_json};
+    use burn_stack::modules::ActivationBias;
+    use burn_stack::utils::test_helpers::max_abs_diff;
+
+    let device = test_device();
+    let (batch, tokens, d_model) = (2, 4, 8);
+    let x = Tensor::<3>::random([batch, tokens, d_model], Distribution::Normal(0.0, 1.0), &device);
+    let opts = Mamba3ScanOptions::default().with_chunk_len(Some(2));
+
+    for (mimo_rank, has_outproj_norm) in [(1, false), (1, true), (2, false), (2, true)] {
+        let base_cfg = Mamba3Config::new(d_model)
+            .with_expand(2)
+            .with_per_head_dim(8)
+            .with_state_rank(4)
+            .with_ngroups(1)
+            .with_mimo_rank(mimo_rank)
+            .with_has_outproj_norm(has_outproj_norm);
+        let base = base_cfg.init(&device);
+        let record = base.clone().into_record();
+        let (base_out, _) = base.forward(x.clone(), None, opts.clone(), None);
+
+        for bias in [ActivationBias::fixed_silu(), ActivationBias::Adaptive] {
+            let cfg = base_cfg.clone().with_activation_bias(Some(bias));
+            let json = config_to_json(&cfg);
+            let reloaded = Mamba3Config::load_binary(json.as_bytes()).expect("config reloads");
+            assert_eq!(reloaded.activation_bias, Some(bias));
+
+            let model = reloaded.init(&device).load_record(record.clone());
+            let (full_out, full_cache) = model.forward(x.clone(), None, opts.clone(), None);
+            assert!(
+                max_abs_diff(full_out.clone(), base_out.clone()) > 1e-4,
+                "mimo {mimo_rank}, out_norm {has_outproj_norm}, bias {bias:?} must change output"
+            );
+
+            let mut cache = None;
+            let mut step_outs = Vec::with_capacity(tokens);
+            for t in 0..tokens {
+                let x_t: Tensor<2> = x.clone().narrow(1, t, 1).squeeze_dim::<2>(1);
+                let (y_t, next) = model.step(x_t, cache);
+                cache = Some(next);
+                step_outs.push(y_t.unsqueeze_dim(1));
+            }
+            let step_out = Tensor::cat(step_outs, 1);
+            assert!(
+                max_abs_diff(step_out, full_out) < dtype_tol(1e-4),
+                "mimo {mimo_rank}, out_norm {has_outproj_norm}, bias {bias:?}: step disagrees with forward"
+            );
+            let step_cache = cache.unwrap();
+            assert!(
+                max_abs_diff(step_cache.ssm_bhpr, full_cache.ssm_bhpr) < dtype_tol(1e-4),
+                "mimo {mimo_rank}, out_norm {has_outproj_norm}, bias {bias:?}: state disagrees"
+            );
+        }
+    }
+}

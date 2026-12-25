@@ -234,7 +234,7 @@ use crate::mamba3::tap_pattern::TapPattern;
 use crate::row_end::RowEnd;
 use crate::spec_check::check_shape;
 use burn_stack::modules::sanity as san;
-use burn_stack::modules::{RmsNorm, RmsNormConfig, RmsNormGated, RmsNormGatedConfig};
+use burn_stack::modules::{ActivationBias, RmsNorm, RmsNormConfig, RmsNormGated, RmsNormGatedConfig};
 use burn::prelude::*;
 use burn::{
     module::{Module, Param},
@@ -919,6 +919,12 @@ pub struct Mamba3Config {
     /// [`burn_stack::utils::untied`].
     #[config(default = "Vec::new()")]
     pub untied: Vec<Mamba3Untied>,
+
+    /// Optional post-activation bias correction for the output gate SiLU
+    /// (both direct gating and [`RmsNormGated`] when `has_outproj_norm` is
+    /// `true`).
+    #[config(default = "None")]
+    pub activation_bias: Option<ActivationBias>,
 }
 
 impl Mamba3Config {
@@ -997,6 +1003,10 @@ impl Mamba3Config {
             "kalman_kappa_init must be positive (κ = 0 is Gain::Projected)"
         );
 
+        if let Some(bias) = self.activation_bias {
+            bias.validate();
+        }
+
         let spec = Mamba3Spec {
             nheads,
             per_head_dim: self.per_head_dim,
@@ -1013,6 +1023,7 @@ impl Mamba3Config {
             siso_specialization: self.siso_specialization,
             siso_specialization_decode: self.siso_specialization_decode,
             untied: self.untied.clone(),
+            activation_bias: self.activation_bias,
         };
         // The check of the layout: each group that the block projects has a
         // width above zero.
@@ -1150,6 +1161,7 @@ impl Mamba3Config {
         let out_norm = self.has_outproj_norm.then(|| {
             RmsNormGatedConfig::new(self.per_head_dim)
                 .with_norm_before_gate(true)
+                .with_activation_bias(self.activation_bias)
                 .init(device)
         });
 

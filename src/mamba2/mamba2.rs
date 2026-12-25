@@ -86,7 +86,7 @@
 use crate::mamba2::prelude::*;
 use crate::spec_check::check_shape;
 use burn_stack::modules::sanity as san;
-use burn_stack::modules::{RmsNormGated, RmsNormGatedConfig, Silu, softplus};
+use burn_stack::modules::{ActivationBias, RmsNormGated, RmsNormGatedConfig, Silu, softplus};
 use burn_stack::utils::UntiedParam;
 use burn::prelude::*;
 use burn::{
@@ -400,6 +400,11 @@ pub struct Mamba2Config {
     /// See [`burn_stack::utils::untied`].
     #[config(default = "Vec::new()")]
     pub untied: Vec<Mamba2Untied>,
+
+    /// Optional post-activation bias correction for the SiLU activations
+    /// (post-conv `xbc` and the gated RMSNorm `z` gate).
+    #[config(default = "None")]
+    pub activation_bias: Option<ActivationBias>,
 }
 
 impl Mamba2Config {
@@ -446,6 +451,10 @@ impl Mamba2Config {
             "a_init_range must satisfy lo < hi"
         );
 
+        if let Some(bias) = self.activation_bias {
+            bias.validate();
+        }
+
         Mamba2Spec {
             nheads,
             per_head_dim: self.per_head_dim,
@@ -454,6 +463,7 @@ impl Mamba2Config {
             conv_kernel: self.conv_kernel,
             dt_limit: self.dt_limit,
             untied: self.untied.clone(),
+            activation_bias: self.activation_bias,
         }
     }
 
@@ -581,6 +591,7 @@ impl Mamba2Config {
         // ── norm (gated RMSNorm) and out_proj ─────────────────────────────────
         let norm = RmsNormGatedConfig::new(d_inner)
             .with_norm_before_gate(self.is_norm_before_gate)
+            .with_activation_bias(self.activation_bias)
             .init(device);
         let out_proj = LinearConfig::new(d_inner, self.d_model)
             .with_bias(self.has_proj_bias)
@@ -820,7 +831,7 @@ impl Mamba2 {
         assert_eq!([batch, sequence, conv_dim], xbc_bsv.dims());
 
         // SiLU activation (element-wise).
-        let xbc_bsv = Silu::new().forward(xbc_bsv);
+        let xbc_bsv = Silu::new().with_bias(self.spec.activation_bias).forward(xbc_bsv);
         assert_eq!([batch, sequence, conv_dim], xbc_bsv.dims());
         san(&xbc_bsv);
 
@@ -1129,7 +1140,7 @@ mod step {
                     xbc_bv = xbc_bv + bias_v.val().unsqueeze();
                 }
 
-                Silu::new().forward(xbc_bv)
+                Silu::new().with_bias(self.spec.activation_bias).forward(xbc_bv)
             };
             assert_eq!([batch, conv_dim], xbc_bv.dims());
 

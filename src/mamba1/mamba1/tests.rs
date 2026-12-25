@@ -431,3 +431,48 @@ fn run_split_matches_full(cfg: Mamba1Config) {
 fn split_matches_full() {
     run_split_matches_full(small_config());
 }
+
+// ── Activation bias correction ──────────────────────────────────────────
+
+#[test]
+fn step_matches_forward_activation_bias_fixed() {
+    run_step_matches_forward(
+        small_config().with_activation_bias(Some(ActivationBias::fixed_silu())),
+        true,
+    );
+}
+
+#[test]
+fn step_matches_forward_activation_bias_adaptive() {
+    run_step_matches_forward(
+        small_config().with_activation_bias(Some(ActivationBias::Adaptive)),
+        true,
+    );
+}
+
+#[test]
+fn activation_bias_changes_output_and_round_trips_config() {
+    use burn::config::{Config, config_to_json};
+    use burn_stack::utils::test_helpers::max_abs_diff;
+
+    let device = test_device();
+    let base_cfg = small_config();
+    let base = base_cfg.init(&device);
+    let record = base.clone().into_record();
+    let x = Tensor::<3>::random([2, 4, base_cfg.d_model], Distribution::Normal(0.0, 1.0), &device);
+    let (base_out, _) = base.forward(x.clone(), None, None);
+
+    for bias in [ActivationBias::fixed_silu(), ActivationBias::Adaptive] {
+        let cfg = base_cfg.clone().with_activation_bias(Some(bias));
+        let json = config_to_json(&cfg);
+        let reloaded = Mamba1Config::load_binary(json.as_bytes()).expect("config reloads");
+        assert_eq!(reloaded.activation_bias, Some(bias));
+
+        let model = reloaded.init(&device).load_record(record.clone());
+        let (out, _) = model.forward(x.clone(), None, None);
+        assert!(
+            max_abs_diff(out, base_out.clone()) > 1e-4,
+            "bias {bias:?} must change Mamba1 output"
+        );
+    }
+}

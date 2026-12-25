@@ -43,7 +43,7 @@
 
 use crate::mamba1::prelude::*;
 use crate::spec_check::check_shape;
-use burn_stack::modules::Silu;
+use burn_stack::modules::{ActivationBias, Silu};
 use burn_stack::modules::sanity as san;
 use burn_stack::modules::split_into;
 use burn_stack::utils::UntiedParam;
@@ -168,6 +168,11 @@ pub struct Mamba1Config {
     /// apply a real layer more than once. See [`burn_stack::utils::untied`].
     #[config(default = "Vec::new()")]
     pub untied: Vec<Mamba1Untied>,
+
+    /// Optional post-activation bias correction for the SiLU activations
+    /// (post-conv `x` and the output gate `res`).
+    #[config(default = "None")]
+    pub activation_bias: Option<ActivationBias>,
 }
 
 impl Mamba1Config {
@@ -178,6 +183,9 @@ impl Mamba1Config {
         let d_inner = self.d_inner();
         assert_ne!(self.state_rank, 0);
         assert!(self.d_model + self.state_rank > 0);
+        if let Some(bias) = self.activation_bias {
+            bias.validate();
+        }
         let dt_rank = self.dt_rank();
         Mamba1Spec {
             d_inner,
@@ -185,6 +193,7 @@ impl Mamba1Config {
             state_rank: self.state_rank,
             conv_kernel: self.conv_kernel,
             untied: self.untied.clone(),
+            activation_bias: self.activation_bias,
         }
     }
 
@@ -485,7 +494,7 @@ impl Mamba1 {
             assert_eq!([batch, sequence, d_inner], xs.dims());
 
             // activation
-            let xs = Silu::new().forward(xs);
+            let xs = Silu::new().with_bias(self.spec.activation_bias).forward(xs);
             assert_eq!([batch, sequence, d_inner], xs.dims());
 
             xs
@@ -497,7 +506,7 @@ impl Mamba1 {
         cache.ssm_bir = final_ssm;
 
         // activation
-        let ys = scan_bsi * Silu::new().forward(res_bsi);
+        let ys = scan_bsi * Silu::new().with_bias(self.spec.activation_bias).forward(res_bsi);
         assert_eq!([batch, sequence, d_inner], ys.dims());
 
         let y = self.out_proj.forward(ys);
@@ -754,7 +763,7 @@ mod step {
                 };
 
                 // activation
-                let xs = Silu::new().forward(xs);
+                let xs = Silu::new().with_bias(self.spec.activation_bias).forward(xs);
                 assert_eq!([batch, d_inner], xs.dims());
 
                 xs
@@ -765,7 +774,7 @@ mod step {
             assert_eq!([batch, d_inner], scan_bi.dims());
 
             // activation
-            let ys = scan_bi * Silu::new().forward(res_bi);
+            let ys = scan_bi * Silu::new().with_bias(self.spec.activation_bias).forward(res_bi);
             assert_eq!([batch, d_inner], ys.dims());
 
             let y = self.out_proj.forward(ys);

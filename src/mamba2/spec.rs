@@ -9,6 +9,7 @@
 
 use crate::mamba2::prelude::*;
 use crate::spec_check::{check_in_proj, check_shape};
+use burn_stack::modules::ActivationBias;
 
 /// The sizes and the settings of one [`Mamba2`] block, apart from its
 /// parameters. [`Mamba2Config::spec`] computes it.
@@ -46,6 +47,9 @@ pub struct Mamba2Spec {
     /// The parameters held once per application instead of tied
     /// ([`Mamba2Config::untied`]).
     pub untied: Vec<Mamba2Untied>,
+    /// Optional post-activation bias correction for the SiLU activations
+    /// ([`Mamba2Config::activation_bias`]).
+    pub activation_bias: Option<ActivationBias>,
 }
 
 impl Mamba2Spec {
