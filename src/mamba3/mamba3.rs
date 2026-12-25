@@ -880,6 +880,16 @@ pub struct Mamba3Config {
     #[config(default = "crate::mamba3::rotation::RotationSharing::default()")]
     pub rotation_sharing: RotationSharing,
 
+    /// Scale factor applied at initialization to the `rotation` columns of
+    /// `in_proj` (or `in_proj_tail` when untied).
+    ///
+    /// Defaults to `0.1` so models start at small, un-aliased frequencies and
+    /// climb up smoothly, while staying above the `f16` `sqrt(div_eps)` norm
+    /// floor (`0.0267`). Set to `1.0` for standard `in_proj` initialization.
+    /// Must be finite and non-negative. Ignored for pure `Real1D`.
+    #[config(default = 0.1)]
+    pub rotation_init_scale: f64,
+
     /// Whether to use the specialized `mimo_rank == 1` (SISO) **chunkwise**
     /// kernel: the diagonal γ-correction
     /// ([`y_diag_correction`](crate::mamba3::single_ssd::ssd::diag::y_diag_correction)),
@@ -987,6 +997,11 @@ impl Mamba3Config {
         assert!(mimo_rank >= 1, "mimo_rank must be at least 1");
         assert!(self.micro_steps >= 1, "micro_steps must be at least 1");
         let rotation = self.rotation_spec();
+        assert!(
+            self.rotation_init_scale.is_finite() && self.rotation_init_scale >= 0.0,
+            "rotation_init_scale must be finite and non-negative, got {}",
+            self.rotation_init_scale
+        );
         let unties = |part| self.untied.contains(&part);
         assert!(
             mimo_rank > 1
@@ -1118,16 +1133,46 @@ impl Mamba3Config {
             .untied
             .contains(&Mamba3Untied::InProjTail)
             .then(|| layout.d_in_proj_tail());
-        let in_proj = LinearConfig::new(self.d_model, layout.d_in_proj() - d_in_proj_tail.unwrap_or(0))
+        let mut in_proj = LinearConfig::new(self.d_model, layout.d_in_proj() - d_in_proj_tail.unwrap_or(0))
             .with_bias(self.has_proj_bias)
             .with_initializer(uniform_init(self.d_model))
             .init(device);
-        let in_proj_tail = d_in_proj_tail.map(|width| {
+        let mut in_proj_tail = d_in_proj_tail.map(|width| {
             LinearConfig::new(self.d_model, width)
                 .with_bias(self.has_proj_bias)
                 .with_initializer(uniform_init(self.d_model))
                 .init(device)
         });
+        let rot_init_scale = self.rotation_init_scale;
+        if (rot_init_scale - 1.0).abs() > 1e-12 {
+            if let Some((off, width)) = layout.rotation_span(in_proj_tail.is_some()) {
+                let target = in_proj_tail.as_mut().unwrap_or(&mut in_proj);
+                let w = target.weight.val();
+                let [_rows, cols] = w.dims();
+                let mut parts = Vec::with_capacity(3);
+                if off > 0 {
+                    parts.push(w.clone().narrow(1, 0, off));
+                }
+                parts.push(w.clone().narrow(1, off, width) * rot_init_scale);
+                if off + width < cols {
+                    parts.push(w.narrow(1, off + width, cols - off - width));
+                }
+                target.weight = Param::from_tensor(Tensor::cat(parts, 1).detach());
+                if let Some(bias) = target.bias.as_mut() {
+                    let b = bias.val();
+                    let [bcols] = b.dims();
+                    let mut bparts = Vec::with_capacity(3);
+                    if off > 0 {
+                        bparts.push(b.clone().narrow(0, 0, off));
+                    }
+                    bparts.push(b.clone().narrow(0, off, width) * rot_init_scale);
+                    if off + width < bcols {
+                        bparts.push(b.narrow(0, off + width, bcols - off - width));
+                    }
+                    *bias = Param::from_tensor(Tensor::cat(bparts, 0).detach());
+                }
+            }
+        }
 
         // dt_bias: inverse-softplus initialisation
         let expm1 = |t: Tensor<1>| t.exp() - 1.;

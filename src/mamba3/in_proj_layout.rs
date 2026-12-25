@@ -166,6 +166,23 @@ impl InProjLayout {
             .sum()
     }
 
+    /// Offset and width of the `Rotation` channel slice within its owning
+    /// linear (`in_proj_tail` when `untied_tail` is true, else `in_proj`).
+    pub(crate) fn rotation_span(&self, untied_tail: bool) -> Option<(usize, usize)> {
+        let mut off = 0usize;
+        for group in &self.groups {
+            if untied_tail && group.place != GroupPlace::InProjTail {
+                continue;
+            }
+            let w = self.channels(group);
+            if group.key == GroupKey::Rotation {
+                return Some((off, w));
+            }
+            off += w;
+        }
+        None
+    }
+
     /// The channels of the group `key`, or `0` when the block does not project
     /// it.
     #[cfg(all(test, feature = "_dev-test"))]

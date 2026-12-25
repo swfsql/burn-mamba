@@ -3052,3 +3052,64 @@ fn rotation_sharing_parity_and_replicated_equivalence() {
     let y_sep = Tensor::cat(vec![y_seg1, y_seg2], 1);
     assert!(max_abs_diff(y_packed, y_sep) < dtype_tol(1e-3));
 }
+
+/// `rotation_init_scale` scales only the `rotation` columns (weight and bias)
+/// of `in_proj` or `in_proj_tail`. A scale of `0.0` zeroes only the rotation
+/// slice and leaves every other channel untouched.
+#[test]
+fn rotation_init_scale_targets_only_rotation_channels() {
+    use crate::mamba3::mamba3::{Mamba3Config, Mamba3Untied};
+    use burn::config::{Config, config_to_json};
+
+    let device = test_device();
+    for untied_tail in [false, true] {
+        let mut cfg = Mamba3Config::new(16)
+            .with_state_rank(8)
+            .with_expand(2)
+            .with_per_head_dim(8)
+            .with_has_proj_bias(true)
+            .with_rotation(RotationConfig::blocks([0, 1, 2, 0]))
+            .with_rotation_sharing(RotationSharing::per_head())
+            .with_rotation_init_scale(0.0);
+        if untied_tail {
+            cfg = cfg.with_untied(vec![Mamba3Untied::InProjTail]);
+        }
+        let json = config_to_json(&cfg);
+        let rt = Mamba3Config::load_binary(json.as_bytes()).expect("valid JSON");
+        assert_eq!(rt.rotation_init_scale, 0.0);
+
+        let model = cfg.init(&device);
+        let spec = cfg.spec();
+        let (off, width) = spec
+            .in_proj_layout()
+            .rotation_span(untied_tail)
+            .expect("rotation span");
+        let lin = if untied_tail {
+            model.in_proj_tail.as_ref().unwrap()
+        } else {
+            &model.in_proj
+        };
+        let w = lin.weight.val();
+        let b = lin.bias.as_ref().unwrap().val();
+        let rot_w_max: f32 = w.clone().narrow(1, off, width).abs().max().into_scalar();
+        let rot_b_max: f32 = b.clone().narrow(0, off, width).abs().max().into_scalar();
+        let pre_w_max: f32 = w.narrow(1, 0, off).abs().max().into_scalar();
+        let pre_b_max: f32 = b.narrow(0, 0, off).abs().max().into_scalar();
+        assert_eq!(rot_w_max, 0.0, "untied_tail={untied_tail}: rot weight not zeroed");
+        assert_eq!(rot_b_max, 0.0, "untied_tail={untied_tail}: rot bias not zeroed");
+        assert!(pre_w_max > 1e-3, "untied_tail={untied_tail}: non-rot weight zeroed");
+        assert!(pre_b_max > 1e-3, "untied_tail={untied_tail}: non-rot bias zeroed");
+    }
+}
+
+#[test]
+#[should_panic(expected = "rotation_init_scale")]
+fn rotation_init_scale_rejects_negative() {
+    use crate::mamba3::mamba3::Mamba3Config;
+    let _ = Mamba3Config::new(16)
+        .with_state_rank(8)
+        .with_expand(2)
+        .with_per_head_dim(8)
+        .with_rotation_init_scale(-0.1)
+        .spec();
+}
