@@ -374,6 +374,7 @@ impl RotationConfig {
                     complex_blocks: blocks[2],
                     real_dims: state_rank - used,
                     range,
+                    sharing: RotationSharing::default(),
                 }
             }
             Self::Blocks(counts) => {
@@ -413,9 +414,109 @@ impl RotationConfig {
                     complex_blocks: blocks[2],
                     real_dims: blocks[3],
                     range,
+                    sharing: RotationSharing::default(),
                 }
             }
         }
+    }
+}
+
+/// How `in_proj` shares a rotation kind's generators across SSM heads.
+///
+/// The three modes trade projection channels for head independence. Every mode
+/// scales the bounded generators by per-head `Δ`. Shared 4D generators stay
+/// non-abelian across time because their input-dependent axis changes at each
+/// micro-step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum HeadSharing {
+    /// One generator set shared across all heads.
+    #[default]
+    Shared,
+    /// One generator set per B/C group (`ngroups`), repeated across the heads
+    /// of each group.
+    PerGroup,
+    /// One generator set per head (`nheads`).
+    PerHead,
+}
+
+impl HeadSharing {
+    /// Number of projected generator sets across heads (`1`, `ngroups`, or
+    /// `nheads`).
+    pub const fn count(self, nheads: usize, ngroups: usize) -> usize {
+        match self {
+            Self::Shared => 1,
+            Self::PerGroup => ngroups,
+            Self::PerHead => nheads,
+        }
+    }
+}
+
+/// Head-sharing mode for each rotating [`RotationKind`].
+///
+/// Defaults to [`HeadSharing::PerHead`] for `Rotor4D` and `Quaternion4D`, and
+/// [`HeadSharing::Shared`] for `Complex2D` (matching the reference Mamba-3
+/// kernels).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RotationSharing {
+    /// Head sharing for [`RotationKind::Rotor4D`] generators.
+    pub rotor: HeadSharing,
+    /// Head sharing for [`RotationKind::Quaternion4D`] generators.
+    pub quaternion: HeadSharing,
+    /// Head sharing for [`RotationKind::Complex2D`] angles.
+    pub complex: HeadSharing,
+}
+
+impl Default for RotationSharing {
+    fn default() -> Self {
+        Self {
+            rotor: HeadSharing::PerHead,
+            quaternion: HeadSharing::PerHead,
+            complex: HeadSharing::Shared,
+        }
+    }
+}
+
+impl RotationSharing {
+    /// Apply one [`HeadSharing`] mode to every rotating kind.
+    pub const fn all(mode: HeadSharing) -> Self {
+        Self {
+            rotor: mode,
+            quaternion: mode,
+            complex: mode,
+        }
+    }
+
+    /// Project every rotating kind per head (`nheads` sets).
+    pub const fn per_head() -> Self {
+        Self::all(HeadSharing::PerHead)
+    }
+
+    /// Project every rotating kind per B/C group (`ngroups` sets).
+    pub const fn per_group() -> Self {
+        Self::all(HeadSharing::PerGroup)
+    }
+
+    /// Share one generator set across all heads for every rotating kind.
+    pub const fn shared() -> Self {
+        Self::all(HeadSharing::Shared)
+    }
+
+    /// Set the sharing mode of [`RotationKind::Rotor4D`].
+    pub const fn with_rotor(mut self, mode: HeadSharing) -> Self {
+        self.rotor = mode;
+        self
+    }
+
+    /// Set the sharing mode of [`RotationKind::Quaternion4D`].
+    pub const fn with_quaternion(mut self, mode: HeadSharing) -> Self {
+        self.quaternion = mode;
+        self
+    }
+
+    /// Set the sharing mode of [`RotationKind::Complex2D`].
+    pub const fn with_complex(mut self, mode: HeadSharing) -> Self {
+        self.complex = mode;
+        self
     }
 }
 
@@ -442,9 +543,18 @@ pub struct RotationSpec {
     /// ([`Mamba3Config::rotation_range`](crate::mamba3::mamba3::Mamba3Config::rotation_range)):
     /// one micro-step turns by at most `range · π · Δ`.
     pub range: f64,
+    /// Per-family head-sharing modes for `Rotor4D`, `Quaternion4D`, and
+    /// `Complex2D`
+    /// ([`Mamba3Config::rotation_sharing`](crate::mamba3::mamba3::Mamba3Config::rotation_sharing)).
+    pub sharing: RotationSharing,
 }
 
 impl RotationSpec {
+    /// Return a copy of this spec with [`Self::sharing`] set to `sharing`.
+    pub const fn with_sharing(mut self, sharing: RotationSharing) -> Self {
+        self.sharing = sharing;
+        self
+    }
     /// State dimensions covered by `Rotor4D` blocks (`4 · rotor_blocks`).
     pub const fn rotor_dims(&self) -> usize {
         self.rotor_blocks * 4
@@ -493,21 +603,33 @@ impl RotationSpec {
         !self.has_quats() && !self.has_angles()
     }
 
-    /// Per-micro-step quaternion generator channels:
-    /// `nheads · 3 · quat_stack_blocks()`.
-    pub const fn quat_channels(&self, nheads: usize) -> usize {
-        nheads * 3 * self.quat_stack_blocks()
+    /// Per-micro-step `Rotor4D` generator channels:
+    /// `sharing.rotor.count(nheads, ngroups) · 3 · (2 · rotor_blocks)`.
+    pub const fn rotor_channels(&self, nheads: usize, ngroups: usize) -> usize {
+        self.sharing.rotor.count(nheads, ngroups) * 3 * (2 * self.rotor_blocks)
     }
 
-    /// Per-micro-step abelian angle channels: `complex_blocks`.
-    pub const fn angle_channels(&self) -> usize {
-        self.complex_blocks
+    /// Per-micro-step `Quaternion4D` generator channels:
+    /// `sharing.quaternion.count(nheads, ngroups) · 3 · quat_blocks`.
+    pub const fn quaternion_channels(&self, nheads: usize, ngroups: usize) -> usize {
+        self.sharing.quaternion.count(nheads, ngroups) * 3 * self.quat_blocks
+    }
+
+    /// Total per-micro-step 4D generator channels (`Rotor4D + Quaternion4D`).
+    pub const fn quat_channels(&self, nheads: usize, ngroups: usize) -> usize {
+        self.rotor_channels(nheads, ngroups) + self.quaternion_channels(nheads, ngroups)
+    }
+
+    /// Per-micro-step `Complex2D` angle channels:
+    /// `sharing.complex.count(nheads, ngroups) · complex_blocks`.
+    pub const fn angle_channels(&self, nheads: usize, ngroups: usize) -> usize {
+        self.sharing.complex.count(nheads, ngroups) * self.complex_blocks
     }
 
     /// Total per-micro-step rotation channels in `in_proj`:
-    /// `quat_channels(nheads) + angle_channels()`.
-    pub const fn total_channels(&self, nheads: usize) -> usize {
-        self.quat_channels(nheads) + self.angle_channels()
+    /// `quat_channels(nheads, ngroups) + angle_channels(nheads, ngroups)`.
+    pub const fn total_channels(&self, nheads: usize, ngroups: usize) -> usize {
+        self.quat_channels(nheads, ngroups) + self.angle_channels(nheads, ngroups)
     }
 }
 
@@ -1139,25 +1261,74 @@ pub fn angle_increment<const D: usize, const DP1: usize>(
     dt.unsqueeze_dim::<DP1>(D) * bounded.unsqueeze_dim::<DP1>(D - 1)
 }
 
-/// The quaternion per-micro-step rotation vector
-/// `gₜ = Δₜ · range·π·tanh(‖r‖)·r̂`, one per head and quaternion block (feed it to [`quat_from_scaled_axis`]).
+/// Grouped abelian angle increment supporting [`HeadSharing::Shared`]
+/// (`groups = 1`), [`HeadSharing::PerGroup`] (`groups = ngroups`), and
+/// [`HeadSharing::PerHead`] (`groups = nheads`).
 ///
-/// The bound is on the magnitude, not on each component, so the axis is
-/// exactly the direction of the projection (see [`bound_rotation_vector`]).
+/// `rot` has trailing width `groups · blocks`. Each group repeats across
+/// `nheads / groups` heads, and per-head `Δ` scales the bounded angles:
+/// `θ̂_{t,h,k} = Δ_{t,h} · range·π·tanh(ϑ_{t,g(h),k})`.
 ///
-/// Unlike the abelian [`angle_increment`], the block projects the generators
-/// **per head**: `rot` has `nheads · 3 · J` channels. So every head turns about
-/// its own data-dependent axis, instead of one shared axis with only a
-/// different `Δ`. A shared axis would make the rotations of the heads a
-/// one-parameter family. The abelian path can accept that: its rotations
-/// commute, so a per-head angle is the only freedom. For a non-abelian
-/// transition, the axis *is* the expressive part. Two heads that turn about
-/// different axes track different words, which is why there is more than one
-/// head.
+/// `DP1 = D + 1`, `DP2 = D + 2`: a sequence call (`rot [b, s, g·a]`,
+/// `dt [b, s, h]`) yields `[b, s, h, a]`.
+pub fn angle_increment_grouped<const D: usize, const DP1: usize, const DP2: usize>(
+    rot: Tensor<D>,
+    dt: Tensor<D>,
+    blocks: usize,
+    groups: usize,
+    range: f64,
+) -> Tensor<DP1> {
+    assert_eq!(D + 1, DP1, "angle_increment_grouped splits (g·a) into (h, a)");
+    assert_eq!(D + 2, DP2, "angle_increment_grouped needs DP2 = D + 2 for group expansion");
+    let dims = rot.dims();
+    let nheads = dt.dims()[D - 1];
+    assert!(
+        groups > 0 && nheads % groups == 0,
+        "rotation angle groups ({groups}) must divide nheads ({nheads})"
+    );
+    assert_eq!(
+        dims[D - 1],
+        groups * blocks,
+        "Complex2D projects one angle channel per (group, complex block)"
+    );
+    let mut split = [0usize; DP1];
+    split[..D - 1].copy_from_slice(&dims[..D - 1]);
+    split[DP1 - 2] = groups;
+    split[DP1 - 1] = blocks;
+    let bounded = rot.reshape(split).tanh() * (range * std::f64::consts::PI);
+    let per_head = if groups == 1 || groups == nheads {
+        bounded
+    } else {
+        let rep = nheads / groups;
+        let mut exp = [0usize; DP2];
+        exp[..D - 1].copy_from_slice(&dims[..D - 1]);
+        exp[D - 1] = groups;
+        exp[D] = rep;
+        exp[D + 1] = blocks;
+        let mut flat = [0usize; DP1];
+        flat[..D - 1].copy_from_slice(&dims[..D - 1]);
+        flat[DP1 - 2] = nheads;
+        flat[DP1 - 1] = blocks;
+        bounded.unsqueeze_dim::<DP2>(D).expand(exp).reshape(flat)
+    };
+    dt.unsqueeze_dim::<DP1>(D) * per_head
+}
+
+/// Per-head quaternion rotation vector `gₜ = Δₜ · range·π·tanh(‖r‖)·r̂`
+/// (feed it to [`quat_from_scaled_axis`]).
 ///
-/// `DP1 = D + 1`, `DP2 = D + 2`: a sequence-shaped call (`rot [b, s, h·3·J]`,
-/// `dt [b, s, h]`) yields `[b, s, h, J, 3]` and a single-token call
-/// (`rot [b, h·3·J]`, `dt [b, h]`) yields `[b, h, J, 3]`.
+/// The bound acts on the norm, not on each component, so the axis stays
+/// `r̂` (see [`bound_rotation_vector`]).
+///
+/// This helper implements the [`HeadSharing::PerHead`] case (`nheads · 3 · J`
+/// channels). See [`generator_increment_grouped`] for [`HeadSharing::Shared`]
+/// and [`HeadSharing::PerGroup`]. Shared or grouped 4D generators remain
+/// non-abelian across time because `r̂ₜ` varies with every input token.
+/// Per-head projections additionally decouple head axes and rotation gating
+/// from positive `Δ`.
+///
+/// `DP1 = D + 1`, `DP2 = D + 2`: a sequence call (`rot [b, s, h·3·J]`,
+/// `dt [b, s, h]`) yields `[b, s, h, J, 3]`.
 pub fn generator_increment<const D: usize, const DP1: usize, const DP2: usize>(
     rot: Tensor<D>,
     dt: Tensor<D>,
@@ -1186,6 +1357,68 @@ pub fn generator_increment<const D: usize, const DP1: usize, const DP2: usize>(
     let bounded = bound_rotation_vector::<DP2>(rot.reshape(split), range * std::f64::consts::PI);
     // Δ is per head: broadcast it over (J, 3)
     bounded * dt.unsqueeze_dim::<DP1>(D).unsqueeze_dim::<DP2>(D + 1)
+}
+
+/// Grouped quaternion rotation vector supporting [`HeadSharing::Shared`]
+/// (`groups = 1`), [`HeadSharing::PerGroup`] (`groups = ngroups`), and
+/// [`HeadSharing::PerHead`] (`groups = nheads`).
+///
+/// `rot` has trailing width `groups · 3 · blocks`. Each group repeats across
+/// `nheads / groups` heads, and per-head `Δ` scales the bounded rotation
+/// vectors.
+///
+/// `DP1 = D + 1`, `DP2 = D + 2`, `DP3 = D + 3`: a sequence call
+/// (`rot [b, s, g·3·J]`, `dt [b, s, h]`) yields `[b, s, h, J, 3]`.
+pub fn generator_increment_grouped<
+    const D: usize,
+    const DP1: usize,
+    const DP2: usize,
+    const DP3: usize,
+>(
+    rot: Tensor<D>,
+    dt: Tensor<D>,
+    blocks: usize,
+    groups: usize,
+    range: f64,
+) -> Tensor<DP2> {
+    assert_eq!(D + 1, DP1, "generator_increment_grouped needs DP1 = D + 1");
+    assert_eq!(D + 2, DP2, "generator_increment_grouped needs DP2 = D + 2");
+    assert_eq!(D + 3, DP3, "generator_increment_grouped needs DP3 = D + 3");
+    let dims = rot.dims();
+    let nheads = dt.dims()[D - 1];
+    assert!(
+        groups > 0 && nheads % groups == 0,
+        "rotation generator groups ({groups}) must divide nheads ({nheads})"
+    );
+    assert_eq!(
+        dims[D - 1],
+        groups * 3 * blocks,
+        "4D rotation projects three generators per (group, quaternion factor)"
+    );
+    let mut split = [0usize; DP2];
+    split[..D - 1].copy_from_slice(&dims[..D - 1]);
+    split[DP2 - 3] = groups;
+    split[DP2 - 2] = blocks;
+    split[DP2 - 1] = 3;
+    let bounded = bound_rotation_vector::<DP2>(rot.reshape(split), range * std::f64::consts::PI);
+    let per_head = if groups == 1 || groups == nheads {
+        bounded
+    } else {
+        let rep = nheads / groups;
+        let mut exp = [0usize; DP3];
+        exp[..D - 1].copy_from_slice(&dims[..D - 1]);
+        exp[D - 1] = groups;
+        exp[D] = rep;
+        exp[D + 1] = blocks;
+        exp[D + 2] = 3;
+        let mut flat = [0usize; DP2];
+        flat[..D - 1].copy_from_slice(&dims[..D - 1]);
+        flat[DP2 - 3] = nheads;
+        flat[DP2 - 2] = blocks;
+        flat[DP2 - 1] = 3;
+        bounded.unsqueeze_dim::<DP3>(D).expand(exp).reshape(flat)
+    };
+    per_head * dt.unsqueeze_dim::<DP1>(D).unsqueeze_dim::<DP2>(D + 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -1232,9 +1465,9 @@ pub fn generator_increment<const D: usize, const DP1: usize, const DP2: usize>(
 /// segment.
 ///
 /// # Shapes
-/// - `rot_bsa` : `[batch, sequence, num_rotation_channels]`: quaternion
-///   generators (`nheads·3·(2·r + q)`) followed by abelian angles (`c`). `None`
-///   when `spec` is real-only.
+/// - `rot_bsa` : `[batch, sequence, num_rotation_channels]`: contiguous slices
+///   `[Rotor4D | Quaternion4D | Complex2D]` sized by `spec.sharing` and
+///   `(nheads, ngroups)`. `None` when `spec` is real-only.
 /// - `dt_bsh`  : `[batch, sequence, nheads]` (`Δ`).
 /// - `b_bsmhr` : `[batch, sequence, mimo_rank, nheads, state_rank]`.
 /// - `c_btmhr` : `[batch, sequence / read_stride, mimo_rank, nheads, state_rank]`.
@@ -1246,6 +1479,7 @@ pub fn rotate_bc_forward(
     b_bsmhr: Tensor<5>,
     c_btmhr: Tensor<5>,
     read_stride: usize,
+    ngroups: usize,
     spec: RotationSpec,
     segments: Option<(&Tensor<2, Int>, RotationState)>,
 ) -> (Tensor<5>, Tensor<5>, RotationState) {
@@ -1256,6 +1490,10 @@ pub fn rotate_bc_forward(
         state_rank,
         "RotationSpec state_rank mismatch: spec has {}, B has {state_rank}",
         spec.state_rank()
+    );
+    assert!(
+        ngroups > 0 && nheads % ngroups == 0,
+        "ngroups ({ngroups}) must be positive and divide nheads ({nheads})"
     );
 
     if spec.is_real_only() {
@@ -1268,23 +1506,29 @@ pub fn rotate_bc_forward(
 
     let rot_bsa = rot_bsa.expect("a rotating spec projects rotation channels");
     let quat_stack = spec.quat_stack_blocks();
-    let quat_ch = spec.quat_channels(nheads);
-    let angle_ch = spec.angle_channels();
+    let rotor_ch = spec.rotor_channels(nheads, ngroups);
+    let quat_only_ch = spec.quaternion_channels(nheads, ngroups);
+    let quat_ch = rotor_ch + quat_only_ch;
+    let angle_ch = spec.angle_channels(nheads, ngroups);
+    let total_ch = quat_ch + angle_ch;
     assert_eq!(
         rot_bsa.dims()[2],
-        quat_ch + angle_ch,
+        total_ch,
         "rotation channel width mismatch"
     );
 
-    let (rot_quat, rot_angle) = match (quat_ch > 0, angle_ch > 0) {
-        (true, true) => (
-            Some(rot_bsa.clone().narrow(2, 0, quat_ch)),
-            Some(rot_bsa.narrow(2, quat_ch, angle_ch)),
-        ),
-        (true, false) => (Some(rot_bsa), None),
-        (false, true) => (None, Some(rot_bsa)),
-        (false, false) => unreachable!(),
+    let take_ch = |off: usize, w: usize| -> Option<Tensor<3>> {
+        if w == 0 {
+            None
+        } else if off == 0 && w == total_ch {
+            Some(rot_bsa.clone())
+        } else {
+            Some(rot_bsa.clone().narrow(2, off, w))
+        }
     };
+    let rot_rotor = take_ch(0, rotor_ch);
+    let rot_quat_only = take_ch(rotor_ch, quat_only_ch);
+    let rot_angle = take_ch(quat_ch, angle_ch);
 
     let (start_bs, origin_quats, origin_angles) = match segments {
         Some((start_bs, origin)) => (Some(start_bs), origin.quats_bhk4, origin.angles_bha),
@@ -1295,7 +1539,7 @@ pub fn rotate_bc_forward(
     let rotate_pairwise = mimo_rank == 1;
 
     // ── Shared quaternion scan (Rotor4D + Quaternion4D) ──────────────────────
-    let (rotor_factors, quat_conj_bshq4, new_quats) = if let Some(rot_quat_bsa) = rot_quat {
+    let (rotor_factors, quat_conj_bshq4, new_quats) = if quat_stack > 0 {
         let prev_q_bhk4 = prev
             .quats_bhk4
             .expect("RotationState holds no quaternions for an active 4D rotation");
@@ -1304,8 +1548,32 @@ pub fn rotate_bc_forward(
             quat_stack,
             "cache/block quaternion stack mismatch"
         );
-        let g_bshk3 =
-            generator_increment::<3, 4, 5>(rot_quat_bsa, dt_bsh.clone(), quat_stack, range);
+        let g_r = rot_rotor.map(|rr| {
+            let groups = spec.sharing.rotor.count(nheads, ngroups);
+            generator_increment_grouped::<3, 4, 5, 6>(
+                rr,
+                dt_bsh.clone(),
+                2 * spec.rotor_blocks,
+                groups,
+                range,
+            )
+        });
+        let g_q = rot_quat_only.map(|rq| {
+            let groups = spec.sharing.quaternion.count(nheads, ngroups);
+            generator_increment_grouped::<3, 4, 5, 6>(
+                rq,
+                dt_bsh.clone(),
+                spec.quat_blocks,
+                groups,
+                range,
+            )
+        });
+        let g_bshk3 = match (g_r, g_q) {
+            (Some(gr), Some(gq)) => Tensor::cat(vec![gr, gq], 3),
+            (Some(gr), None) => gr,
+            (None, Some(gq)) => gq,
+            (None, None) => unreachable!(),
+        };
         let q_step_bshk4 = quat_from_scaled_axis::<5>(g_bshk3);
         let (cum_bshk4, final_bhk4) = crate::mamba3::quat_scan::quat_cumprod_recalculated(
             q_step_bshk4,
@@ -1380,10 +1648,17 @@ pub fn rotate_bc_forward(
             .expect("RotationState holds no angles for an active Complex2D rotation");
         assert_eq!(
             prev_angle_bha.dims()[2],
-            angle_ch,
+            spec.complex_blocks,
             "cache/block rotation angle count mismatch"
         );
-        let raw_angles_bsha = angle_increment::<3, 4>(rot_angle_bsa, dt_bsh, range);
+        let angle_groups = spec.sharing.complex.count(nheads, ngroups);
+        let raw_angles_bsha = angle_increment_grouped::<3, 4, 5>(
+            rot_angle_bsa,
+            dt_bsh,
+            spec.complex_blocks,
+            angle_groups,
+            range,
+        );
         let prev_angle_b1ha = prev_angle_bha.unsqueeze_dim::<4>(1);
         let cum_angles_bsha = prefix_sum::<4, 5>(
             raw_angles_bsha,
@@ -1399,7 +1674,7 @@ pub fn rotate_bc_forward(
                     .expect("origin RotationState holds no angles for an active Complex2D rotation");
                 assert_eq!(
                     origin_angle_bha.dims()[2],
-                    angle_ch,
+                    spec.complex_blocks,
                     "origin/block rotation angle count mismatch"
                 );
                 let origin_angle_b1ha = origin_angle_bha.unsqueeze_dim::<4>(1);
@@ -1439,7 +1714,7 @@ pub fn rotate_bc_forward(
             sequence,
             mimo_rank,
             nheads,
-            angle_ch,
+            spec.complex_blocks,
         ]);
         let b = apply_rope_partial::<5>(
             b_bsmhr,
@@ -1496,10 +1771,10 @@ pub fn rotate_bc_forward(
             let b_a = ang
                 .clone()
                 .unsqueeze_dim::<5>(2)
-                .expand([batch, sequence, mimo_rank, nheads, angle_ch]);
+                .expand([batch, sequence, mimo_rank, nheads, spec.complex_blocks]);
             let c_a = helpers::read_positions::<4, 5>(ang, 1, read_stride)
                 .unsqueeze_dim::<5>(2)
-                .expand([batch, tokens, mimo_rank, nheads, angle_ch]);
+                .expand([batch, tokens, mimo_rank, nheads, spec.complex_blocks]);
             (Some(b_a), Some(c_a))
         }
         None => (None, None),

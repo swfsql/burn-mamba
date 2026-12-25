@@ -274,6 +274,7 @@ impl Mamba3 {
             b_bsmhr,
             c_btmhr,
             u,
+            ngroups,
             self.spec.rotation_spec(),
             packed.as_ref().map(|p| (&p.segments.start_bs, p.origin.frame.rotation.clone())),
         );

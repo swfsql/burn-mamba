@@ -96,7 +96,9 @@ pub mod prelude {
     pub use spec::Mamba3Spec;
     pub use positive::{Gain, Tropical};
     pub use quat_scan::Mamba3QuatScanBackendExt;
-    pub use rotation::{RotationConfig, RotationKind, RotationSpec, RotationState};
+    pub use rotation::{
+        HeadSharing, RotationConfig, RotationKind, RotationSharing, RotationSpec, RotationState,
+    };
     pub use scan_options::{Mamba3ScanOptions, Pathway};
     pub use tap_pattern::TapPattern;
 }

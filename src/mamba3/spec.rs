@@ -132,19 +132,16 @@ impl Mamba3Spec {
     }
 
     /// The number of in-projection channels of the rotation, per micro-step:
-    /// `nheads · 3 · (2·rotor_blocks + quat_blocks) + complex_blocks`.
+    /// `rotor_channels + quaternion_channels + angle_channels` for
+    /// `(nheads, ngroups)` and [`RotationSpec::sharing`].
     ///
-    /// - When all rotating kinds have zero blocks (pure `Real1D`), this is `0`,
-    ///   and the `rotation` channel group is absent from `in_proj`.
-    /// - `Complex2D` adds `complex_blocks` angle channels shared across heads
-    ///   and scaled per head by `Δ`.
-    /// - `Rotor4D` and `Quaternion4D` add `nheads · 3 · (2·r + q)` per-head
-    ///   quaternion-generator channels, passed through
-    ///   [`quat_from_scaled_axis`](crate::mamba3::rotation::quat_from_scaled_axis).
-    ///   See
-    ///   [`generator_increment`](crate::mamba3::rotation::generator_increment).
+    /// - Pure `Real1D` yields `0`, and `in_proj` omits the `rotation` group.
+    /// - Each active rotating family projects `1`, `ngroups`, or `nheads` sets
+    ///   according to its [`HeadSharing`] mode (`6·r` channels per set for
+    ///   `Rotor4D`, `3·q` for `Quaternion4D`, and `c` for `Complex2D`), then
+    ///   scales by per-head `Δ`.
     pub fn num_rotation_channels(&self) -> usize {
-        self.rotation.total_channels(self.nheads)
+        self.rotation.total_channels(self.nheads, self.ngroups)
     }
 
     /// The number of quaternion factors in the shared quaternion scan:

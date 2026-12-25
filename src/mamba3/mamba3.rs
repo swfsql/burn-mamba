@@ -229,7 +229,7 @@
 use crate::mamba3::in_proj_layout::GroupPlace;
 use crate::mamba3::positive::{Gain, Tropical};
 use crate::mamba3::prelude::*;
-use crate::mamba3::rotation::RotationConfig;
+use crate::mamba3::rotation::{RotationConfig, RotationSharing};
 use crate::mamba3::tap_pattern::TapPattern;
 use crate::row_end::RowEnd;
 use crate::spec_check::check_shape;
@@ -869,6 +869,17 @@ pub struct Mamba3Config {
     #[config(default = 2.0)]
     pub rotation_range: f64,
 
+    /// Head-sharing mode for each rotating [`RotationKind`]:
+    /// `Rotor4D`, `Quaternion4D`, and `Complex2D` ([`RotationSharing`]).
+    ///
+    /// Defaults to `PerHead` for `Rotor4D` and `Quaternion4D`, and `Shared` for
+    /// `Complex2D` (matching the reference Mamba-3 kernels). Each family can
+    /// choose [`HeadSharing::Shared`] (`1` set), [`HeadSharing::PerGroup`]
+    /// (`ngroups` sets), or [`HeadSharing::PerHead`] (`nheads` sets). Cache
+    /// shapes stay per-head in every mode.
+    #[config(default = "crate::mamba3::rotation::RotationSharing::default()")]
+    pub rotation_sharing: RotationSharing,
+
     /// Whether to use the specialized `mimo_rank == 1` (SISO) **chunkwise**
     /// kernel: the diagonal γ-correction
     /// ([`y_diag_correction`](crate::mamba3::single_ssd::ssd::diag::y_diag_correction)),
@@ -937,10 +948,12 @@ impl Mamba3Config {
         self.d_inner() / self.per_head_dim
     }
 
-    /// Resolved rotation block counts and micro-step angle bound
+    /// Resolved rotation block counts, angle bound, and head sharing
     /// ([`RotationSpec`]).
     pub fn rotation_spec(&self) -> RotationSpec {
-        self.rotation.resolve(self.state_rank, self.rotation_range)
+        self.rotation
+            .resolve(self.state_rank, self.rotation_range)
+            .with_sharing(self.rotation_sharing)
     }
 
     /// Effective rotation dimension: the number of B/C channels that turn
@@ -973,7 +986,7 @@ impl Mamba3Config {
         assert!(self.a_floor > 0.0, "a_floor must be positive");
         assert!(mimo_rank >= 1, "mimo_rank must be at least 1");
         assert!(self.micro_steps >= 1, "micro_steps must be at least 1");
-        let rotation = self.rotation.resolve(state_rank, self.rotation_range);
+        let rotation = self.rotation_spec();
         let unties = |part| self.untied.contains(&part);
         assert!(
             mimo_rank > 1

@@ -987,6 +987,7 @@ fn rotor_generator_channels_are_left_then_right() {
         b.clone(),
         c.clone(),
         1,
+        1,
         spec(RotationKind::Quaternion4D),
         None,
     );
@@ -996,6 +997,7 @@ fn rotor_generator_channels_are_left_then_right() {
         RotationState::identity_rotor(batch, nheads, blocks, &device),
         b,
         c,
+        1,
         1,
         spec(RotationKind::Rotor4D),
         None,
@@ -2474,9 +2476,14 @@ fn mixed_rotate_bc_matches_independent_slices_values_and_grads() {
         let p_prev_q = prev_q_raw.clone().detach().require_grad();
         let p_prev_c = prev_c_raw.clone().detach().require_grad();
 
-        let rot_quats_mix = Tensor::cat(vec![p_rot_r.clone(), p_rot_q.clone()], 3)
-            .reshape([batch, sequence, r_ch + q_ch]);
-        let rot_mix = Tensor::cat(vec![rot_quats_mix, p_rot_c.clone()], 2);
+        let rot_mix = Tensor::cat(
+            vec![
+                p_rot_r.clone().reshape([batch, sequence, r_ch]),
+                p_rot_q.clone().reshape([batch, sequence, q_ch]),
+                p_rot_c.clone(),
+            ],
+            2,
+        );
         let prev_mix = RotationState::new(
             Some(Tensor::cat(vec![p_prev_r.clone(), p_prev_q.clone()], 2)),
             Some(p_prev_c.clone()),
@@ -2504,6 +2511,7 @@ fn mixed_rotate_bc_matches_independent_slices_values_and_grads() {
             prev_mix,
             p_b.clone(),
             p_c.clone(),
+            1,
             1,
             spec_mix,
             seg_mix,
@@ -2547,6 +2555,7 @@ fn mixed_rotate_bc_matches_independent_slices_values_and_grads() {
             br_in,
             cr_in,
             1,
+            1,
             RotationConfig::rotor().resolve(r_w, range),
             use_packed.then(|| (&start_bs, RotationState::from_quats(orig_r_raw.clone()))),
         );
@@ -2556,6 +2565,7 @@ fn mixed_rotate_bc_matches_independent_slices_values_and_grads() {
             RotationState::from_quats(s_prev_q.clone()),
             bq_in,
             cq_in,
+            1,
             1,
             RotationConfig::quaternion().resolve(q_w, range),
             use_packed.then(|| (&start_bs, RotationState::from_quats(orig_q_raw.clone()))),
@@ -2567,6 +2577,7 @@ fn mixed_rotate_bc_matches_independent_slices_values_and_grads() {
             bc_in,
             cc_in,
             1,
+            1,
             RotationConfig::complex().resolve(c_w, range),
             use_packed.then(|| (&start_bs, RotationState::from_angle(orig_c_raw.clone()))),
         );
@@ -2576,6 +2587,7 @@ fn mixed_rotate_bc_matches_independent_slices_values_and_grads() {
             RotationState::real(),
             bd_in,
             cd_in,
+            1,
             1,
             RotationConfig::real().resolve(real_dims, range),
             use_packed.then(|| (&start_bs, RotationState::real())),
@@ -2726,8 +2738,8 @@ fn mixed_rotation_block_full_parity() {
         let d_in_proj = dw_s.dims()[1];
         let rot_cols = spec.num_rotation_channels();
         let rot_grad = dw_s.narrow(1, d_in_proj - rot_cols, rot_cols);
-        let quat_ch = spec.rotation.quat_channels(cfg.nheads());
-        let angle_ch = spec.rotation.angle_channels();
+        let quat_ch = spec.rotation.quat_channels(cfg.nheads(), cfg.ngroups);
+        let angle_ch = spec.rotation.angle_channels(cfg.nheads(), cfg.ngroups);
         if quat_ch > 0 {
             let m: f32 = rot_grad.clone().narrow(1, 0, quat_ch).abs().max().into_scalar();
             assert!(m > 1e-8, "{label}: no grad reached quaternion channels ({m:e})");
@@ -2777,4 +2789,266 @@ fn mixed_rotation_split_prefill_matches_full() {
     );
     let d_ang = max_abs_diff(a.clone().sin(), b.clone().sin()).max(max_abs_diff(a.cos(), b.cos()));
     assert!(d_ang < dtype_tol(1e-3));
+}
+
+/// [`RotationSharing`] supports `Shared`, `PerGroup`, and `PerHead` for
+/// `Rotor4D`, `Quaternion4D`, and `Complex2D`. Replicating shared inputs across
+/// groups and heads matches `Shared` exactly. Single-SSD, double-SSD, and step
+/// match on values, gradients, and packed resets across mixed sharing modes.
+#[test]
+fn rotation_sharing_parity_and_replicated_equivalence() {
+    use burn::module::Param;
+    use crate::mamba3::mamba3::Mamba3Config;
+    use crate::mamba3::scan_options::{Mamba3ScanOptions, Pathway};
+
+    let device = test_device();
+    let d_model = 16;
+    let nheads = 4;
+    let ngroups = 2;
+    let state_rank = 12; // allows [1R, 1Q, 2C, 0D] or pure kinds
+    let base = Mamba3Config::new(d_model)
+        .with_state_rank(state_rank)
+        .with_expand(2)
+        .with_per_head_dim(2 * d_model / nheads)
+        .with_ngroups(ngroups);
+
+    // ── 1. Channel counts and replicated equivalence for every rotating kind ─
+    let (batch, seq, mimo) = (2, 6, 1);
+    let dt = Tensor::<3>::random([batch, seq, nheads], Distribution::Uniform(0.05, 0.5), &device);
+    let b = Tensor::<5>::random(
+        [batch, seq, mimo, nheads, state_rank],
+        Distribution::Normal(0.0, 1.0),
+        &device,
+    );
+    let c_in = Tensor::<5>::random(
+        [batch, seq, mimo, nheads, state_rank],
+        Distribution::Normal(0.0, 1.0),
+        &device,
+    );
+
+    for (kind, per_set_ch) in [
+        (RotationKind::Complex2D, state_rank / 2),
+        (RotationKind::Quaternion4D, 3 * (state_rank / 4)),
+        (RotationKind::Rotor4D, 6 * (state_rank / 4)),
+    ] {
+        let cfg_sh = base
+            .clone()
+            .with_rotation(RotationConfig::pure(kind))
+            .with_rotation_sharing(RotationSharing::shared());
+        let cfg_pg = cfg_sh
+            .clone()
+            .with_rotation_sharing(RotationSharing::per_group());
+        let cfg_ph = cfg_sh
+            .clone()
+            .with_rotation_sharing(RotationSharing::per_head());
+
+        assert_eq!(cfg_sh.spec().num_rotation_channels(), per_set_ch);
+        assert_eq!(cfg_pg.spec().num_rotation_channels(), ngroups * per_set_ch);
+        assert_eq!(cfg_ph.spec().num_rotation_channels(), nheads * per_set_ch);
+        assert_eq!(
+            cfg_ph.d_in_proj() - cfg_sh.d_in_proj(),
+            (nheads - 1) * per_set_ch
+        );
+
+        let rot_sh =
+            Tensor::<3>::random([batch, seq, per_set_ch], Distribution::Normal(0.0, 1.0), &device);
+        let rot_pg = rot_sh
+            .clone()
+            .unsqueeze_dim::<4>(2)
+            .expand([batch, seq, ngroups, per_set_ch])
+            .reshape([batch, seq, ngroups * per_set_ch]);
+        let rot_ph = rot_sh
+            .clone()
+            .unsqueeze_dim::<4>(2)
+            .expand([batch, seq, nheads, per_set_ch])
+            .reshape([batch, seq, nheads * per_set_ch]);
+
+        let (bs, cs, sts) = rotate_bc_forward(
+            Some(rot_sh),
+            dt.clone(),
+            RotationState::identity(cfg_sh.rotation_spec(), batch, nheads, &device),
+            b.clone(),
+            c_in.clone(),
+            1,
+            ngroups,
+            cfg_sh.rotation_spec(),
+            None,
+        );
+        let (bg, cg, stg) = rotate_bc_forward(
+            Some(rot_pg),
+            dt.clone(),
+            RotationState::identity(cfg_pg.rotation_spec(), batch, nheads, &device),
+            b.clone(),
+            c_in.clone(),
+            1,
+            ngroups,
+            cfg_pg.rotation_spec(),
+            None,
+        );
+        let (bp, cp, stp) = rotate_bc_forward(
+            Some(rot_ph),
+            dt.clone(),
+            RotationState::identity(cfg_ph.rotation_spec(), batch, nheads, &device),
+            b.clone(),
+            c_in.clone(),
+            1,
+            ngroups,
+            cfg_ph.rotation_spec(),
+            None,
+        );
+        for (label, bo, co, sto) in [("per_group", bg, cg, stg), ("per_head", bp, cp, stp)] {
+            assert!(
+                max_abs_diff(bs.clone(), bo) < dtype_tol(1e-5),
+                "{kind:?} {label}: B mismatch"
+            );
+            assert!(
+                max_abs_diff(cs.clone(), co) < dtype_tol(1e-5),
+                "{kind:?} {label}: C mismatch"
+            );
+            if let (Some(q1), Some(q2)) = (sts.quats_bhk4.clone(), sto.quats_bhk4) {
+                assert!(
+                    max_abs_diff(q1, q2) < dtype_tol(1e-5),
+                    "{kind:?} {label}: quat carry mismatch"
+                );
+            }
+            if let (Some(a1), Some(a2)) = (sts.angles_bha.clone(), sto.angles_bha) {
+                assert!(
+                    max_abs_diff(a1, a2) < dtype_tol(1e-5),
+                    "{kind:?} {label}: angle carry mismatch"
+                );
+            }
+        }
+    }
+
+    // ── 2. End-to-end single == double == step parity (values + grads) ───────
+    let cases = [
+        ("c_per_group", RotationConfig::complex(), RotationSharing::per_group()),
+        ("c_per_head", RotationConfig::complex(), RotationSharing::per_head()),
+        ("q_shared", RotationConfig::quaternion(), RotationSharing::shared()),
+        ("q_per_group", RotationConfig::quaternion(), RotationSharing::per_group()),
+        ("r_shared", RotationConfig::rotor(), RotationSharing::shared()),
+        ("r_per_group", RotationConfig::rotor(), RotationSharing::per_group()),
+        (
+            "hetero_rsh_qpg_cph",
+            RotationConfig::blocks([1, 1, 2, 0]),
+            RotationSharing {
+                rotor: HeadSharing::Shared,
+                quaternion: HeadSharing::PerGroup,
+                complex: HeadSharing::PerHead,
+            },
+        ),
+    ];
+
+    for (label, rot, sharing) in cases {
+        let cfg = base
+            .clone()
+            .with_rotation(rot)
+            .with_rotation_sharing(sharing);
+        let model = cfg.init(&device.clone().autodiff());
+        let x = Tensor::<3>::random([batch, seq, d_model], Distribution::Normal(0.0, 1.0), &device);
+        let head = Tensor::<3>::random([batch, seq, d_model], Distribution::Normal(0.0, 1.0), &device);
+
+        let single_opts = Mamba3ScanOptions::new(SsdPath::SerialRecalculated)
+            .with_chunk_len(Some(4))
+            .with_pathway(Pathway::SingleSsd);
+        let double_opts = single_opts.clone().with_pathway(Pathway::DoubleSsd);
+
+        let p_s = Param::from_tensor(Tensor::from_inner(x.clone()));
+        let p_d = Param::from_tensor(Tensor::from_inner(x.clone()));
+        let p_t = Param::from_tensor(Tensor::from_inner(x));
+
+        let (y_s, _) = model.forward(p_s.val(), None, single_opts, None);
+        let (y_d, _) = model.forward(p_d.val(), None, double_opts, None);
+        let mut cache = None;
+        let mut steps = Vec::with_capacity(seq);
+        for t in 0..seq {
+            let xt = p_t.val().narrow(1, t, 1).squeeze_dim::<2>(1);
+            let (o, c) = model.step(xt, cache);
+            steps.push(o.unsqueeze_dim::<3>(1));
+            cache = Some(c);
+        }
+        let y_t = Tensor::cat(steps, 1);
+
+        assert!(
+            max_abs_diff(y_s.clone(), y_d.clone()) < dtype_tol(1e-3),
+            "{label}: single vs double output mismatch"
+        );
+        assert!(
+            max_abs_diff(y_s.clone(), y_t.clone()) < dtype_tol(1e-3),
+            "{label}: single vs step output mismatch"
+        );
+
+        let g_s = (y_s * Tensor::from_inner(head.clone())).sum().backward();
+        let g_d = (y_d * Tensor::from_inner(head.clone())).sum().backward();
+        let g_t = (y_t * Tensor::from_inner(head)).sum().backward();
+        let dw_s = model.in_proj.weight.val().grad(&g_s).unwrap();
+        let dw_d = model.in_proj.weight.val().grad(&g_d).unwrap();
+        let dw_t = model.in_proj.weight.val().grad(&g_t).unwrap();
+        assert!(
+            max_abs_diff(dw_s.clone(), dw_d) < dtype_tol(1e-2),
+            "{label}: single vs double in_proj grad mismatch"
+        );
+        assert!(
+            max_abs_diff(dw_s.clone(), dw_t) < dtype_tol(1e-2),
+            "{label}: single vs step in_proj grad mismatch"
+        );
+
+        let spec = cfg.spec();
+        let d_in_proj = dw_s.dims()[1];
+        let rot_cols = spec.num_rotation_channels();
+        let rot_grad = dw_s.narrow(1, d_in_proj - rot_cols, rot_cols);
+        let r_ch = spec.rotation.rotor_channels(nheads, ngroups);
+        let q_ch = spec.rotation.quaternion_channels(nheads, ngroups);
+        let c_ch = spec.rotation.angle_channels(nheads, ngroups);
+        for (slice_name, off, w) in [("rotor", 0, r_ch), ("quat", r_ch, q_ch), ("complex", r_ch + q_ch, c_ch)] {
+            if w > 0 {
+                let m: f32 = rot_grad.clone().narrow(1, off, w).abs().max().into_scalar();
+                assert!(m > 1e-8, "{label}: no grad reached {slice_name} channels ({m:e})");
+            }
+        }
+    }
+
+    // ── 3. Packed segment resets and JSON round-trip on heterogeneous sharing ─
+    use burn::config::{Config, config_to_json};
+    for sharing in [
+        RotationSharing::default(),
+        RotationSharing::shared(),
+        RotationSharing::per_group(),
+        RotationSharing::per_head(),
+        RotationSharing {
+            rotor: HeadSharing::Shared,
+            quaternion: HeadSharing::PerGroup,
+            complex: HeadSharing::PerHead,
+        },
+    ] {
+        let cfg = base
+            .clone()
+            .with_rotation(RotationConfig::blocks([1, 1, 2, 0]))
+            .with_rotation_sharing(sharing);
+        let json = config_to_json(&cfg);
+        let rt = Mamba3Config::load_binary(json.as_bytes()).expect("valid Mamba3Config JSON");
+        assert_eq!(rt.rotation_sharing, sharing);
+        assert_eq!(rt.spec(), cfg.spec());
+    }
+
+    let hetero_cfg = base
+        .with_rotation(RotationConfig::blocks([1, 1, 2, 0]))
+        .with_rotation_sharing(RotationSharing {
+            rotor: HeadSharing::Shared,
+            quaternion: HeadSharing::PerGroup,
+            complex: HeadSharing::PerHead,
+        });
+
+    let model = hetero_cfg.init(&device);
+    let x = Tensor::<3>::random([1, 6, d_model], Distribution::Normal(0.0, 1.0), &device);
+    let reset = Tensor::<2, Bool>::from_bool(
+        TensorData::new(vec![false, false, false, true, false, false], [1, 6]),
+        &device,
+    );
+    let opts = Mamba3ScanOptions::new(SsdPath::SerialRecalculated).with_chunk_len(Some(3));
+    let (y_packed, _) = model.forward_packed(x.clone(), None, None, opts.clone(), None, Some(reset));
+    let (y_seg1, _) = model.forward(x.clone().narrow(1, 0, 3), None, opts.clone(), None);
+    let (y_seg2, _) = model.forward(x.narrow(1, 3, 3), None, opts, None);
+    let y_sep = Tensor::cat(vec![y_seg1, y_seg2], 1);
+    assert!(max_abs_diff(y_packed, y_sep) < dtype_tol(1e-3));
 }
