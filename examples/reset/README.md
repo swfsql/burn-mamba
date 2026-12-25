@@ -297,7 +297,7 @@ reads are functions of exactly that number.
 - **The reset is inherited, not new.** Erasing on `R` is the selectivity of
   `reset-majority`. Mamba-3 gets it through the data-dependent `A`, not through
   `Δ`. Here `Δ` stays at 1 for every symbol, so the per-micro-step angle is
-  `2π·tanh(ϑ)` directly (at the default `rotation_range = 2`).
+  `π·tanh(ϑ)` directly (at the default `rotation_range = 1`).
 - **Training finds it** with the cosine LR schedule of `reset-majority`, and
   with no seed search. The rotation can lock onto the detents late. So a run
   below 100% at the halfway mark has not necessarily stalled.
@@ -698,7 +698,7 @@ necessary:
 - **The hold pins the axes.** With `.` in the alphabet, a token can carry one
   turn alone. So `(i, .)` forces `exp(v_i) = i`, and `(., j)` forces
   `exp(w_j) = j`. Inside the bound of the block
-  (`‖ϑ‖ < rotation_range·π = 2π`), the only generators with those images are
+  (`‖ϑ‖ < 2·rotation_range·π = 2π`), the only generators with those images are
   along `±x̂` and `±ŷ`, the axes of `i` and `j`.
 
   Every sum of these generators is in the `xy`-plane. `exp` of a vector in a
@@ -1093,10 +1093,11 @@ at all.
 
 - **Half-turns are in the interior.** `reset-spinor` and `reset-swap` both need a
   generator of order two, a `180°` turn.
-  - The block bounds one micro-step to `rotation_range · π · Δ`, with a default of 2.
-    That is one full traverse of the rotation group per unit `Δ`. For `SU(2)`,
-    that is every element: its period is `4π`, because `q` and `−q` turn the
-    state differently.
+  - The block bounds one quaternion micro-step to `2 · rotation_range · π · Δ`,
+    with a default of 1. That is one full traverse of `SU(2)` per unit `Δ`: its
+    period is `4π`, because `q` and `−q` turn the state differently. (For
+    `Complex2D`, the bound is `rotation_range · π · Δ`, matching the matrix
+    phase `‖g‖/2` across both groups.)
   - So a half-turn is `tanh(‖ϑ‖) = 1/2`, a point with a live gradient. It is not
     at the asymptote of `tanh`, where the f32 derivative is exactly zero and no
     optimiser can arrive. Both rungs use the same `TURN_RAW` constant.

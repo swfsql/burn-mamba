@@ -539,9 +539,10 @@ pub struct RotationSpec {
     pub complex_blocks: usize,
     /// Number of unrotated `Real1D` entries.
     pub real_dims: usize,
-    /// The per-micro-step rotation bound in half-turns per unit `Δ`
+    /// The per-micro-step matrix-phase bound in half-turns (`π`) per unit `Δ`
     /// ([`Mamba3Config::rotation_range`](crate::mamba3::mamba3::Mamba3Config::rotation_range)):
-    /// one micro-step turns by at most `range · π · Δ`.
+    /// `Complex2D` bounds `|θ| < range · π · Δ`, and each 4D quaternion factor
+    /// bounds `‖g‖ < 2 · range · π · Δ` (half-angle `‖g‖/2 < range · π · Δ`).
     pub range: f64,
     /// Per-family head-sharing modes for `Rotor4D`, `Quaternion4D`, and
     /// `Complex2D`
@@ -1314,8 +1315,12 @@ pub fn angle_increment_grouped<const D: usize, const DP1: usize, const DP2: usiz
     dt.unsqueeze_dim::<DP1>(D) * per_head
 }
 
-/// Per-head quaternion rotation vector `gₜ = Δₜ · range·π·tanh(‖r‖)·r̂`
+/// Per-head quaternion rotation vector `gₜ = Δₜ · 2·range·π·tanh(‖r‖)·r̂`
 /// (feed it to [`quat_from_scaled_axis`]).
+///
+/// Because [`quat_from_scaled_axis`] forms `cos(‖gₜ‖/2)` and `sin(‖gₜ‖/2)`,
+/// the factor of `2` aligns the quaternion matrix phase `‖gₜ‖/2` with the
+/// abelian phase bound `Δₜ · range·π·tanh(ϑₜ)` of [`angle_increment`].
 ///
 /// The bound acts on the norm, not on each component, so the axis stays
 /// `r̂` (see [`bound_rotation_vector`]).
@@ -1354,18 +1359,20 @@ pub fn generator_increment<const D: usize, const DP1: usize, const DP2: usize>(
     split[DP2 - 3] = nheads;
     split[DP2 - 2] = blocks;
     split[DP2 - 1] = 3;
-    let bounded = bound_rotation_vector::<DP2>(rot.reshape(split), range * std::f64::consts::PI);
+    let bounded =
+        bound_rotation_vector::<DP2>(rot.reshape(split), 2.0 * range * std::f64::consts::PI);
     // Δ is per head: broadcast it over (J, 3)
     bounded * dt.unsqueeze_dim::<DP1>(D).unsqueeze_dim::<DP2>(D + 1)
 }
 
-/// Grouped quaternion rotation vector supporting [`HeadSharing::Shared`]
-/// (`groups = 1`), [`HeadSharing::PerGroup`] (`groups = ngroups`), and
+/// Grouped quaternion rotation vector `gₜ = Δₜ · 2·range·π·tanh(‖r‖)·r̂`
+/// supporting [`HeadSharing::Shared`] (`groups = 1`),
+/// [`HeadSharing::PerGroup`] (`groups = ngroups`), and
 /// [`HeadSharing::PerHead`] (`groups = nheads`).
 ///
 /// `rot` has trailing width `groups · 3 · blocks`. Each group repeats across
 /// `nheads / groups` heads, and per-head `Δ` scales the bounded rotation
-/// vectors.
+/// vectors (half-angle `‖gₜ‖/2` bounded by `Δₜ · range · π`).
 ///
 /// `DP1 = D + 1`, `DP2 = D + 2`, `DP3 = D + 3`: a sequence call
 /// (`rot [b, s, g·3·J]`, `dt [b, s, h]`) yields `[b, s, h, J, 3]`.
@@ -1400,7 +1407,8 @@ pub fn generator_increment_grouped<
     split[DP2 - 3] = groups;
     split[DP2 - 2] = blocks;
     split[DP2 - 1] = 3;
-    let bounded = bound_rotation_vector::<DP2>(rot.reshape(split), range * std::f64::consts::PI);
+    let bounded =
+        bound_rotation_vector::<DP2>(rot.reshape(split), 2.0 * range * std::f64::consts::PI);
     let per_head = if groups == 1 || groups == nheads {
         bounded
     } else {

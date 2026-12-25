@@ -53,9 +53,9 @@ const DELTA: f64 = 1.0;
 /// `‖ϑ‖` for a symbol that turns: a half-turn, that is the unit quaternion `i`
 /// (or `j`) up to `cos(π/2) ≈ 4e-8`.
 ///
-/// The block bounds one micro-step to `rotation_range · π · Δ`. At the default range
-/// of 2, a half-turn is `tanh(‖ϑ‖) = 1/2`: in the interior, where `tanh` is
-/// steep and the gradient is alive.
+/// The block bounds one quaternion micro-step to `2 · rotation_range · π · Δ`.
+/// At the default range of 1, a half-turn (`‖g‖ = π`) is `tanh(‖ϑ‖) = 1/2`: in
+/// the interior, where `tanh` is steep and the gradient is alive.
 const TURN_RAW: f64 = 0.5493061443340549; // atanh(1/2)
 /// `Â` on a symbol that does not reset. `A = −softplus(Â)`, floored at the
 /// `a_floor` of the block (`1e-4`), so this is the flattest hold that the block
@@ -782,7 +782,7 @@ fn quat_mul(p: [f64; 4], q: [f64; 4]) -> [f64; 4] {
     ]
 }
 
-/// The generators inside the bound of the block (`‖ϑ‖ < rotation_range·π = 2π`)
+/// The generators inside the bound of the block (`‖ϑ‖ < 2·rotation_range·π = 2π`)
 /// whose exponential is the unit `axis`. `cos‖ϑ‖ = 0`, so `‖ϑ‖ ∈ {π/2, 3π/2}`,
 /// and the axis follows the sign of `sin‖ϑ‖`. There are exactly two.
 fn generators_of(axis: usize) -> [[f64; 3]; 2] {
@@ -1022,8 +1022,8 @@ impl ChF {
 /// - `B` writes the element itself (it does not compensate for a turn that it
 ///   cannot sit before).
 /// - The token whose product is `−1` gets `Δ = 2`. `−1` is a **whole** turn,
-///   and the block bounds one micro-step to `rotation_range · π · Δ`, so at `Δ = 1`
-///   it is the asymptote of `tanh`.
+///   and the block bounds one quaternion micro-step to
+///   `2 · rotation_range · π · Δ`, so at `Δ = 1` it is the asymptote of `tanh`.
 ///
 /// Nothing else about the block changes.
 fn channels_composed() -> Vec<ChF> {

@@ -62,10 +62,10 @@
 //!   hₜ = αₜ ρₜ hₜ₋₁ + Δₜ Bₜ xₜᵀ                    — rotational state update
 //! ```
 //!
-//! `ϱ` is [`Mamba3Config::rotation_range`], the per-micro-step bound in half-turns
-//! per unit `Δ`. It is `2` here (a whole turn of the group per unit `Δ`) and
-//! `1` in the reference. It is a gradient budget, not a reach limit (see its
-//! docs).
+//! `ϱ` is [`Mamba3Config::rotation_range`], the per-micro-step bound on the
+//! matrix-entry phase in half-turns (`π`) per unit `Δ`. Its default is `1.0`,
+//! which matches the reference `Complex2D` bound (`Δ·π·tanh(ϑ)`) and gives 4D
+//! quaternion factors the same half-angle phase bound (`‖g‖/2 ≤ ϱ·π·Δ`).
 //!
 //! The **exponential** discretisation is necessary here, not only more
 //! accurate than forward Euler. `|exp(iΔϑ)| = 1` exactly, so the transition is
@@ -836,37 +836,32 @@ pub struct Mamba3Config {
     #[config(default = "crate::mamba3::rotation::RotationConfig::complex()")]
     pub rotation: RotationConfig,
 
-    /// How far a single micro-step may rotate the state, in **half-turns per
-    /// unit `Δ`**: the bound on the per-micro-step angle is
-    /// `rotation_range · π · Δ`.
+    /// Per-micro-step bound on the **matrix-entry phase** (`cos`/`sin`
+    /// argument), in half-turns (`π`) per unit `Δ`. Every rotating kind bounds
+    /// its matrix phase to `rotation_range · π · Δ`.
     ///
-    /// The default `2.0` means "one unit of `Δ` can go once around the whole
-    /// rotation group". This means the same for every kind, although their
-    /// periods are different:
+    /// The default `1.0` covers half of each rotation group's period per unit
+    /// `Δ` and matches the matrix-entry angular speed across all three kinds:
     ///
-    /// - [`Complex2D`](RotationKind::Complex2D): `2π` is a full turn of
-    ///   `SO(2)`.
-    /// - [`Quaternion4D`](RotationKind::Quaternion4D): `2π` reaches every
-    ///   element of `SU(2)`, whose period is `4π`. `q` and `−q` are the two
-    ///   lifts of one `SO(3)` rotation, and they turn the state differently.
-    /// - [`Rotor4D`](RotationKind::Rotor4D): the bound applies to **each
-    ///   factor**. So at the default, each of `q` and `p` independently covers
-    ///   all of `SU(2)`, and the pair reaches every element of
-    ///   `SO(4) ≅ (SU(2)×SU(2))/±1`. A bound on the composite (half the
-    ///   per-factor angle) would lose reach and gain nothing: the two plane
-    ///   angles `a∓b` are periodic in `2π` anyway.
+    /// - [`Complex2D`](RotationKind::Complex2D): angle
+    ///   `θ = Δ · range · π · tanh(ϑ)`, with matrix entries `cos(θ)` and
+    ///   `sin(θ)`. At `1.0` (`±π·Δ`), this matches the official Mamba-3
+    ///   kernels verbatim (`Δ·π·tanh(ϑ)`).
+    /// - [`Quaternion4D`](RotationKind::Quaternion4D): rotation vector
+    ///   `g = Δ · (2·range·π) · tanh(‖r‖) · r̂`, applied via
+    ///   `q = (cos(‖g‖/2), sin(‖g‖/2) r̂)`. Its matrix phase is the half-angle
+    ///   `‖g‖/2`, bounded by the same `range · π · Δ`. At `1.0` (`‖g‖ < 2π·Δ`),
+    ///   `q` covers all of `SU(2)` (period `4π`), and the `SU(2)` half-turn
+    ///   (`‖g‖ = π`) sits at `tanh = 0.5` with a live gradient.
+    /// - [`Rotor4D`](RotationKind::Rotor4D): the `2·range·π·Δ` bound applies
+    ///   to **each factor** `q` and `p`. At `1.0`, each factor covers all of
+    ///   `SU(2)` and `(q, p)` covers all of `SO(4) ≅ (SU(2)×SU(2))/±1`.
     ///
-    /// The bound buys **gradients**, not reach. A rotation of exactly
-    /// `range·π` is at the asymptote of `tanh`, where the gradient is
-    /// **exactly zero** in f32 (`tanh(10) == 1.0`), not only small.
-    /// State-tracking wants half-turns. At `range = 1`, where `π` *is* the
-    /// bound, the optimiser can never reach the most useful rotation. At `2.0`
-    /// it is at `tanh = 1/2`, in the interior.
-    ///
-    /// `1.0` is the abelian bound of the reference implementation
-    /// (`Δ·π·tanh(ϑ)`). Set it explicitly to reproduce that model.
-    /// [`Real1D`](RotationKind::Real1D) ignores it, because it never turns.
-    #[config(default = 2.0)]
+    /// Matching the matrix phase across `SO(2)` and `SU(2)` keeps mixed
+    /// `Quaternion4D + Complex2D` blocks on the same angular scale and
+    /// optimizer step size. [`Real1D`](RotationKind::Real1D) ignores this
+    /// field, because it never turns.
+    #[config(default = 1.0)]
     pub rotation_range: f64,
 
     /// Head-sharing mode for each rotating [`RotationKind`]:

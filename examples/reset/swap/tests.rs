@@ -44,14 +44,15 @@ use burn_stack::utils::test_helpers::test_device;
 // ---------------------------------------------------------------------------
 
 /// `Δ` for every head and every symbol. It is fixed at 1, so the rotation
-/// generator is exactly `range·π·tanh(ϑ)`, and `γ = Δ = 1` writes `B`
+/// generator is exactly `2·range·π·tanh(‖ϑ‖)`, and `γ = Δ = 1` writes `B`
 /// unscaled. (The block runs at `TapPattern::None`, which gives the whole step
 /// size to the current token.)
 const DELTA: f64 = 1.0;
 /// `‖ϑ‖` for a **half-turn**: the same constant as in `reset-spinor`, for the
-/// same reason. The block bounds one micro-step to `rotation_range · π · Δ`, and the
-/// default range of 2 puts a half-turn at `tanh(‖ϑ‖) = 1/2`: in the interior,
-/// where the gradient is alive.
+/// same reason. The block bounds one quaternion micro-step to
+/// `2 · rotation_range · π · Δ`, and the default range of 1 puts a half-turn
+/// (`‖g‖ = π`) at `tanh(‖ϑ‖) = 1/2`: in the interior, where the gradient is
+/// alive.
 ///
 /// This task needs only half-turns. A transposition has order two, and under
 /// conjugation, the *rotation* that it induces is a `180°` turn about its axis.

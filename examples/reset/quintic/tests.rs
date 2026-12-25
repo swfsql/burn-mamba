@@ -54,8 +54,8 @@ const X_WRITE: f64 = 1.0;
 const Z_ON: f64 = 5.0;
 /// Class-logit gain.
 const OUT_GAIN: f64 = 3.0;
-/// The rotation bound `Mamba3Config::rotation_range`, in half-turns per unit `Δ`.
-const ROTATION_RANGE: f64 = 2.0;
+/// The rotation bound `Mamba3Config::rotation_range`, in matrix half-turns per unit `Δ`.
+const ROTATION_RANGE: f64 = 1.0;
 /// `state_rank`: one quaternion block.
 const RANK: usize = 4;
 
@@ -111,7 +111,7 @@ fn raw_generator(v: [f64; 3]) -> [f64; 3] {
     if angle < 1e-12 {
         return [0.0; 3];
     }
-    let scale = (angle / (ROTATION_RANGE * std::f64::consts::PI)).atanh() / angle;
+    let scale = (angle / (2.0 * ROTATION_RANGE * std::f64::consts::PI)).atanh() / angle;
     v.map(|c| c * scale)
 }
 
@@ -948,7 +948,7 @@ fn learned_rotations() {
             let mut line = format!("  symbol {s} head {h}: Δ {dt:.3}  ᾱ {:.4}", (dt * a).exp());
             for (f, name) in ["left", "right"].iter().enumerate() {
                 let r: [f64; 3] = std::array::from_fn(|k| ch[off_rot + 6 * h + 3 * f + k]);
-                let angle = dt * ROTATION_RANGE * std::f64::consts::PI * norm(r).tanh();
+                let angle = dt * 2.0 * ROTATION_RANGE * std::f64::consts::PI * norm(r).tanh();
                 gens[s][h][f] = r.map(|v| angle * v / norm(r).max(1e-12));
                 line += &format!("  {name} {:7.2}°", angle.to_degrees());
             }

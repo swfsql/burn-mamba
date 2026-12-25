@@ -1910,15 +1910,14 @@ fn bounded_generator_keeps_its_axis() {
     );
 }
 
-/// Why [`Mamba3Config::rotation_range`](crate::mamba3::mamba3::Mamba3Config::rotation_range)
-/// defaults to 2 for the quaternion path.
+/// Why `SU(2)` needs a `2π` generator bound (`rotation_range = 1.0`).
 ///
 /// A rotation of exactly the bound sits at `tanh`'s asymptote. There, f32 gives
 /// a forward value that is exactly right and a gradient that is exactly
-/// **zero**. So at `range = 1`, only a training step that the optimiser can
-/// never take reaches the half-turn. The half-turn is the single most useful
-/// rotation for state-tracking. At `range = 2`, the same half-turn sits at
-/// `tanh = 0.5`, in the interior, with a healthy gradient.
+/// **zero**. At a `π` generator bound (`range = 0.5`), only a training step
+/// that the optimiser can never take reaches the half-turn. At `2π`
+/// (`range = 1.0`), the same half-turn sits at `tanh = 0.5`, in the interior,
+/// with a healthy gradient.
 ///
 /// The dead gradient is an exact 0 in f32 only. At the asymptote, the
 /// derivative of `tanh` is 0 in f16 too. But the derivative of the direction
@@ -1965,11 +1964,8 @@ fn half_turn_is_reachable_with_a_live_gradient() {
     assert_eq!(dw, 0.0, "expected a dead gradient at the asymptote");
 }
 
-/// `rotation_range = 1.0` must stay bit-for-bit the reference formula
-/// `Δ · π · tanh(ϑ)`. So a model that needs the Mamba-3 of the paper and the
-/// official kernels can ask for it in one line. (It is not the default. The
-/// default is the whole rotation group per unit `Δ`, which keeps the half-turn
-/// differentiable.)
+/// Default `rotation_range = 1.0` must stay bit-for-bit the reference formula
+/// `Δ · π · tanh(ϑ)` for `Complex2D`, matching the paper and official kernels.
 #[test]
 fn complex_range_one_matches_the_reference_angle() {
     let device = test_device();
@@ -1984,6 +1980,32 @@ fn complex_range_one_matches_the_reference_angle() {
         d < 1e-6,
         "the default abelian angle drifted from the reference: {d}"
     );
+}
+
+/// At any `rotation_range`, `Complex2D`'s angle `θ` equals `Quaternion4D`'s
+/// half-angle `‖g‖ / 2` for equal projected norm and step size `Δ`.
+#[test]
+fn matrix_phase_bound_matches_across_complex_and_quaternion() {
+    let device = test_device();
+    for range in [0.5, 1.0, 2.0] {
+        let raw_s = [0.4f32, 1.2];
+        let rot_c = Tensor::<1>::from_floats(raw_s.as_slice(), &device).reshape([1, 2, 1]);
+        let rot_q = Tensor::<1>::from_floats(
+            [0.4f32, 0.0, 0.0, 1.2, 0.0, 0.0].as_slice(),
+            &device,
+        )
+        .reshape([1, 2, 3]);
+        let dt = Tensor::<1>::from_floats([0.15f32, 0.8].as_slice(), &device).reshape([1, 2, 1]);
+
+        let theta = angle_increment::<3, 4>(rot_c, dt.clone(), range).reshape([2]);
+        let g = generator_increment::<3, 4, 5>(rot_q, dt, 1, range).reshape([2, 3]);
+        let half_angle = g.powf_scalar(2.0).sum_dim(1).sqrt().reshape([2]) * 0.5;
+        let d = max_abs_diff(theta, half_angle);
+        assert!(
+            d < dtype_tol(1e-5),
+            "range={range}: Complex2D angle and Quaternion4D half-angle diverged: {d}"
+        );
+    }
 }
 
 /// The knob reaches the block. A non-default `rotation_range` changes the
@@ -2212,7 +2234,7 @@ fn quaternion_generators_are_per_head() {
         .into_data()
         .try_into_vec_as::<f32>()
         .unwrap();
-    let angle = std::f32::consts::PI * 1.0f32.tanh();
+    let angle = 2.0 * std::f32::consts::PI * 1.0f32.tanh();
     // head 0: (angle, 0, 0)   head 1: (0, angle, 0)
     for (k, expected) in [angle, 0.0, 0.0, 0.0, angle, 0.0].into_iter().enumerate() {
         assert!(

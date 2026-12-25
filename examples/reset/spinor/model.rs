@@ -49,9 +49,9 @@ use burn_mamba::prelude::{
 ///   plane, not on the quaternion.
 ///
 /// A half-turn is an ordinary interior point of the parameterisation, not a
-/// limit. The block bounds one micro-step to `rotation_range · π · Δ`, with a default
-/// of `range = 2`. That is a full traverse of the rotation group per unit `Δ`.
-/// For `SU(2)` that is every element, because its period is `4π` (`q` and `−q`
+/// limit. The block bounds one quaternion micro-step to
+/// `2 · rotation_range · π · Δ`, with a default of `range = 1`. That is a full
+/// traverse of `SU(2)` per unit `Δ`, because its period is `4π` (`q` and `−q`
 /// turn the state differently). So `i` is at `tanh(‖ϑ‖) = 1/2`, with a live
 /// gradient.
 ///

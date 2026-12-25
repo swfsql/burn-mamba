@@ -39,10 +39,10 @@ use burn_stack::utils::test_helpers::test_device;
 /// One detent, in radians: the per-micro-step rotation a `±` symbol applies.
 const DETENT: f64 = 2.0 * std::f64::consts::PI / MODULUS as f64;
 /// The per-micro-step rotation bound of the block, in radians per unit `Δ`
-/// (`Mamba3Config::rotation_range · π`, at its default of 2). The construction
+/// (`Mamba3Config::rotation_range · π`, at its default of 1). The construction
 /// asks for an angle `θ` as `ϑ = atanh(θ / MAX_ANGLE)`. For a detent, that is
 /// well inside the slope of `tanh`.
-const MAX_ANGLE: f64 = 2.0 * std::f64::consts::PI;
+const MAX_ANGLE: f64 = std::f64::consts::PI;
 /// `Δ` for every head and every symbol. It is fixed at 1, so the per-micro-step
 /// angle is exactly `MAX_ANGLE·tanh(ϑ)`, and `γ = Δ = 1` writes `B` unscaled
 /// (`TapPattern::None` gives the whole step size to the current token).
@@ -251,7 +251,7 @@ fn handmade_rotor(device: &Device, turn: Turn, head: Head) -> MambaLatentNet {
             let t = (DETENT / MAX_ANGLE).atanh();
             [-t, t, 0.0] // −one detent, +one detent, and R does not turn
         }
-        Turn::Fixed(omega) => [(omega / MAX_ANGLE).atanh(); 3],
+        Turn::Fixed(omega) => [(omega / MAX_ANGLE).min(1.0 - 1e-7).atanh(); 3],
     };
     // Channel order: [z(2) | x(2) | b_raw(2) | c_raw(2) | dd_dt(2) | A(2) | ϑ(1)].
     // `TapPattern::None` projects no λ, as `Real1D` projects no ϑ.
