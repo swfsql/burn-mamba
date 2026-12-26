@@ -9,8 +9,8 @@ paths, banned test patterns and STE-100 lint) run in `scripts/check.sh`.
   `burn-mamba` (ADR-0002).
 - `#![warn(missing_docs)]` is on. Document every new public item. Keep
   `cargo check` and `cargo doc --all --no-deps` free of warnings.
-- Forward every feature in `Cargo.toml` to `burn-stack` (ADR-0002). Add every
-  new cubecl backend feature to `build.rs` as well.
+- In `Cargo.toml`, if `burn-stack` also has a feature, forward that feature to
+  it (ADR-0002). Add every new cubecl backend feature to `build.rs` as well.
 - Do not run `cargo fmt`. Edit files with Edit and Write tools only.
 
 ## Test devices and assertions

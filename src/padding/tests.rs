@@ -2,10 +2,13 @@
 //!
 //! - the outputs of a row's real tokens,
 //! - every field of its returned cache,
-//! - every parameter's gradient of a loss over both.
+//! - the gradients of a loss over both, with respect to every parameter, to
+//!   the input and to every tensor of the incoming cache.
 //!
 //! Each call continues an unpadded one, so the cache that it reads is not
-//! fresh. A row with no real token at all must return that cache untouched.
+//! fresh. The tensors of that cache are new leaves, and the padded call and
+//! the calls of the single rows read the same leaves. A row with no real token
+//! at all must return that cache untouched.
 //!
 //! One more check covers the rotation of Mamba-3, in a padded call and in a
 //! packed call. A row whose last segment has no real token returns its start
@@ -21,6 +24,7 @@ use crate::mamba3::prelude::*;
 use burn::module::{ModuleVisitor, Param};
 use burn::prelude::*;
 use burn::tensor::{Distribution, Gradients};
+use burn_stack::modules::{CacheTensors, TensorZip};
 #[cfg(feature = "mamba3")]
 use burn_stack::modules::{LatentNetworkBuilder, LayersBuilder};
 #[cfg(feature = "mamba3")]
@@ -64,16 +68,30 @@ fn assert_close<const D: usize>(got: Tensor<D>, want: Tensor<D>, tol: f32, what:
     assert!(diff <= dtype_tol(tol) * scale, "{what}: differs by {diff} (scale {scale})");
 }
 
-/// Every float parameter's gradient, in visiting order.
+/// The gradient of every float parameter of a module, or of every tensor of a
+/// cache, in visiting order.
 struct Collect<'a> {
     grads: &'a Gradients,
     out: Vec<Option<Tensor<1>>>,
 }
 
+impl Collect<'_> {
+    fn push<const D: usize>(&mut self, leaf: &Tensor<D>) {
+        let n = leaf.shape().num_elements();
+        self.out.push(leaf.grad(self.grads).map(|g| g.reshape([n])));
+    }
+}
+
 impl ModuleVisitor for Collect<'_> {
     fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
-        let n = param.val().shape().num_elements();
-        self.out.push(param.val().grad(self.grads).map(|g| g.reshape([n])));
+        self.push(&param.val());
+    }
+}
+
+impl TensorZip for Collect<'_> {
+    fn zip<const D: usize>(&mut self, a: Tensor<D>, _b: Tensor<D>) -> Tensor<D> {
+        self.push(&a);
+        a
     }
 }
 
@@ -86,14 +104,58 @@ fn param_grads<M: Module>(module: &M, grads: &Gradients) -> Vec<Option<Tensor<1>
     collect.out
 }
 
-fn assert_grads_close(padded: Vec<Option<Tensor<1>>>, alone: Vec<Option<Tensor<1>>>) {
+/// The gradient of the input `x`, then of every tensor of `cache`, in the order
+/// of its cache traversal.
+fn input_and_cache_grads<C: CacheTensors>(x: &Tensor<3>, cache: &C, grads: &Gradients) -> Vec<Option<Tensor<1>>> {
+    let mut collect = Collect {
+        grads,
+        out: Vec::new(),
+    };
+    collect.push(x);
+    let _ = cache.clone().zip_tensors(cache.clone(), &mut collect);
+    collect.out
+}
+
+/// `cache` with every autodiff tensor as a new leaf that keeps its gradient.
+/// A tensor with no autodiff stays as it is.
+fn cache_leaves<C: CacheTensors>(cache: C) -> C {
+    struct Leaf;
+    impl TensorZip for Leaf {
+        fn zip<const D: usize>(&mut self, a: Tensor<D>, _b: Tensor<D>) -> Tensor<D> {
+            match a.is_autodiff() {
+                true => a.detach().require_grad(),
+                false => a,
+            }
+        }
+    }
+    cache.clone().zip_tensors(cache, &mut Leaf)
+}
+
+/// Row `b` of `cache`, with the batch axis kept.
+fn cache_row<C: CacheTensors>(cache: &C, b: usize) -> C {
+    struct Row(usize);
+    impl TensorZip for Row {
+        fn zip<const D: usize>(&mut self, a: Tensor<D>, _b: Tensor<D>) -> Tensor<D> {
+            a.narrow(0, self.0, 1)
+        }
+    }
+    cache.clone().zip_tensors(cache.clone(), &mut Row(b))
+}
+
+/// Compare the gradients of the two runs, item by item. `what` names item `i`.
+fn assert_grads_close(
+    padded: Vec<Option<Tensor<1>>>,
+    alone: Vec<Option<Tensor<1>>>,
+    what: impl Fn(usize) -> String,
+) {
     assert_eq!(padded.len(), alone.len());
     for (i, (p, a)) in padded.into_iter().zip(alone).enumerate() {
+        let what = what(i);
         match (p, a) {
-            (Some(p), Some(a)) => assert_close(p, a, GRAD_TOL, &format!("parameter {i}'s gradient")),
+            (Some(p), Some(a)) => assert_close(p, a, GRAD_TOL, &format!("{what}'s gradient")),
             (None, None) => {}
             (p, a) => panic!(
-                "parameter {i}: gradient present padded {} / alone {}",
+                "{what}: gradient present padded {} / alone {}",
                 p.is_some(),
                 a.is_some()
             ),
@@ -101,10 +163,14 @@ fn assert_grads_close(padded: Vec<Option<Tensor<1>>>, alone: Vec<Option<Tensor<1
     }
 }
 
-/// Run a padded call (after an unpadded prefix one) and each row's own
-/// calls. Compare each row's outputs, cache fields (`fields`) and the
-/// gradients of a loss over both.
-fn check_each_row_alone<C, M: Module>(
+/// Run a padded call (after an unpadded prefix one) and each row's own call.
+/// Compare each row's outputs, cache fields (`fields`) and the gradients of a
+/// loss over both. The gradients are those of the parameters, of the input and
+/// of every tensor of the incoming cache.
+///
+/// `fields` gives the values to compare. The gradients of the incoming cache
+/// come from its traversal ([`CacheTensors`]), so they need no list of fields.
+fn check_each_row_alone<C: CacheTensors, M: Module>(
     module: &M,
     forward: impl Fn(Tensor<3>, Option<C>, Option<Tensor<2, Bool>>) -> (Tensor<3>, C),
     fields: impl Fn(&C) -> Vec<Tensor<2>>,
@@ -114,10 +180,12 @@ fn check_each_row_alone<C, M: Module>(
     let padded = *LENS.iter().max().unwrap();
     let normal = Distribution::Normal(0.0, 1.0);
     let x0 = Tensor::<3>::random([batch, PREFIX, D_MODEL], normal, &device);
-    let x = Tensor::<3>::random([batch, padded, D_MODEL], normal, &device);
+    let x = Tensor::<3>::random([batch, padded, D_MODEL], normal, &device).require_grad();
 
-    let (_, cache0) = forward(x0.clone(), None, None);
-    let (y, cache) = forward(x.clone(), Some(cache0), Some(pad_mask(&LENS, padded, &device)));
+    // Both runs read these leaves. The two losses then share no graph step, so
+    // each one can have its own backward.
+    let cache0 = cache_leaves(forward(x0, None, None).1);
+    let (y, cache) = forward(x.clone(), Some(cache0.clone()), Some(pad_mask(&LENS, padded, &device)));
     let fields_padded = fields(&cache);
     let weight_y = Tensor::<3>::random([1, padded, D_MODEL], normal, &device);
     let weights_c: Vec<Tensor<2>> = fields_padded
@@ -128,7 +196,7 @@ fn check_each_row_alone<C, M: Module>(
     let mut loss_padded = Tensor::<1>::zeros([1], &device);
     let mut loss_alone = Tensor::<1>::zeros([1], &device);
     for (b, &len) in LENS.iter().enumerate() {
-        let (_, cache0_b) = forward(x0.clone().narrow(0, b, 1), None, None);
+        let cache0_b = cache_row(&cache0, b);
         let cache_b = match len {
             0 => cache0_b,
             _ => {
@@ -147,13 +215,34 @@ fn check_each_row_alone<C, M: Module>(
         for (k, ((f, f_b), w)) in fields_padded.iter().zip(fields_b).zip(&weights_c).enumerate() {
             let f_own = f.clone().narrow(0, b, 1);
             assert_close(f_own.clone(), f_b.clone(), VAL_TOL, &format!("row {b}'s cache field {k}"));
-            loss_padded = loss_padded + (f_own * w.clone()).sum();
-            loss_alone = loss_alone + (f_b * w.clone()).sum();
+            assert_eq!(
+                f_own.is_autodiff(),
+                f_b.is_autodiff(),
+                "row {b}'s cache field {k}: autodiff padded {} / alone {}",
+                f_own.is_autodiff(),
+                f_b.is_autodiff(),
+            );
+            if f_own.is_autodiff() {
+                loss_padded = loss_padded + (f_own * w.clone()).sum();
+                loss_alone = loss_alone + (f_b * w.clone()).sum();
+            }
         }
     }
+    let grads_padded = loss_padded.backward();
+    let grads_alone = loss_alone.backward();
+    // A Mamba-3 angle needs no wrap here: the two runs read the same angle.
     assert_grads_close(
-        param_grads(module, &loss_padded.backward()),
-        param_grads(module, &loss_alone.backward()),
+        input_and_cache_grads(&x, &cache0, &grads_padded),
+        input_and_cache_grads(&x, &cache0, &grads_alone),
+        |i| match i {
+            0 => "the input".to_string(),
+            _ => format!("incoming cache tensor {}", i - 1),
+        },
+    );
+    assert_grads_close(
+        param_grads(module, &grads_padded),
+        param_grads(module, &grads_alone),
+        |i| format!("parameter {i}"),
     );
 }
 

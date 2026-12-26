@@ -83,9 +83,8 @@ pub mod prelude {
     pub use crate::family::{
         MambaBidiLayers, MambaBidiLayersConfig, MambaBlock, MambaBlockConfig, MambaCache,
         MambaHNetVocabNet, MambaHNetVocabNetConfig, MambaLatentNet, MambaLatentNetConfig,
-        MambaVocabNet, MambaVocabNetConfig,
+        MambaScanOptions, MambaVocabNet, MambaVocabNetConfig,
     };
-    pub use crate::family::MambaScanOptions;
 
     // The block-generic composition layer (`burn-stack`).
     pub use burn_stack::modules::{
@@ -94,12 +93,19 @@ pub mod prelude {
     pub use burn_stack::prelude::*;
 }
 
+#[cfg(any(feature = "mamba1", feature = "mamba2", feature = "mamba3"))]
 pub mod family;
 
 pub mod packing;
 mod padding;
-mod row_end;
 #[cfg(any(feature = "mamba1", feature = "mamba2", feature = "mamba3"))]
+mod row_end;
+#[cfg(any(
+    feature = "mamba1",
+    feature = "mamba2",
+    feature = "mamba3",
+    feature = "softmax-attention"
+))]
 mod spec_check;
 /// The SSD path: the method that computes the chunkwise SSD scan of Mamba-2
 /// and Mamba-3.

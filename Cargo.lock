@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "burn-mamba"
-version = "0.96.0"
+version = "0.97.0"
 dependencies = [
  "burn",
  "burn-cubecl",
@@ -1057,8 +1057,8 @@ dependencies = [
 
 [[package]]
 name = "burn-stack"
-version = "0.52.0"
-source = "git+https://github.com/swfsql/burn-stack.git?rev=f8bcbdc2bd331f61ce093b59330ac0b1e4f17a0d#f8bcbdc2bd331f61ce093b59330ac0b1e4f17a0d"
+version = "0.53.0"
+source = "git+https://github.com/swfsql/burn-stack.git?rev=102dc15e71880b98a453cd8b01d09b3e98bcc1f1#102dc15e71880b98a453cd8b01d09b3e98bcc1f1"
 dependencies = [
  "burn",
  "burn-cubecl",

@@ -26,8 +26,8 @@ Feature flags (`Cargo.toml` holds the full list):
 - `mamba1`/`mamba2`/`mamba3`/`autodiff`/`optim` are default. `cubecl`/`fusion`
   enable the memory-saving custom backward. `check-nan`/`check-inf` enable
   NaN/Inf guards. `dev-f16`/`dev-simd`/`dev-autotune` serve tests and examples.
-- Every feature forwards to `burn-stack` (ADR-0002). Every new cubecl backend
-  feature also goes into `build.rs`.
+- Each feature that `burn-stack` also has forwards to it (ADR-0002). Every new
+  cubecl backend feature also goes into `build.rs`.
 
 ## Where to look
 
