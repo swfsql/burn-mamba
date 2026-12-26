@@ -54,7 +54,8 @@ and the forward and the step agree.
 4. As an example user, I want no tokenizer file for a byte model, so that the weights
    are the only asset.
 5. As an example user, I want the text streamed as whole UTF-8 characters, so that a
-   partial character never shows on the screen.
+   character that the model completes never shows in parts. I accept U+FFFD for an
+   invalid byte, and for a character that the end of the run cuts.
 6. As an example user, I want the run to stop at the EOS byte, so that the output ends
    where the model ends it.
 7. As an example user, I want the BOS and EOS bytes removed from the text, so that I
@@ -459,7 +460,10 @@ values of `read_kv_cache`.
 - Encode gives `[254] + utf8(prompt)`. EOS is `255`, and the variant returns it directly.
 - Decode removes `254` and `255`, then calls `String::from_utf8_lossy`.
 - `TokenOutputStream` does not change. A partial character decodes to U+FFFD, which is not a
-  letter, so the stream holds the bytes until the character is complete.
+  letter, so the stream holds the bytes until the character is complete. So a complete character
+  never gives U+FFFD in the middle of a run.
+- **Accepted U+FFFD.** The lossy decode gives U+FFFD in two cases: the run stops inside a character
+  (`decode_rest` gives the tail), or an invalid byte comes before a letter.
 
 #### Sampler, lengths and limits
 
@@ -475,6 +479,8 @@ values of `read_kv_cache`.
 
 - The sampler settings of each checkpoint replace the hardcoded repeat penalty of `1.1`. The
   other checkpoints keep their current values.
+- **Fallback sampler.** `MAMBA_SAMPLER=fallback` selects it in the native binary. With no value, the
+  binary uses the default sampler. An unknown value, or a checkpoint with no fallback, gives an error.
 - **Length check.** The run returns an error when the prompt or a run length is more than the
   attention capacity. The main stack reads at most one kept position for each byte. So a run that
   passes this check cannot overflow a KV cache.
@@ -595,7 +601,7 @@ That repo has its own tests next to each module. These tests need no weights.
 - **Step modes.** On a small random `HNetVocabNetwork<Mamba2, CausalSoftmaxAttention>`,
   `StepMode::Masked` and `StepMode::Gathered` give equal logits.
 - **Byte tokenizer.** Test the BOS, the EOS, the removal of both on decode, and a multi-byte character that
-  the stream receives in parts.
+  the stream receives in parts. Test the two accepted cases of U+FFFD too.
 - **Limits.** A run above the attention capacity gives the length error. NaN logits give the finite-check
   error, not EOS.
 - **Builds.** `./scripts/check.sh` builds the native feature. It also builds the shared code for wasm
