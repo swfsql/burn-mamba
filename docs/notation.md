@@ -29,6 +29,14 @@ paper symbol instead of a shape letter. For example, `hₜ` is the state while
 | `a` | `num_rotation_angles` = `rotation_dim`/2 | — | `num_rope_angles` | varies |
 | `v` | `conv_dim` = `d_inner`+2·`ngroups`·`state_rank` (Mamba-2) | — | `conv_dim` | — |
 | `k` | `conv_kernel` (Mamba-1/2) | — | `d_conv` | 4 |
+| `c` | the attention capacity (softmax attention) | — | `max_seqlen` | 400 |
+| `w` | the rotary width (softmax attention). It never means the sliding window. | — | `rotary_emb_dim` | 48 |
+
+In the softmax attention family, three letters have another meaning:
+
+- `l` is the row count `L` of the rotary table.
+- `i` is half of the rotary width.
+- `d` is the head dim in `k_bhcd` and in the other per-head tensors.
 
 The `R` of the Mamba-3 paper is the `M` of our comments: both are `mimo_rank`.
 A shape letter `R` is a relation of `r`, the state rank.

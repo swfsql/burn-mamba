@@ -43,6 +43,13 @@ src/
 │  ├─ product/           MambaProduct (micro-steps)
 │  ├─ positive/          positive systems: `scan.rs`, `kalman.rs` (gain), `tropical.rs`
 │  └─ quat_scan/         quaternion cumulative product, recompute backward
+├─ softmax_attention/    the softmax attention family (ADR-0013), outside `family/`. `mod.rs`: the math of a call
+│  ├─ settings.rs        `SoftmaxAttentionSettings` (the shared config), `SoftmaxAttentionSpec`
+│  ├─ core.rs            `SoftmaxAttentionCore` (the four projections, the shared forward), `SoftmaxAttentionOptions`
+│  ├─ cache.rs           `SoftmaxAttentionCache` (the KV cache and the plain rotary state), its traversal, `fresh_cache`
+│  ├─ causal.rs          `CausalSoftmaxAttention`: the causal block, its config and its trait impls
+│  ├─ softmax_attention.rs  `SoftmaxAttention`: the block without the causal mask, its config and its trait impls
+│  └─ tests.rs           the mechanisms against their direct forms (Burn, the attention op, the definitions)
 └─ family/               the run-time family choice (ADR-0009)
    ├─ mod.rs             `MambaScanOptions`, why the MIMO tensors are not Muon matrices
    ├─ block.rs           `MambaBlock`, `MambaCache`, the network aliases

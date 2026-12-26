@@ -154,7 +154,7 @@ python3 scripts/compare_reports.py --selftest
 python3 scripts/kernels_report.py --selftest
 
 no_warnings cargo check
-for family in mamba1 mamba2 mamba3; do
+for family in mamba1 mamba2 mamba3 softmax-attention; do
     no_warnings cargo check --no-default-features --features "$family,backend-flex"
     # The dev-dependencies change the features of a test build.
     no_warnings cargo check --tests --no-default-features --features "$family,backend-flex"

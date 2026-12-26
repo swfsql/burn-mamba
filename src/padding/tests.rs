@@ -14,6 +14,9 @@
 //! packed call. A row whose last segment has no real token returns its start
 //! rotation, with no difference. The full gradient goes to that start
 //! rotation.
+//!
+//! For softmax attention, one more check covers the padded positions. The
+//! padded outputs and the gradients of the padded inputs are exactly 0.
 
 #[cfg(feature = "mamba1")]
 use crate::mamba1::prelude::*;
@@ -21,6 +24,8 @@ use crate::mamba1::prelude::*;
 use crate::mamba2::prelude::*;
 #[cfg(feature = "mamba3")]
 use crate::mamba3::prelude::*;
+#[cfg(feature = "softmax-attention")]
+use crate::softmax_attention::prelude::*;
 use burn::module::{ModuleVisitor, Param};
 use burn::prelude::*;
 use burn::tensor::{Distribution, Gradients};
@@ -277,6 +282,75 @@ fn padded_mamba2_is_each_row_alone() {
             |c: &Mamba2Cache| vec![rows(&c.conv_bvk), rows(&c.ssm_bhpr)],
         );
     }
+}
+
+/// Every field of a softmax attention cache. The four tensors of the plain
+/// state carry no gradient, so the two runs agree on no gradient for them.
+#[cfg(feature = "softmax-attention")]
+fn softmax_attention_fields(c: &SoftmaxAttentionCache) -> Vec<Tensor<2>> {
+    vec![
+        rows(&c.k_bhcd),
+        rows(&c.v_bhcd),
+        rows(&c.kv_count_b),
+        rows(&c.rope_blw2),
+        rows(&c.inv_freq_bi),
+        rows(&c.start_b),
+    ]
+}
+
+/// A padded call of `forward` gives exactly 0 at each padded output, and
+/// exactly 0 in the gradient of each padded input.
+#[cfg(feature = "softmax-attention")]
+fn check_padded_positions_are_zero(
+    forward: impl Fn(Tensor<3>, Option<Tensor<2, Bool>>) -> Tensor<3>,
+) {
+    let device = test_device().autodiff();
+    let batch = LENS.len();
+    let padded = *LENS.iter().max().unwrap();
+    let normal = Distribution::Normal(0.0, 1.0);
+    let x = Tensor::<3>::random([batch, padded, D_MODEL], normal, &device).require_grad();
+    let pad = pad_mask(&LENS, padded, &device);
+    let y = forward(x.clone(), Some(pad.clone()));
+    let grads = (y.clone() * Tensor::<3>::random([batch, padded, D_MODEL], normal, &device)).sum().backward();
+    let grad_x = Tensor::from_inner(x.grad(&grads).expect("the input has a gradient"));
+    let pad_bsd = pad.unsqueeze_dim::<3>(2).expand([batch, padded, D_MODEL]);
+    let at_padding = |t: Tensor<3>| t.mask_fill(pad_bsd.clone().bool_not(), 0.0).abs().max().into_scalar::<f32>();
+    assert_eq!(at_padding(y), 0.0, "the padded outputs");
+    assert_eq!(at_padding(grad_x), 0.0, "the gradients of the padded inputs");
+}
+
+/// Softmax attention, in three settings. Each one has 2 heads and 8 rows of
+/// the rotary table:
+///
+/// - the causal block with no sliding window and an attention capacity of 16,
+/// - the causal block with a sliding window of 4 and an attention capacity of
+///   4,
+/// - `SoftmaxAttention` with an attention capacity of 16.
+#[cfg(feature = "softmax-attention")]
+#[test]
+fn padded_softmax_attention_is_each_row_alone() {
+    let device = test_device().autodiff();
+    let settings = |capacity| SoftmaxAttentionSettings::new(D_MODEL, 2, 8, capacity);
+    let options = SoftmaxAttentionOptions::default;
+    for sliding_window in [None, Some(4)] {
+        let capacity = sliding_window.unwrap_or(16);
+        let block = CausalSoftmaxAttentionConfig::new(settings(capacity))
+            .with_sliding_window(sliding_window)
+            .init(&device);
+        check_each_row_alone(
+            &block,
+            |x, cache, pad| block.forward(x, cache, options(), pad),
+            softmax_attention_fields,
+        );
+        check_padded_positions_are_zero(|x, pad| block.forward(x, None, options(), pad).0);
+    }
+    let block = SoftmaxAttentionConfig::new(settings(16)).init(&device);
+    check_each_row_alone(
+        &block,
+        |x, cache, pad| block.forward(x, cache, options(), pad),
+        softmax_attention_fields,
+    );
+    check_padded_positions_are_zero(|x, pad| block.forward(x, None, options(), pad).0);
 }
 
 /// Every field of a Mamba-3 cache, from either pathway.

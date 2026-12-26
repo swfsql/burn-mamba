@@ -1,15 +1,15 @@
 [package]
 name = "burn-mamba"
-version = "0.97.0"
+version = "0.98.0"
 edition = "2024"
 
 [features]
-default = ["mamba1", "mamba2", "mamba3", "autodiff", "optim", "backend-flex"]
+default = ["mamba1", "mamba2", "mamba3", "softmax-attention", "autodiff", "optim", "backend-flex"]
 mamba1 = []
 mamba2 = ["autodiff"]
 mamba3 = ["autodiff"]
-# The softmax attention family (ADR-0013) of ticket 11 in
-# `.scratch/hnet-1stage-l/issues/` fills this feature.
+# The softmax attention family (ADR-0013). It has no custom backward, so it
+# does not need `autodiff`. burn-stack has no such feature.
 softmax-attention = []
 autodiff = ["burn/autodiff", "burn-stack/autodiff"]
 # Optimizer support (`crate::optim`): Muon parameter groups over the fused

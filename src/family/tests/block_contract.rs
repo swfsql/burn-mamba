@@ -1,15 +1,16 @@
 //! The block contracts of burn-stack on each block setting of this crate.
 //!
 //! burn-stack proves "block contracts ⇒ the containers work". This module
-//! proves "the Mamba blocks ⇒ block contracts". The module header of
+//! proves "the blocks of this crate ⇒ block contracts". The module header of
 //! `burn_stack::block_contract` states each contract.
 //!
 //! The contracts are in two groups:
 //!
-//! - A contract on [`Block`] runs on each block setting and on each
-//!   bidirectional setting.
-//! - A contract on [`CausalBlock`] runs on each block setting. A
-//!   bidirectional block is not a causal block.
+//! - A contract on [`Block`] runs on each block setting, on each softmax
+//!   attention setting and on each bidirectional setting.
+//! - A contract on [`CausalBlock`] runs on each block setting and on each
+//!   causal softmax attention setting. A bidirectional block is not a causal
+//!   block.
 //!
 //! Each test runs one contract on each setting of its group. It collects each
 //! failure with the name of its setting, and at the end it fails with all of
@@ -55,6 +56,23 @@
 //! `VerticalPlusHorizontalCarryOver` are the default pattern (see
 //! [`TapPattern`]). So their settings also set `micro_steps` to 2.
 //!
+//! ## The softmax attention settings
+//!
+//! The `softmax-attention` feature adds five settings. Each one has `d_model`
+//! 8, 2 heads and 8 rows `L` of the rotary table:
+//!
+//! | # | Block | `c` | Other settings |
+//! |---|---|---|---|
+//! | 1 | `CausalSoftmaxAttention` | 16 | none |
+//! | 2 | `CausalSoftmaxAttention` | 16 | `rotary_width = 2` |
+//! | 3 | `CausalSoftmaxAttention` | 4 | `sliding_window = 4`, so the ring wraps inside a 7-token window |
+//! | 4 | `CausalSoftmaxAttention` | 6 | `sliding_window = 4` |
+//! | 5 | `SoftmaxAttention` | 16 | none |
+//!
+//! The contracts on [`Block`] run on settings 1 to 5. The contracts on
+//! [`CausalBlock`] run on settings 1 to 4. The cut contracts and the packed
+//! contract return early for this family.
+//!
 //! ## The bidirectional settings
 //!
 //! Each bidirectional setting is a [`BidiBlockConfig`] over a [`MambaBlock`]
@@ -96,6 +114,10 @@ const MAMBA2_TOL: f32 = 1e-4;
 /// The fp32 tolerance of Mamba-3. A contract passes it through `dtype_tol`.
 #[cfg(feature = "mamba3")]
 const MAMBA3_TOL: f32 = 1e-4;
+/// The fp32 tolerance of softmax attention. A contract passes it through
+/// `dtype_tol`.
+#[cfg(feature = "softmax-attention")]
+const SOFTMAX_ATTENTION_TOL: f32 = 1e-4;
 
 /// The options of the block of the config `C`.
 type Options<C> = <<C as BlockConfig>::Block as Block>::Options;
@@ -190,6 +212,11 @@ fn on_each_setting<K: ContractOnBlock>() {
     run_on(mamba3_settings(), K::run, &mut failures);
     run_on(mamba_block_settings(), K::run, &mut failures);
     run_on(bidi_settings(), K::run, &mut failures);
+    #[cfg(feature = "softmax-attention")]
+    {
+        run_on(causal_softmax_attention_settings(), K::run, &mut failures);
+        run_on(softmax_attention_settings(), K::run, &mut failures);
+    }
     assert_no_failure(failures);
 }
 
@@ -204,6 +231,8 @@ fn on_each_causal_setting<K: ContractOnCausalBlock>() {
     #[cfg(feature = "mamba3")]
     run_on(mamba3_settings(), K::run, &mut failures);
     run_on(mamba_block_settings(), K::run, &mut failures);
+    #[cfg(feature = "softmax-attention")]
+    run_on(causal_softmax_attention_settings(), K::run, &mut failures);
     assert_no_failure(failures);
 }
 
@@ -345,6 +374,48 @@ fn mamba3_settings() -> Vec<Setting<Mamba3Config>> {
         f32_tol: MAMBA3_TOL,
     });
     settings
+}
+
+/// The shared settings of each softmax attention setting, with the attention
+/// capacity `capacity`.
+#[cfg(feature = "softmax-attention")]
+fn softmax_attention(capacity: usize) -> SoftmaxAttentionSettings {
+    SoftmaxAttentionSettings::new(8, 2, 8, capacity)
+}
+
+/// The settings 1 to 4 of softmax attention. Each one is a
+/// [`CausalSoftmaxAttention`]: with no sliding window, with a rotary width of
+/// 2, and with a sliding window of 4 at two attention capacities.
+#[cfg(feature = "softmax-attention")]
+fn causal_softmax_attention_settings() -> Vec<Setting<CausalSoftmaxAttentionConfig>> {
+    let causal = |capacity| CausalSoftmaxAttentionConfig::new(softmax_attention(capacity));
+    let settings = [
+        ("no sliding window, c 16", causal(16)),
+        ("rotary width 2, c 16", CausalSoftmaxAttentionConfig::new(softmax_attention(16).with_rotary_width(Some(2)))),
+        ("sliding window 4, c 4", causal(4).with_sliding_window(Some(4))),
+        ("sliding window 4, c 6", causal(6).with_sliding_window(Some(4))),
+    ];
+    settings
+        .into_iter()
+        .map(|(label, config)| Setting {
+            name: format!("CausalSoftmaxAttention, {label}"),
+            config,
+            options: SoftmaxAttentionOptions::default(),
+            f32_tol: SOFTMAX_ATTENTION_TOL,
+        })
+        .collect()
+}
+
+/// The setting 5 of softmax attention: [`SoftmaxAttention`] with an attention
+/// capacity of 16.
+#[cfg(feature = "softmax-attention")]
+fn softmax_attention_settings() -> Vec<Setting<SoftmaxAttentionConfig>> {
+    vec![Setting {
+        name: "SoftmaxAttention, c 16".to_string(),
+        config: SoftmaxAttentionConfig::new(softmax_attention(16)),
+        options: SoftmaxAttentionOptions::default(),
+        f32_tol: SOFTMAX_ATTENTION_TOL,
+    }]
 }
 
 /// A [`MambaBlock`] setting. Its name is `label` and its scan options.
