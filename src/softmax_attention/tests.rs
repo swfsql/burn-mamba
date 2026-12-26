@@ -6,8 +6,12 @@
 //!   projections around `module::attention`.
 //! - **Sliding window.** The output at a token is the last output of the same
 //!   weights with no sliding window, on only the last `window` tokens.
+//! - **Fast path.** From an empty KV cache, the fast path
+//!   (`read_kv_cache = false`) equals the general path in the outputs, in the
+//!   cache and in the gradients. The general path is the direct form.
 //! - **Rotary state, gradients, no readable pair, overflow, counter limit,
-//!   limits, `kv_fill` and Muon.**
+//!   limits, `kv_fill` and Muon.** The overflow and counter-limit tests run on
+//!   both paths.
 //!
 //! The block contracts (`src/family/tests/block_contract.rs`) give the
 //! forward/step parity and the window split. The padding tests
@@ -22,6 +26,8 @@ use burn::tensor::{DType, Distribution, FloatDType};
 use burn_stack::utils::test_helpers::{dtype_tol, max_abs_diff, max_rel_diff, test_device};
 
 const VAL_TOL: f32 = 1e-4;
+#[cfg(feature = "autodiff")]
+const GRAD_TOL: f32 = 1e-3;
 const D_MODEL: usize = 8;
 const N_HEADS: usize = 2;
 const HEAD_DIM: usize = D_MODEL / N_HEADS;
@@ -36,6 +42,11 @@ fn settings(capacity: usize) -> SoftmaxAttentionSettings {
 
 fn causal(capacity: usize, sliding_window: Option<usize>) -> CausalSoftmaxAttentionConfig {
     CausalSoftmaxAttentionConfig::new(settings(capacity)).with_sliding_window(sliding_window)
+}
+
+/// The options of the fast path.
+fn fast_path() -> SoftmaxAttentionOptions {
+    SoftmaxAttentionOptions::new().with_read_kv_cache(false)
 }
 
 fn randn<const D: usize>(shape: [usize; D], device: &Device) -> Tensor<D> {
@@ -329,28 +340,34 @@ fn with_counter(mut cache: SoftmaxAttentionCache, field: &str, value: f32) -> So
     cache
 }
 
-/// A forward with `start_b` at 2²⁴ gives NaN in each output, in each kind of
-/// block. With `kv_count_b` at 2²⁴, a forward with a sliding window also
-/// gives NaN, and so does a step with no sliding window.
+/// With `options`, a forward with `start_b` at 2²⁴ gives NaN in each output,
+/// in each kind of block. With `kv_count_b` at 2²⁴, a forward with a sliding
+/// window also gives NaN.
+fn forwards_at_the_limit_give_nan(options: SoftmaxAttentionOptions, device: &Device) {
+    let x_bsd = || randn([2, 2, D_MODEL], device);
+
+    let block = causal(16, None).init(device);
+    let cache = with_counter(block.fresh_cache(2, device), "start_b", LIMIT);
+    assert!(is_all_nan(block.forward(x_bsd(), Some(cache), options.clone(), None).0), "causal, `start_b`");
+
+    let block = causal(4, Some(4)).init(device);
+    let cache = with_counter(block.fresh_cache(2, device), "start_b", LIMIT);
+    assert!(is_all_nan(block.forward(x_bsd(), Some(cache), options.clone(), None).0), "sliding window, `start_b`");
+    let cache = with_counter(block.fresh_cache(2, device), "kv_count_b", LIMIT);
+    assert!(is_all_nan(block.forward(x_bsd(), Some(cache), options.clone(), None).0), "sliding window, `kv_count_b`");
+
+    let block = SoftmaxAttentionConfig::new(settings(16)).init(device);
+    let cache = with_counter(block.fresh_cache(2, device), "start_b", LIMIT);
+    assert!(is_all_nan(block.forward(x_bsd(), Some(cache), options, None).0), "`SoftmaxAttention`, `start_b`");
+}
+
+/// On the general path, each forward of [`forwards_at_the_limit_give_nan`]
+/// gives NaN. A step with no sliding window and `kv_count_b` at 2²⁴ also
+/// gives NaN.
 #[test]
 fn a_counter_at_the_limit_gives_nan() {
     let device = test_device();
-    let x_bsd = || randn([2, 2, D_MODEL], &device);
-    let options = SoftmaxAttentionOptions::default;
-
-    let block = causal(16, None).init(&device);
-    let cache = with_counter(block.fresh_cache(2, &device), "start_b", LIMIT);
-    assert!(is_all_nan(block.forward(x_bsd(), Some(cache), options(), None).0), "causal, `start_b`");
-
-    let block = causal(4, Some(4)).init(&device);
-    let cache = with_counter(block.fresh_cache(2, &device), "start_b", LIMIT);
-    assert!(is_all_nan(block.forward(x_bsd(), Some(cache), options(), None).0), "sliding window, `start_b`");
-    let cache = with_counter(block.fresh_cache(2, &device), "kv_count_b", LIMIT);
-    assert!(is_all_nan(block.forward(x_bsd(), Some(cache), options(), None).0), "sliding window, `kv_count_b`");
-
-    let block = SoftmaxAttentionConfig::new(settings(16)).init(&device);
-    let cache = with_counter(block.fresh_cache(2, &device), "start_b", LIMIT);
-    assert!(is_all_nan(block.forward(x_bsd(), Some(cache), options(), None).0), "`SoftmaxAttention`, `start_b`");
+    forwards_at_the_limit_give_nan(SoftmaxAttentionOptions::default(), &device);
 
     let block = causal(16, None).init(&device);
     let cache = with_counter(block.fresh_cache(2, &device), "kv_count_b", LIMIT);
@@ -419,4 +436,285 @@ fn each_config_gives_four_muon_specs() {
         let paths: Vec<&str> = specs.iter().map(|spec| spec.path.as_str()).collect();
         assert_eq!(paths, want, "the Muon specs of {name}");
     }
+}
+
+// The fast path (`read_kv_cache = false`).
+
+/// The default options select the general path.
+#[test]
+fn the_default_options_read_the_kv_cache() {
+    assert!(SoftmaxAttentionOptions::default().read_kv_cache);
+}
+
+/// `t` as one axis.
+fn flat<const D: usize>(t: &Tensor<D>) -> Tensor<1> {
+    let n = t.shape().num_elements();
+    t.clone().reshape([n])
+}
+
+/// Panic unless each of the six tensors of `got` agrees with `want` within
+/// `tol`.
+fn assert_caches_agree(got: &SoftmaxAttentionCache, want: &SoftmaxAttentionCache, tol: f32, what: &str) {
+    let fields = [
+        ("k_bhcd", flat(&got.k_bhcd), flat(&want.k_bhcd)),
+        ("v_bhcd", flat(&got.v_bhcd), flat(&want.v_bhcd)),
+        ("kv_count_b", flat(&got.kv_count_b), flat(&want.kv_count_b)),
+        ("rope_blw2", flat(&got.rope_blw2), flat(&want.rope_blw2)),
+        ("inv_freq_bi", flat(&got.inv_freq_bi), flat(&want.inv_freq_bi)),
+        ("start_b", flat(&got.start_b), flat(&want.start_b)),
+    ];
+    for (name, got, want) in fields {
+        let diff = max_rel_diff(got, want);
+        assert!(diff <= tol, "{what}: `{name}` differs by {diff}");
+    }
+}
+
+/// The batch of the tests of the fast path.
+#[cfg(feature = "autodiff")]
+const BATCH: usize = 3;
+
+/// The gradient of each float parameter of a module, in visiting order.
+#[cfg(feature = "autodiff")]
+struct ParamGrads<'a> {
+    grads: &'a burn::tensor::Gradients,
+    out: Vec<Option<Tensor<1>>>,
+}
+
+#[cfg(feature = "autodiff")]
+impl burn::module::ModuleVisitor for ParamGrads<'_> {
+    fn visit_float<const D: usize>(&mut self, param: &burn::module::Param<Tensor<D>>) {
+        let leaf = param.val();
+        self.out.push(leaf.grad(self.grads).map(|g| flat(&g)));
+    }
+}
+
+/// The results of one forward and its backward.
+#[cfg(feature = "autodiff")]
+struct Run {
+    y_bsd: Tensor<3>,
+    cache: SoftmaxAttentionCache,
+    param_grads: Vec<Option<Tensor<1>>>,
+    x_grad_bsd: Tensor<3>,
+}
+
+/// The fixed random weights of the loss: on the outputs, on `k_bhcd` and on
+/// `v_bhcd`.
+#[cfg(feature = "autodiff")]
+struct LossWeights {
+    y_bsd: Tensor<3>,
+    k_bhcd: Tensor<4>,
+    v_bhcd: Tensor<4>,
+}
+
+/// One forward of `block` with `options`, from a new leaf of `x_bsd`, and one
+/// backward of its own graph.
+#[cfg(feature = "autodiff")]
+fn run<B: burn_stack::modules::Block<Cache = SoftmaxAttentionCache, Options = SoftmaxAttentionOptions>>(
+    block: &B,
+    x_bsd: &Tensor<3>,
+    cache: &SoftmaxAttentionCache,
+    pad_bs: &Option<Tensor<2, Bool>>,
+    weights: &LossWeights,
+    options: SoftmaxAttentionOptions,
+) -> Run {
+    let x_bsd = x_bsd.clone().detach().require_grad();
+    let (y_bsd, cache) = block.block_forward(x_bsd.clone(), cache.clone(), options, pad_bs.clone());
+    let loss = (y_bsd.clone() * weights.y_bsd.clone()).sum()
+        + (cache.k_bhcd.clone() * weights.k_bhcd.clone()).sum()
+        + (cache.v_bhcd.clone() * weights.v_bhcd.clone()).sum();
+    let grads = loss.backward();
+    let mut param_grads = ParamGrads { grads: &grads, out: Vec::new() };
+    block.visit(&mut param_grads);
+    let x_grad_bsd = x_bsd.grad(&grads).expect("the input gets a gradient");
+    Run { y_bsd, cache, param_grads: param_grads.out, x_grad_bsd }
+}
+
+/// The fresh cache of `block`, and a cache with an empty KV cache and an
+/// advanced rotary state. The second one keeps the rotary state of a warm
+/// cache, and takes the KV cache and `kv_count_b` of a fresh cache.
+#[cfg(feature = "autodiff")]
+fn empty_kv_caches<B: burn_stack::modules::Block<Cache = SoftmaxAttentionCache, Options = SoftmaxAttentionOptions>>(
+    block: &B,
+    device: &Device,
+) -> [(&'static str, SoftmaxAttentionCache); 2] {
+    let fresh = block.fresh_cache(BATCH, device);
+    let warm = block
+        .block_forward(randn([BATCH, 5, D_MODEL], device), fresh.clone(), SoftmaxAttentionOptions::default(), None)
+        .1;
+    assert_eq!(warm.start_b.clone().min().into_scalar::<f32>(), 5.0, "the start of the warm cache");
+    let advanced = SoftmaxAttentionCache {
+        rope_blw2: warm.rope_blw2,
+        inv_freq_bi: warm.inv_freq_bi,
+        start_b: warm.start_b,
+        ..fresh.clone()
+    };
+    [("the fresh cache", fresh), ("an advanced rotary state", advanced)]
+}
+
+/// From each cache of [`empty_kv_caches`], the fast path equals the general
+/// path. The outputs and the six cache tensors agree within `VAL_TOL`. The
+/// gradients of the parameters and of the input agree within `GRAD_TOL`.
+#[cfg(feature = "autodiff")]
+fn assert_the_fast_path_equals_the_general_path<
+    B: burn_stack::modules::Block<Cache = SoftmaxAttentionCache, Options = SoftmaxAttentionOptions>,
+>(
+    block: &B,
+    s: usize,
+    lens: Option<&[usize]>,
+    what: &str,
+    device: &Device,
+) {
+    let (val_tol, grad_tol) = (dtype_tol(VAL_TOL), dtype_tol(GRAD_TOL));
+    let pad_bs = lens.map(|lens| pad_mask(lens, s, device));
+    for (start, cache) in empty_kv_caches(block, device) {
+        let what = format!("{what}, from {start}");
+        let [_, h, c, head_dim] = cache.k_bhcd.dims();
+        let weights = LossWeights {
+            y_bsd: randn([BATCH, s, D_MODEL], device),
+            k_bhcd: randn([BATCH, h, c, head_dim], device),
+            v_bhcd: randn([BATCH, h, c, head_dim], device),
+        };
+        let x_bsd = randn([BATCH, s, D_MODEL], device);
+        let general = run(block, &x_bsd, &cache, &pad_bs, &weights, SoftmaxAttentionOptions::default());
+        let fast = run(block, &x_bsd, &cache, &pad_bs, &weights, fast_path());
+
+        let diff = max_rel_diff(fast.y_bsd, general.y_bsd);
+        assert!(diff <= val_tol, "{what}: the outputs differ by {diff}");
+        assert_caches_agree(&fast.cache, &general.cache, val_tol, &what);
+        let diff = max_rel_diff(fast.x_grad_bsd, general.x_grad_bsd);
+        assert!(diff <= grad_tol, "{what}: the gradients of the input differ by {diff}");
+        assert_eq!(fast.param_grads.len(), general.param_grads.len(), "{what}: the count of parameters");
+        for (i, (got, want)) in fast.param_grads.into_iter().zip(general.param_grads).enumerate() {
+            match (got, want) {
+                (Some(got), Some(want)) => {
+                    let diff = max_rel_diff(got, want);
+                    assert!(diff <= grad_tol, "{what}: the gradients of parameter {i} differ by {diff}");
+                }
+                (None, None) => {}
+                _ => panic!("{what}: only one path gives a gradient to parameter {i}"),
+            }
+        }
+    }
+}
+
+/// The lengths of the rows with right padding, for `s = 7`. The last row has
+/// `len_b = 0`.
+#[cfg(feature = "autodiff")]
+const PAD_LENS: [usize; BATCH] = [7, 3, 0];
+
+/// From an empty KV cache, the fast path equals the general path, in each row
+/// of the table of the fast path:
+///
+/// 1. causal with no sliding window, `s = 7`, with and without right padding,
+/// 2. causal with `sliding_window = 4` and `s = 7`, with and without right
+///    padding,
+/// 3. `SoftmaxAttention` with right padding, with a row of `len_b = 0`,
+/// 4. causal with `sliding_window = 4` and `s = 3`, with and without right
+///    padding,
+/// 5. `SoftmaxAttention` with no padding.
+#[cfg(feature = "autodiff")]
+#[test]
+fn the_fast_path_equals_the_general_path_from_an_empty_kv_cache() {
+    let device = test_device().autodiff();
+    let block = causal(16, None).init(&device);
+    assert_the_fast_path_equals_the_general_path(&block, 7, None, "1. causal", &device);
+    assert_the_fast_path_equals_the_general_path(&block, 7, Some(&PAD_LENS), "1. causal, padded", &device);
+
+    let block = causal(16, Some(4)).init(&device);
+    assert_the_fast_path_equals_the_general_path(&block, 7, None, "2. sliding window, s = 7", &device);
+    let what = "2. sliding window, s = 7, padded";
+    assert_the_fast_path_equals_the_general_path(&block, 7, Some(&PAD_LENS), what, &device);
+
+    let block = SoftmaxAttentionConfig::new(settings(16)).init(&device);
+    let what = "3. `SoftmaxAttention`, padded";
+    assert_the_fast_path_equals_the_general_path(&block, 7, Some(&PAD_LENS), what, &device);
+
+    let block = causal(16, Some(4)).init(&device);
+    assert_the_fast_path_equals_the_general_path(&block, 3, None, "4. sliding window, s = 3", &device);
+    let what = "4. sliding window, s = 3, padded";
+    assert_the_fast_path_equals_the_general_path(&block, 3, Some(&[3, 1, 0]), what, &device);
+
+    let block = SoftmaxAttentionConfig::new(settings(16)).init(&device);
+    assert_the_fast_path_equals_the_general_path(&block, 7, None, "5. `SoftmaxAttention`", &device);
+}
+
+/// From a warm cache, the fast path reads no pair of an earlier call. So the
+/// outputs of the two paths differ, and the six cache tensors still agree.
+#[test]
+fn the_fast_path_cuts_the_attention_context_of_a_warm_cache() {
+    let device = test_device();
+    let tol = dtype_tol(VAL_TOL);
+    let block = causal(16, None).init(&device);
+    let (_, warm) = block.forward(randn([2, 3, D_MODEL], &device), None, SoftmaxAttentionOptions::default(), None);
+    let x_bsd = randn([2, 4, D_MODEL], &device);
+    let (y_general, general) = block.forward(x_bsd.clone(), Some(warm.clone()), SoftmaxAttentionOptions::default(), None);
+    let (y_fast, fast) = block.forward(x_bsd, Some(warm), fast_path(), None);
+    let diff = max_rel_diff(y_fast, y_general);
+    assert!(diff > tol, "the outputs differ by only {diff}");
+    assert_caches_agree(&fast, &general, tol, "a warm cache");
+}
+
+/// On the fast path, the padded outputs and the gradients of the padded
+/// inputs are exactly 0, in each block kind.
+#[cfg(feature = "autodiff")]
+#[test]
+fn the_fast_path_gives_exact_zeros_at_padding() {
+    let device = test_device().autodiff();
+    let s = 7;
+    let pad_bs = pad_mask(&PAD_LENS, s, &device);
+    let real_bsd = pad_bs.clone().bool_not().unsqueeze_dim::<3>(2).expand([BATCH, s, D_MODEL]);
+    let blocks = [
+        ("causal", causal(16, None).init(&device)),
+        ("sliding window", causal(16, Some(4)).init(&device)),
+    ];
+    let mut zeros = Vec::new();
+    for (what, block) in &blocks {
+        let x_bsd = randn([BATCH, s, D_MODEL], &device).require_grad();
+        let (y, _) = block.forward(x_bsd.clone(), None, fast_path(), Some(pad_bs.clone()));
+        zeros.push((*what, x_bsd, y));
+    }
+    let block = SoftmaxAttentionConfig::new(settings(16)).init(&device);
+    let x_bsd = randn([BATCH, s, D_MODEL], &device).require_grad();
+    let (y, _) = block.forward(x_bsd.clone(), None, fast_path(), Some(pad_bs));
+    zeros.push(("`SoftmaxAttention`", x_bsd, y));
+
+    for (what, x_bsd, y) in zeros {
+        let padded = y.clone().mask_fill(real_bsd.clone(), 0.0).abs().max().into_scalar::<f32>();
+        assert_eq!(padded, 0.0, "{what}: the padded outputs");
+        let grads = (y * randn([BATCH, s, D_MODEL], &device)).sum().backward();
+        let grad = x_bsd.grad(&grads).expect("the input gets a gradient");
+        let padded = grad.mask_fill(real_bsd.clone(), 0.0).abs().max().into_scalar::<f32>();
+        assert_eq!(padded, 0.0, "{what}: the gradients of the padded inputs");
+    }
+}
+
+/// The fast path with no sliding window has the shape assert. A forward of
+/// more tokens than the attention capacity panics on the host, although no
+/// query reads the KV cache.
+#[test]
+#[should_panic(expected = "the window of the call has 5 tokens, more than the attention capacity 4 of the KV cache")]
+fn a_window_above_the_attention_capacity_panics_on_the_fast_path() {
+    let device = test_device();
+    let block = causal(4, None).init(&device);
+    let _ = block.forward(randn([1, 5, D_MODEL], &device), None, fast_path(), None);
+}
+
+/// The fast path with no sliding window has the counter assert. In a debug
+/// build, a forward panics on the host when it writes more pairs than the
+/// attention capacity.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a row writes up to 5 pairs, more than the attention capacity 4")]
+fn a_forward_that_overflows_panics_on_the_fast_path_in_a_debug_build() {
+    let device = test_device();
+    let block = causal(4, None).init(&device);
+    let (_, cache) = block.forward(randn([1, 2, D_MODEL], &device), None, fast_path(), None);
+    let _ = block.forward(randn([1, 3, D_MODEL], &device), Some(cache), fast_path(), None);
+}
+
+/// On the fast path, each forward of [`forwards_at_the_limit_give_nan`] gives
+/// NaN.
+#[test]
+fn a_counter_at_the_limit_gives_nan_on_the_fast_path() {
+    forwards_at_the_limit_give_nan(fast_path(), &test_device());
 }

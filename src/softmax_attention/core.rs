@@ -19,10 +19,37 @@ use burn::tensor::ops::AttentionModuleOptions;
 /// NaN when `start_b` or `kv_count_b` reaches it.
 const COUNTER_LIMIT: f32 = 16_777_216.0;
 
-/// The options of a softmax attention call. It has no field yet. Each caller
-/// builds it with `SoftmaxAttentionOptions::default()`.
-#[derive(Clone, Debug, Default)]
-pub struct SoftmaxAttentionOptions {}
+/// The options of a softmax attention call. The default is the general path,
+/// which reads the KV cache. The module header of [`crate::softmax_attention`]
+/// gives the two paths.
+#[derive(Config, Debug)]
+pub struct SoftmaxAttentionOptions {
+    /// Whether the attention call reads the KV cache.
+    ///
+    /// - `true` (the default) selects the general path. Each query reads the
+    ///   `c` slots of the KV cache and the `s` pairs of the window. A call
+    ///   costs `s × (c + s)` scores.
+    /// - `false` selects the fast path. Each query reads only the `s` pairs of
+    ///   the window. A call costs `s × s` scores.
+    ///
+    /// From an empty KV cache, the two paths agree in the outputs, in the
+    /// cache and in the gradients. The rotary state can be at any position.
+    /// From a warm cache, the fast path cuts the attention context on
+    /// purpose: no query reads a pair of an earlier call.
+    ///
+    /// The fast path still writes its pairs into the KV cache. It moves both
+    /// counters and the rotary table by `len_b`, and each overflow rule holds.
+    #[config(default = true)]
+    pub read_kv_cache: bool,
+}
+
+/// `Self::new()`, the general path. A derived `Default` would give `false`
+/// to `read_kv_cache`, and so select the fast path.
+impl Default for SoftmaxAttentionOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// The part that both softmax attention blocks share: the four projections
 /// `query`, `key`, `value` and `output`, each `d_model → d_model`, and the
@@ -94,8 +121,9 @@ impl SoftmaxAttentionCore {
     /// - `pad_bs`: `[batch, s]`, `true` at padding (right padding)
     /// - output: `[batch, s, d_model]`
     ///
-    /// In the names, `C` is `c + s` (the keys of a call), and `L` is `l + s`
-    /// (the rows of the table before its shift).
+    /// In the names, `K` is the count of keys of the attention call (`c + s`
+    /// on the general path, `s` on the fast path). `L` is `l + s` (the rows of
+    /// the table before its shift).
     #[allow(non_snake_case)]
     pub(crate) fn forward(
         &self,
@@ -106,7 +134,7 @@ impl SoftmaxAttentionCore {
         kind: MaskKind,
         check_counter: bool,
     ) -> (Tensor<3>, SoftmaxAttentionCache) {
-        let SoftmaxAttentionOptions {} = options;
+        let SoftmaxAttentionOptions { read_kv_cache } = options;
         self.check_spec();
         let spec = &self.spec;
         let [batch, s, d_model] = x_bsd.dims();
@@ -185,21 +213,40 @@ impl SoftmaxAttentionCore {
         let q_bhsd = rotate(q_bhsd, rows_bsw2.clone());
         let k_bhsd = rotate(k_bhsd, rows_bsw2);
 
-        // The mask, `true` where a query does not read a pair.
+        // The keys and the values of the attention call. `K` is their count:
+        // `c + s` on the general path, `s` on the fast path.
+        let (keys_bhKd, values_bhKd) = match read_kv_cache {
+            true => (
+                Tensor::cat(vec![cache.k_bhcd.clone(), k_bhsd.clone()], 2),
+                Tensor::cat(vec![cache.v_bhcd.clone(), v_bhsd.clone()], 2),
+            ),
+            false => (k_bhsd.clone(), v_bhsd.clone()),
+        };
+        let keys = keys_bhKd.dims()[2];
+
+        // The mask, `true` where a query does not read a pair. `none_bs1` is
+        // `true` where a query has no readable pair.
         let n_b = kv_count_b.int();
         let len_int_b = len_b.clone().int();
-        let hidden_bsC = hidden_pairs(n_b.clone(), len_int_b.clone(), s, c, kind, &plain);
-        let keys = c + s;
-        let none_bs1 = hidden_bsC.clone().all_dim(2);
-        let hidden_bsC = hidden_bsC.bool_and(none_bs1.clone().bool_not().expand([batch, s, keys]));
-        let hidden_bhsk = hidden_bsC.unsqueeze_dim::<4>(1).repeat_dim(1, h);
+        let (mask, is_causal) = match unmasked_call(read_kv_cache, kind, s, pad_bs.is_some()) {
+            Some(is_causal) => (None, is_causal),
+            None => {
+                let slots = read_kv_cache.then_some(c);
+                let hidden_bsK = hidden_pairs(n_b.clone(), len_int_b.clone(), s, slots, kind, &plain);
+                let none_bs1 = hidden_bsK.clone().all_dim(2);
+                let hidden_bsK = hidden_bsK.bool_and(none_bs1.clone().bool_not().expand([batch, s, keys]));
+                let hidden_bhsK = hidden_bsK.unsqueeze_dim::<4>(1).repeat_dim(1, h);
+                (Some((hidden_bhsK, none_bs1)), false)
+            }
+        };
+        let (hidden_bhsK, none_bs1) = mask.unzip();
 
-        let keys_bhCd = Tensor::cat(vec![cache.k_bhcd.clone(), k_bhsd.clone()], 2);
-        let values_bhCd = Tensor::cat(vec![cache.v_bhcd.clone(), v_bhsd.clone()], 2);
-        let options = AttentionModuleOptions { scale: spec.scale, softcap: spec.softcap, is_causal: false };
-        let context_bhsd = attention(q_bhsd, keys_bhCd, values_bhCd, Some(hidden_bhsk), None, options);
-        let none_bhsd = none_bs1.unsqueeze_dim::<4>(1).expand([batch, h, s, head_dim]);
-        let context_bhsd = context_bhsd.mask_fill(none_bhsd, 0.0);
+        let options = AttentionModuleOptions { scale: spec.scale, softcap: spec.softcap, is_causal };
+        let context_bhsd = attention(q_bhsd, keys_bhKd, values_bhKd, hidden_bhsK, None, options);
+        let context_bhsd = match none_bs1 {
+            Some(none_bs1) => context_bhsd.mask_fill(none_bs1.unsqueeze_dim::<4>(1).expand([batch, h, s, head_dim]), 0.0),
+            None => context_bhsd,
+        };
         let context_bsd = context_bhsd.swap_dims(1, 2).reshape([batch, s, d_model]);
         let y_bsd = self.output.forward(context_bsd);
         let y_bsd = match &pad_bs {
@@ -276,9 +323,38 @@ fn rotate(x_bhsd: Tensor<4>, rows_bsw2: Tensor<4>) -> Tensor<4> {
     }
 }
 
-/// The mask of a call before the rule of no readable pair: `[batch, s, c + s]`,
-/// `true` where query `t` does not read key `k`. The keys are the `c` slots of
-/// the KV cache, then the `s` pairs of the window.
+/// The arguments of an attention call with no mask, or `None` when the call
+/// needs a mask. `Some(is_causal)` gives the `is_causal` of that call.
+///
+/// The general path always needs a mask. On the fast path, a call needs no
+/// mask in these cases:
+///
+/// - With the causal mask and with no sliding window, or with `s ≤ window`:
+///   `Some(true)`. Query `t` then reads each pair up to `t`, which
+///   `is_causal` gives. The padding is on the right, so a real query reads no
+///   padded key. Each query reads its own pair, so the rule of no readable
+///   pair does not apply.
+/// - Without the causal mask and with no padding: `Some(false)`. Each query
+///   reads each pair of the window.
+///
+/// `padded` is `true` when the call has a padding mask.
+fn unmasked_call(read_kv_cache: bool, kind: MaskKind, s: usize, padded: bool) -> Option<bool> {
+    if read_kv_cache {
+        return None;
+    }
+    match kind {
+        MaskKind { causal: true, sliding_window: None } => Some(true),
+        MaskKind { causal: true, sliding_window: Some(window) } if s <= window => Some(true),
+        MaskKind { causal: false, sliding_window: None } if !padded => Some(false),
+        _ => None,
+    }
+}
+
+/// The mask of a call before the rule of no readable pair: `[batch, s, K]`,
+/// `true` where query `t` does not read key `k`. With `slots = Some(c)`, the
+/// keys are the `c` slots of the KV cache, then the `s` pairs of the window,
+/// and `K` is `c + s`. With `slots = None`, the keys are only the `s` pairs of
+/// the window, and `K` is `s`.
 ///
 /// - Slot `j` holds pair `p = n − 1 − ((n − 1 − j) mod c)`. It is empty when
 ///   `p < 0`.
@@ -287,35 +363,47 @@ fn rotate(x_bhsd: Tensor<4>, rows_bsw2: Tensor<4>) -> Tensor<4> {
 /// - With a sliding window, query `t` reads only the pairs above
 ///   `n + t − window`.
 /// - A padded query reads no pair.
-///
-/// In the names, `C` is `c + s`.
 #[allow(non_snake_case)]
-fn hidden_pairs(n_b: Tensor<1, Int>, len_b: Tensor<1, Int>, s: usize, c: usize, kind: MaskKind, plain: &Device) -> Tensor<3, Bool> {
+fn hidden_pairs(
+    n_b: Tensor<1, Int>,
+    len_b: Tensor<1, Int>,
+    s: usize,
+    slots: Option<usize>,
+    kind: MaskKind,
+    plain: &Device,
+) -> Tensor<3, Bool> {
     let [batch] = n_b.dims();
-    let keys = c + s;
     let n_b1 = n_b.unsqueeze_dim::<2>(1);
     let len_b1 = len_b.unsqueeze_dim::<2>(1);
-    let j_bc = Tensor::<1, Int>::arange(0..c as i64, plain).unsqueeze_dim::<2>(0).expand([batch, c]);
-    let last_bc = n_b1.clone().sub_scalar(1).expand([batch, c]);
-    let slot_pair_bc = last_bc.clone() - (last_bc - j_bc).remainder_scalar(c as i64);
     let u_bs = Tensor::<1, Int>::arange(0..s as i64, plain).unsqueeze_dim::<2>(0).expand([batch, s]);
-    let window_pair_bs = n_b1.expand([batch, s]) + u_bs.clone();
-    let real_slot_bc = slot_pair_bc.clone().greater_equal_elem(0);
+    let window_pair_bs = n_b1.clone().expand([batch, s]) + u_bs.clone();
     let real_token_bs = u_bs.lower(len_b1.expand([batch, s]));
 
-    let key_pair_bC = Tensor::cat(vec![slot_pair_bc, window_pair_bs.clone()], 1);
-    let real_key_bC = Tensor::cat(vec![real_slot_bc, real_token_bs.clone()], 1);
-    let key_pair_bsC = key_pair_bC.unsqueeze_dim::<3>(1).expand([batch, s, keys]);
-    let query_pair_bsC = window_pair_bs.unsqueeze_dim::<3>(2).expand([batch, s, keys]);
-    let mut read_bsC = real_key_bC
+    let (key_pair_bK, real_key_bK) = match slots {
+        Some(c) => {
+            let j_bc = Tensor::<1, Int>::arange(0..c as i64, plain).unsqueeze_dim::<2>(0).expand([batch, c]);
+            let last_bc = n_b1.sub_scalar(1).expand([batch, c]);
+            let slot_pair_bc = last_bc.clone() - (last_bc - j_bc).remainder_scalar(c as i64);
+            let real_slot_bc = slot_pair_bc.clone().greater_equal_elem(0);
+            (
+                Tensor::cat(vec![slot_pair_bc, window_pair_bs.clone()], 1),
+                Tensor::cat(vec![real_slot_bc, real_token_bs.clone()], 1),
+            )
+        }
+        None => (window_pair_bs.clone(), real_token_bs.clone()),
+    };
+    let keys = key_pair_bK.dims()[1];
+    let key_pair_bsK = key_pair_bK.unsqueeze_dim::<3>(1).expand([batch, s, keys]);
+    let query_pair_bsK = window_pair_bs.unsqueeze_dim::<3>(2).expand([batch, s, keys]);
+    let mut read_bsK = real_key_bK
         .unsqueeze_dim::<3>(1)
         .expand([batch, s, keys])
         .bool_and(real_token_bs.unsqueeze_dim::<3>(2).expand([batch, s, keys]));
     if kind.causal {
-        read_bsC = read_bsC.bool_and(key_pair_bsC.clone().lower_equal(query_pair_bsC.clone()));
+        read_bsK = read_bsK.bool_and(key_pair_bsK.clone().lower_equal(query_pair_bsK.clone()));
     }
     if let Some(window) = kind.sliding_window {
-        read_bsC = read_bsC.bool_and(key_pair_bsC.greater(query_pair_bsC.sub_scalar(window as i64)));
+        read_bsK = read_bsK.bool_and(key_pair_bsK.greater(query_pair_bsK.sub_scalar(window as i64)));
     }
-    read_bsC.bool_not()
+    read_bsK.bool_not()
 }

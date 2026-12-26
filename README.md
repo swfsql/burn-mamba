@@ -79,7 +79,11 @@ each kind buys.
 - **Softmax attention**: a causal block (with an optional sliding window) and
   a block without the causal mask. They use the rotary position embedding of
   Burn and a KV cache of a fixed attention capacity, and they plug into the
-  same containers. They are not arms of `MambaBlock`.
+  same containers. They are not arms of `MambaBlock`. The general path (the
+  default) reads the KV cache, and a window of `s` tokens with the attention
+  capacity `c` costs `s × (c + s)` scores. The fast path
+  (`read_kv_cache = false`) reads only the pairs of the window, and costs
+  `s × s` scores. From an empty KV cache, the two paths agree.
 - **Backend-agnostic**: pure Burn tensor ops, no custom kernels, so it runs
   unchanged on every backend.
 - **Two execution modes**: a parallel `forward()` and a recurrent `step()`
