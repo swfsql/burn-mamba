@@ -29,8 +29,7 @@ it? Which computations of goombalab differ from ours?
 ## Answer
 
 Full note: `.scratch/hnet-1stage-l/research/01-goombalab-module-map.md` on the
-throwaway branch `research/goombalab-module-map` (commit `4db545f0`, not
-pushed).
+throwaway branch `research/goombalab-module-map` (commit `4db545f0`).
 
 - **Checkpoint.** 214 tensors, all F32, 679.4M parameters. The header and the
   tensor bytes give the file size, so the list is complete. 8 Mamba-2 layers

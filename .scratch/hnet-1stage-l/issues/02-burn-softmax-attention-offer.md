@@ -26,8 +26,8 @@ softmax attention block? What do they not give?
 ## Answer
 
 Full note: `.scratch/hnet-1stage-l/research/02-burn-softmax-attention-offer.md`
-on the throwaway branch `research/burn-softmax-attention` (commit `b1c025bc`,
-not pushed). It comes from the source only. Nothing was built or run. The local
+on the throwaway branch `research/burn-softmax-attention` (commit `b1c025bc`).
+It comes from the source only. Nothing was built or run. The local
 Burn checkout (v0.22.1) matches the pin. The local cubecl and cubek checkouts do
 not match, so the note cites cubek-attention 0.3.1 from the cargo registry.
 

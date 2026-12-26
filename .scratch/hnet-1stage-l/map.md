@@ -89,9 +89,10 @@ gates, like the other examples do:
   copy of Burn's rotary state, with two counters (ADR-0015). `zero_cache`
   becomes `fresh_cache` in both repos.
 
-  A `read_kv_cache` option gives a fast path for training. Padding is a no-op,
-  and a query with no readable pair outputs 0. Overflow poisons the row with
-  NaN and fails an assert. The blocks refuse a gradient horizon for now.
+  A `read_kv_cache` option gives a fast path for training. From an empty KV
+  cache, it always equals the general path. Padding is a no-op, and a query
+  with no readable pair outputs 0. Overflow poisons the row with NaN and fails
+  an assert. The blocks refuse a gradient horizon for now.
 - [Load probe for the 2.72 GB checkpoint](issues/05-load-probe.md): the f32
   file loads natively in 11.2 s, with 2.70 GiB of anon memory and a peak RSS
   of 4.80 GiB, against the 10 GiB cap. The file is now in the hub cache of
@@ -113,6 +114,11 @@ gates, like the other examples do:
   position per row (22 × 2 × 1536 × 4 B). After the f32 load, about 7 GiB of
   the cap is free ([load probe](issues/05-load-probe.md)). That is at most
   about 27k positions for one row, before the activations.
+
+  Each call, also a step, copies the whole rotary table of each layer. So
+  burn-mamba-example sets `default_max_window` to its longest forward window,
+  not to the attention capacity
+  ([ticket 04](issues/04-softmax-attention-block-contracts.md)).
 - **Load in f16 or bf16.** The f32 load fits on the CPU, so the destination
   does not need it. The checkpoint is F32 only. f16 or bf16 can still matter
   for a GPU backend with small VRAM, or to halve the KV caches of the main

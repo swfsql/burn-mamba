@@ -61,10 +61,12 @@ Still open here:
   or "without the causal mask".
 - **No duplication.** A shared concrete part, not a generic wrapper:
   - `SoftmaxAttentionSettings` (a `Config`) holds every shared field.
-  - `SoftmaxAttentionCore` (a `Module`) holds the four `Linear`s, the `inv_freq`
-    constant and the two defaults. Its methods are the shared logic:
-    projections, the rotary table and its shift, the KV write, the rule for a
-    query with no readable pair, and the attention call.
+  - `SoftmaxAttentionCore` (a `Module`) holds the four `Linear`s and scalar
+    settings. These include `rotary_theta`, `rotary_width`,
+    `default_max_window` and `default_attention_capacity`. It has no plain
+    `Tensor` field (see Cache). Its methods are the shared logic: projections,
+    the rotary table and its shift, the KV write, the rule for a query with no
+    readable pair, and the attention call.
   - `CausalSoftmaxAttentionConfig { attention, sliding_window }` and
     `SoftmaxAttentionConfig { attention }`. Each block is `{ core }`, and the
     causal block also has its sliding window. The record paths are
@@ -115,14 +117,39 @@ both blocks has two parts:
   count `len_b`: a `gather` at `j + len_b` over `cat(table, s new rows)`. The
   new rows are computed as Burn's `compute_rotary_frequencies` computes them.
   So one step computes one row, as Burn's `shift` does.
+
+  The shift copies all `L` rows on each call, also in a step. In f32, that is
+  `L × w × 2 × 4` bytes for each row of the batch in each block. So set
+  `default_max_window` to the longest forward window `s` that the caller uses,
+  not to the attention capacity.
 - **Two counters.** `start_b` and `kv_count_b` are equal in normal use, but
   a caller can move each one alone. For example, a caller can continue at a
   RoPE position with an empty KV cache.
-- **`inv_freq`** is a constant tensor on the core: it is built from the config,
-  it is not in the record, and `valid()` moves it. It is not
-  `#[module(skip)]`: the cut would not move such a tensor. `fresh_cache`
-  copies it into each row of the cache. Equal starts with the default
-  frequencies give the same f32 arithmetic as Burn.
+- **No rotary tensor on the core.** `fresh_cache` computes `inv_freq_bi` and
+  `rope_blw2` from `rotary_theta` and `rotary_width`. Equal starts with the
+  default frequencies give the same f32 arithmetic as Burn.
+
+  A plain `Tensor` field on the core is a trap (§9.3 of
+  `../burn-stack/docs/burn/autodiff-semantics.md`). `Module::map` skips it, so
+  a mapper that casts the parameters leaves its dtype. `Module::train` lifts it
+  with `from_inner`, which gives a plain tensor the `Disabled` checkpointing
+  strategy. An op that mixes it with a `Balanced` `q` or `k` then panics.
+- **Autodiff of the rotary state.** `fresh_cache` creates `inv_freq_bi`,
+  `rope_blw2` and the two counters on `device.without_autodiff()`. A plain
+  tensor is a constant in an op with an autodiff tensor of any strategy (§6 of
+  the same document). So it cannot cause a strategy mismatch, and the shift
+  registers no graph step.
+
+  `cache_from_inner` and `cache_detach` lift every tensor of a cache onto one
+  device. So each call takes these four tensors through `without_autodiff()`
+  before it uses them, and it returns them plain. The traversal visits `k_bhcd`
+  first, because `cache_detach` lifts the cache onto the device of the first
+  tensor. A plain first tensor would leave `k` and `v` off autodiff.
+- **Dtype of the rotary state.** `fresh_cache` creates the same four tensors in
+  f32, for any default dtype of the device. f16 is exact only up to 2048, so it
+  cannot hold the counters. The block casts the `s` table rows that it uses to
+  the dtype of `q` and `k` before the rotation. Burn panics on an op with two
+  dtypes.
 - **The sizes live in the cache.** `c` is the slot axis of `k`, and `L` is the
   row axis of the table. Each call reads them from the cache.
   `default_attention_capacity` and `default_max_window` on the block serve
@@ -159,17 +186,39 @@ shape of the cache.
   `t = len_b − 1 − ((kv_count_b + len_b − 1 − j) mod c)` when `t ≥ 0`, else it
   keeps its pair. This is correct also when a window wraps the ring. The cost
   is `s × (c + s)` scores.
+
+  `mod c` is the Euclidean modulo: its result is in `[0, c − 1]`, also for a
+  negative operand. Burn's `remainder_scalar` gives it on an int tensor. The
+  truncated `%` of Rust does not, and it would write to wrong slots. The block
+  clamps `t` to `[0, s − 1]` before the `gather`, because a slot that keeps its
+  pair has `t < 0`, which is out of range. Then `mask_where` on the unclamped
+  `t ≥ 0` selects the new pair or the old pair.
 - **Fast path** (`read_kv_cache = false`): each query reads only the pairs of
-  the window: `attention(q, k, v, None, None, is_causal)` (with `is_causal` on
-  the causal type only), with no mask. The cost is `s × s`, and on cubecl at
-  inference it can reach the flash kernel.
+  the window. The attention call has no `c` axis, so the cost is always
+  `s × s`. The arguments depend on the block and on its input:
+
+  | block | input | mask | `is_causal` |
+  |---|---|---|---|
+  | causal | no sliding window, or `s ≤ w`, with any `pad` | `None` | `true` |
+  | causal | sliding window with `s > w`, with any `pad` | `[b, h, s, s]`: causal mask and sliding window | `false` |
+  | no causal mask | `pad = None` | `None` | `false` |
+  | no causal mask | `pad = Some(...)` | `[b, h, s, s]`: hides the padded keys | `false` |
+
+  Under the causal mask, a real query reads only to its left, and right padding
+  is never there. So that mask does not need the padding. With no causal mask, a
+  real query would read the padded keys on its right, so the mask hides them. A
+  row with `len_b = 0` then has no readable pair, and the rule below applies. On
+  cubecl at inference, a call with no mask can reach the flash kernel.
+
+  From an empty KV cache, the fast path always equals the general path. From a
+  warm cache, it deliberately cuts the attention context. It is the training
+  path when each window starts from a fresh cache, as goombalab trains. The
+  contracts run with `true`.
 
   It still writes its pairs into the KV cache, and it advances both counters
-  and the rotary table. So it gives a defined result for any cache. From an
-  empty KV cache, it equals the general path. From a warm cache, it
-  deliberately cuts the attention context. It is the training path when each
-  window starts from a fresh cache, as goombalab trains. The contracts run
-  with `true`.
+  and the rotary table. So it gives a defined result for any cache, and the
+  overflow rules below still apply to it. With no sliding window, a training
+  window of `s` tokens needs `c ≥ s`, although no query reads the KV cache.
 - **Step** = `block_forward` on one token with `pad = None`. So one code path
   gives "the forward equals the step unrolled", up to the order of summation.
 - **Rotation**: window token `t` uses table row `t`. This is a static
@@ -182,16 +231,29 @@ shape of the cache.
   reads no pair, and its output is 0, the sum over no pairs. A padded pair is
   never read and never written. Both counters and the table advance only by
   `len_b`. So a padded input gets a gradient of exactly 0.
-- **No readable pair.** A softmax over a row of all −∞ is NaN, and a
-  `mask_where` after the op still lets `NaN × 0` into the backward. So on the
-  rows where `mask.all(-1)` holds, the block un-hides the mask before the op,
-  and it sets their output to 0 after it. The incoming gradient on those rows
-  is then exactly 0. Under the causal mask, only padded positions reach this
-  rule. The fast path also sets the outputs of padded positions to 0.
+- **No readable pair.** On the rows where `mask.all(-1)` holds, the block
+  un-hides the mask before the op, and it sets their output to 0 after it. The
+  incoming gradient on those rows is then exactly 0. Under the causal mask, only
+  padded positions reach this rule. The fast path also sets the outputs of
+  padded positions to 0.
+
+  The rule makes the result independent of the backend. The docs of
+  `module::attention` do not define the output of a row with every pair hidden.
+  Burn 0.22.1 gives 0 in the forward of `attention_fallback`, which clamps the
+  sum of the softmax to `min_positive`, and in burn-flex, which skips the row.
+  The tch backend calls the attention op of torch instead.
+
+  The backward of the fallback is finite only because of its clamps. For the
+  clamped sum, `Div::backward` of burn-autodiff divides by `sum²`, which
+  underflows to 0 in f32, f16 and bf16, so it gives NaN. The backward of the
+  clamp then sets that gradient to 0. The rule does not rely on this order of
+  ops inside Burn.
 
 ### Overflow (no sliding window)
 
-A full KV cache has no correct result, so it is an error:
+A full KV cache has no correct result, so it is an error. The fast path writes
+into the KV cache and advances both counters, so each rule here also holds with
+`read_kv_cache = false`:
 
 - The forward and the step always poison the outputs of the overflowing rows
   with NaN (and also at `start_b` or `kv_count_b ≥ 2²⁴`, where f32 stops
@@ -227,12 +289,20 @@ A full KV cache has no correct result, so it is an error:
 - **Reduction to Burn**: equal starts give `RotaryEncoding::apply` after
   `shift`.
 - **The fast path** equals the general path from an empty KV cache (outputs,
-  caches, gradients).
+  caches, gradients), in these cases:
+  1. Causal, with no sliding window, with and without right padding.
+  2. Causal, with a sliding window and `s > w`, with and without right padding.
+  3. With no causal mask and with right padding (`pad = Some(...)`). One row has
+     `len_b = 0`.
+- **The rotary state** stays plain and f32. On a device with autodiff and
+  gradient checkpointing (`Balanced`), a forward, a `cache_detach` and one more
+  forward do not panic, and `k` and `v` keep the strategy.
 - **Padding**, in `src/padding/tests.rs`, for all four families: the outputs
   at real positions, every cache field, and the gradients of the parameters,
   of the input and of the incoming cache equal those of each row alone. For
   softmax attention, also: the padded inputs get a gradient of exactly 0, and
   the padded outputs are exactly 0.
 - **No readable pair**: the output is 0, and the gradients are finite.
-- **Overflow**: the shape assert, the debug assert and the NaN poison.
+- **Overflow**: the shape assert, the debug assert and the NaN poison, with
+  `read_kv_cache` `true` and `false`.
 - burn-mamba-example: one test of the Wq/Wk permutation (ticket 03).

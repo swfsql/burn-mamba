@@ -118,5 +118,6 @@ the home, and ADR-0014 records the rule for each shim over Burn.
   **Attention capacity**.
 - burn-stack `GLOSSARY.md`: **Softmax attention** has no direction. **Cache**
   no longer avoids "KV cache".
-- `docs/source-terms.md`: `window_size`, `rotary_emb_*`, `max_seqlen`, `MHA`,
-  the `T` of `arch_layout` and `d_intermediate`.
+- `docs/source-terms.md`: `window_size`, `rotary_emb_*`, `max_seqlen`, `MHA` and
+  the `T` of `arch_layout`. `d_intermediate` already has an entry there
+  (**Feed-forward**), and `GatedMlpConfig` of burn-stack uses the same name.
