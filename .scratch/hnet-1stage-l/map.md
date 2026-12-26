@@ -130,7 +130,7 @@ gates, like the other examples do:
 
   Each call, also a step, copies the whole rotary table of each layer
   ([ticket 04](issues/04-softmax-attention-block-contracts.md)). At 400
-  positions, the tables of the main stack take only about 1.61 MiB. So the
+  positions, the tables of the main stack take only about 3.22 MiB. So the
   example sets `default_max_window` to the attention capacity, which removes a
   second limit. With a very large attention capacity, a caller must size
   `default_max_window` to its longest forward window instead.

@@ -101,7 +101,7 @@ These two tickets are separate, and they come before any H-Net work:
 | `default_max_window` | 400 |
 
 - **Memory in f32.** The KV caches of the main stack take about 103 MiB. The
-  rotary tables take about 1.61 MiB.
+  rotary tables take about 3.22 MiB.
 - **One limit.** Ticket 04 says to size `default_max_window` to the longest
   forward window, because each call copies the table. At 400 positions this
   copy is small, so both settings are 400 and there is no second limit.
