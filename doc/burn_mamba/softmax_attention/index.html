@@ -1,0 +1,127 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Softmax attention: a causal block and a block without the causal mask, with the rotary position embedding of Burn."><title>burn_mamba::softmax_attention - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-84fdf7ee.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="burn_mamba" data-themes="" data-resource-suffix="" data-rustdoc-version="1.103.0-nightly (6f5af70d5 2026-12-25)" data-channel="nightly" data-search-js="search-cb405593.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-b6a7e907.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../static.files/main-78d45f05.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module softmax_attention</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../burn_mamba/index.html">burn_<wbr>mamba</a><span class="version">0.100.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module softmax_<wbr>attention</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#softmax-attention" title="Softmax attention">Softmax attention</a><ul><li><a href="#symbols" title="Symbols">Symbols</a></li><li><a href="#a-call" title="A call">A call</a></li><li><a href="#the-two-paths" title="The two paths">The two paths</a></li><li><a href="#overflow" title="Overflow">Overflow</a></li></ul></li></ul><h3><a href="#modules">Module Items</a></h3><ul class="block"><li><a href="#modules" title="Modules">Modules</a></li></ul></section><div id="rustdoc-modnav"><h2 class="in-crate"><a href="../index.html">In crate burn_<wbr>mamba</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">burn_mamba</a></div><h1>Module <span>softmax_<wbr>attention</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/burn_mamba/softmax_attention/mod.rs.html#1-147">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Softmax attention: a causal block and a block without the causal mask,
+with the rotary position embedding of Burn.</p>
+<h2 id="softmax-attention"><a class="doc-anchor" href="#softmax-attention">§</a>Softmax attention</h2>
+<p>The softmax attention family (ADR-0013). It is not a Mamba family, and it
+is not an arm of <code>MambaBlock</code>. Two blocks share one core, one cache and one
+options type:</p>
+<ul>
+<li><a href="causal/struct.CausalSoftmaxAttention.html" title="struct burn_mamba::softmax_attention::causal::CausalSoftmaxAttention"><code>CausalSoftmaxAttention</code></a> has the causal
+mask, a step and an optional sliding window. It implements <code>Block</code> and
+<code>CausalBlock</code> of burn-stack.</li>
+<li><a href="softmax_attention/struct.SoftmaxAttention.html" title="struct burn_mamba::softmax_attention::softmax_attention::SoftmaxAttention"><code>SoftmaxAttention</code></a> has no causal
+mask, no step and no sliding window. It implements only <code>Block</code>.</li>
+</ul>
+<p>The defaults are those of Burn (ADR-0014): the settings follow
+<code>MultiHeadAttentionConfig</code>, and the rotary position embedding is that of
+<code>RotaryEncoding</code>. The family uses only portable tensor ops of Burn
+(ADR-0001), and <code>module::attention</code> gives the scores.</p>
+<h3 id="symbols"><a class="doc-anchor" href="#symbols">§</a>Symbols</h3><div class="table"><table><thead><tr><th>Symbol</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>s</code></td><td>the token count of the window of a call</td></tr>
+<tr><td><code>c</code></td><td>the attention capacity: the slots of the KV cache</td></tr>
+<tr><td><code>w</code></td><td>the rotary width. It never means the sliding window.</td></tr>
+<tr><td><code>window</code></td><td>the size of the sliding window</td></tr>
+<tr><td><code>L</code></td><td>the row count of the rotary table</td></tr>
+<tr><td><code>len_b</code></td><td>the count of real tokens of each row</td></tr>
+<tr><td><code>n</code></td><td><code>kv_count_b</code> before the call</td></tr>
+</tbody></table>
+</div><h3 id="a-call"><a class="doc-anchor" href="#a-call">§</a>A call</h3>
+<p>A call reads <code>c</code> and <code>L</code> from the shapes of its cache. The two defaults of
+the settings serve only <code>fresh_cache</code>.</p>
+<ol>
+<li><strong>Rotation.</strong> Window token <code>t</code> uses row <code>t</code> of the rotary table. The
+block turns the first <code>w</code> dims of each head of <code>q</code> and <code>k</code>, in adjacent
+pairs, as <code>RotaryEncoding::apply</code> does. <code>v</code> does not turn. The block
+casts the table rows to the dtype of <code>q</code> and <code>k</code>.</li>
+<li><strong>Keys and values.</strong> On the general path, the attention call reads the
+<code>c</code> slots of the incoming KV cache, followed by the <code>s</code> pairs of the
+window. On the fast path, it reads only the <code>s</code> pairs of the window (see
+“The two paths”).</li>
+<li><strong>Mask.</strong> On the general path, one bool mask of the full shape
+<code>[b, h, s, c + s]</code> holds the fill, the causal mask, the sliding window
+and the padding. On the fast path, the mask has the shape
+<code>[b, h, s, s]</code>, or the call has no mask. <code>true</code> means hidden. The mask
+is not a broadcast, because a broadcast mask hits the open cubecl bug
+#4778.
+<ul>
+<li>Slot <code>j</code> holds pair <code>p = n − 1 − ((n − 1 − j) mod c)</code>. It is empty
+when <code>p &lt; 0</code>.</li>
+<li>Window token <code>u</code> is pair <code>n + u</code>. With the causal mask, query <code>t</code> reads
+it only when <code>u ≤ t</code>.</li>
+<li>With a sliding window, query <code>t</code> reads only the pairs above
+<code>n + t − window</code>. The current token is one of these <code>window</code> pairs.</li>
+<li>A padded key is hidden from each query, and a padded query reads no
+pair.</li>
+</ul>
+</li>
+<li><strong>No readable pair.</strong> The docs of <code>module::attention</code> do not define a
+query with each pair hidden. So where <code>mask.all_dim(-1)</code> holds, the
+block un-hides the whole row of the mask before the op. After the op, it
+sets the output of that query to 0. So its gradient is exactly 0 on each
+backend. A call with no mask has a readable pair for each query.</li>
+<li><strong>Padding.</strong> The block sets the padded outputs to 0 after the <code>output</code>
+projection. A zero before that projection is not sufficient, because
+<code>output_bias</code> adds a value.</li>
+<li><strong>KV write.</strong> Pair <code>p</code> goes to slot <code>p mod c</code>, and no other pair moves.
+Slot <code>j</code> takes window token <code>t = len_b − 1 − ((n + len_b − 1 − j) mod c)</code>
+when <code>t ≥ 0</code>. If not, it keeps its pair. <code>mod</code> is the Euclidean modulo
+(<code>remainder_scalar</code> on an int tensor). The <code>%</code> of Rust truncates, and it
+gives wrong slots.</li>
+<li><strong>Shift.</strong> <code>start_b</code> and <code>kv_count_b</code> each increase by <code>len_b</code>. The new
+table is a <code>gather</code> at <code>j + len_b</code> over the old table followed by <code>s</code>
+new rows, the positions <code>start_b + L</code> to <code>start_b + L + s − 1</code>.</li>
+</ol>
+<p>The step is the forward on one token, with the default options and no
+padding. So one code path serves both.</p>
+<h3 id="the-two-paths"><a class="doc-anchor" href="#the-two-paths">§</a>The two paths</h3>
+<p><a href="core/struct.SoftmaxAttentionOptions.html#structfield.read_kv_cache" title="field burn_mamba::softmax_attention::core::SoftmaxAttentionOptions::read_kv_cache"><code>SoftmaxAttentionOptions::read_kv_cache</code></a>
+selects the path. The two paths differ only in the keys, the values, the
+mask and <code>is_causal</code> of the attention call. They share each other step of
+a call, and the overflow rules.</p>
+<ul>
+<li><strong>General path</strong> (<code>read_kv_cache = true</code>, the default). The keys are the
+<code>c</code> slots of the KV cache and the <code>s</code> pairs of the window. A call costs
+<code>s × (c + s)</code> scores. The mask has the full shape <code>[b, h, s, c + s]</code>,
+and <code>is_causal</code> is <code>false</code>.</li>
+<li><strong>Fast path</strong> (<code>read_kv_cache = false</code>). The keys are only the <code>s</code> pairs
+of the window, so the call has no axis of size <code>c</code>. A call costs <code>s × s</code>
+scores. The arguments of the call are:</li>
+</ul>
+<div class="table"><table><thead><tr><th>Block</th><th>Input</th><th>Mask</th><th><code>is_causal</code></th></tr></thead><tbody>
+<tr><td><code>CausalSoftmaxAttention</code></td><td>no sliding window, or <code>s ≤ window</code>, with any padding</td><td><code>None</code></td><td><code>true</code></td></tr>
+<tr><td><code>CausalSoftmaxAttention</code></td><td>a sliding window with <code>s &gt; window</code>, with any padding</td><td><code>[b, h, s, s]</code>: the causal mask and the sliding window</td><td><code>false</code></td></tr>
+<tr><td><code>SoftmaxAttention</code></td><td>no padding</td><td><code>None</code></td><td><code>false</code></td></tr>
+<tr><td><code>SoftmaxAttention</code></td><td>padding</td><td><code>[b, h, s, s]</code>: hides the padded keys</td><td><code>false</code></td></tr>
+</tbody></table>
+</div>
+<ul>
+<li>The causal rows need no padding mask. The padding is on the right, and a
+real query reads only the pairs on its left. Step 5 sets the outputs of
+the padded queries to 0.</li>
+<li>Without the causal mask, a real query would read the padded keys on its
+right. So <code>SoftmaxAttention</code> needs a mask when the call has padding.</li>
+<li>On cubecl, a call with no mask can use a flash kernel.</li>
+<li>From an empty KV cache, the two paths agree in the outputs, in the cache
+and in the gradients. From a warm cache, the fast path cuts the attention
+context on purpose: no query reads a pair of an earlier call.</li>
+<li>The fast path writes its pairs into the KV cache. An overflow thus makes
+the KV cache wrong for the next call, and each overflow rule holds on
+the fast path too.</li>
+</ul>
+<h3 id="overflow"><a class="doc-anchor" href="#overflow">§</a>Overflow</h3>
+<p>A full KV cache has no correct result, and a NaN cannot pass as a correct
+result. So an overflow gives NaN:</p>
+<ul>
+<li>With no sliding window, a row with <code>n + len_b &gt; c</code> gives NaN in all its
+outputs, its padded positions included. The other rows keep their
+values. A host assert <code>s ≤ c</code> is always on, also on the fast path. Under <code>debug_assertions</code>, the
+forward also asserts on the host that the largest <code>n + len_b</code> is at most
+<code>c</code>. The step has no such assert, because a captured step must not read
+back to the host.</li>
+<li>With a sliding window, a host assert <code>c ≥ window</code> on the shape of the
+cache is always on.</li>
+<li>In each block, a row gives NaN in all its outputs when <code>start_b</code> or
+<code>kv_count_b</code> is at least 2²⁴ after the call. f32 does not count past
+that value.</li>
+</ul>
+<p>The NaN of an overflow does not go through the <code>check-nan</code> guard.</p>
+</div></details><h2 id="modules" class="section-header">Modules<a href="#modules" class="anchor">§</a></h2><dl class="item-table"><dt><a class="mod" href="cache/index.html" title="mod burn_mamba::softmax_attention::cache">cache</a></dt><dd>The cache of softmax attention</dd><dt><a class="mod" href="causal/index.html" title="mod burn_mamba::softmax_attention::causal">causal</a></dt><dd>The causal softmax attention block</dd><dt><a class="mod" href="core/index.html" title="mod burn_mamba::softmax_attention::core">core</a></dt><dd>The core of softmax attention</dd><dt><a class="mod" href="prelude/index.html" title="mod burn_mamba::softmax_attention::prelude">prelude</a></dt><dd>Public re-exports for softmax attention.</dd><dt><a class="mod" href="settings/index.html" title="mod burn_mamba::softmax_attention::settings">settings</a></dt><dd>The settings and the spec of softmax attention</dd><dt><a class="mod" href="softmax_attention/index.html" title="mod burn_mamba::softmax_attention::softmax_attention">softmax_<wbr>attention</a></dt><dd>The softmax attention block without the causal mask</dd></dl></section></div></main></body></html>

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["apply_rope_trick","apply_rope_trick_partial"]};

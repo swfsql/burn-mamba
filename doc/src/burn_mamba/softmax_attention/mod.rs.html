@@ -1,0 +1,148 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/softmax_attention/mod.rs`."><title>mod.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-84fdf7ee.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="burn_mamba" data-themes="" data-resource-suffix="" data-rustdoc-version="1.103.0-nightly (6f5af70d5 2026-12-25)" data-channel="nightly" data-search-js="search-cb405593.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-b6a7e907.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-78d45f05.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">burn_mamba/softmax_attention/</div>mod.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! # Softmax attention
+<a href=#2 id=2 data-nosnippet>2</a>//!
+<a href=#3 id=3 data-nosnippet>3</a>//! The softmax attention family (ADR-0013). It is not a Mamba family, and it
+<a href=#4 id=4 data-nosnippet>4</a>//! is not an arm of `MambaBlock`. Two blocks share one core, one cache and one
+<a href=#5 id=5 data-nosnippet>5</a>//! options type:
+<a href=#6 id=6 data-nosnippet>6</a>//!
+<a href=#7 id=7 data-nosnippet>7</a>//! - [`CausalSoftmaxAttention`](crate::softmax_attention::causal::CausalSoftmaxAttention) has the causal
+<a href=#8 id=8 data-nosnippet>8</a>//!   mask, a step and an optional sliding window. It implements `Block` and
+<a href=#9 id=9 data-nosnippet>9</a>//!   `CausalBlock` of burn-stack.
+<a href=#10 id=10 data-nosnippet>10</a>//! - [`SoftmaxAttention`](crate::softmax_attention::softmax_attention::SoftmaxAttention) has no causal
+<a href=#11 id=11 data-nosnippet>11</a>//!   mask, no step and no sliding window. It implements only `Block`.
+<a href=#12 id=12 data-nosnippet>12</a>//!
+<a href=#13 id=13 data-nosnippet>13</a>//! The defaults are those of Burn (ADR-0014): the settings follow
+<a href=#14 id=14 data-nosnippet>14</a>//! `MultiHeadAttentionConfig`, and the rotary position embedding is that of
+<a href=#15 id=15 data-nosnippet>15</a>//! `RotaryEncoding`. The family uses only portable tensor ops of Burn
+<a href=#16 id=16 data-nosnippet>16</a>//! (ADR-0001), and `module::attention` gives the scores.
+<a href=#17 id=17 data-nosnippet>17</a>//!
+<a href=#18 id=18 data-nosnippet>18</a>//! ## Symbols
+<a href=#19 id=19 data-nosnippet>19</a>//!
+<a href=#20 id=20 data-nosnippet>20</a>//! | Symbol | Meaning |
+<a href=#21 id=21 data-nosnippet>21</a>//! |---|---|
+<a href=#22 id=22 data-nosnippet>22</a>//! | `s` | the token count of the window of a call |
+<a href=#23 id=23 data-nosnippet>23</a>//! | `c` | the attention capacity: the slots of the KV cache |
+<a href=#24 id=24 data-nosnippet>24</a>//! | `w` | the rotary width. It never means the sliding window. |
+<a href=#25 id=25 data-nosnippet>25</a>//! | `window` | the size of the sliding window |
+<a href=#26 id=26 data-nosnippet>26</a>//! | `L` | the row count of the rotary table |
+<a href=#27 id=27 data-nosnippet>27</a>//! | `len_b` | the count of real tokens of each row |
+<a href=#28 id=28 data-nosnippet>28</a>//! | `n` | `kv_count_b` before the call |
+<a href=#29 id=29 data-nosnippet>29</a>//!
+<a href=#30 id=30 data-nosnippet>30</a>//! ## A call
+<a href=#31 id=31 data-nosnippet>31</a>//!
+<a href=#32 id=32 data-nosnippet>32</a>//! A call reads `c` and `L` from the shapes of its cache. The two defaults of
+<a href=#33 id=33 data-nosnippet>33</a>//! the settings serve only `fresh_cache`.
+<a href=#34 id=34 data-nosnippet>34</a>//!
+<a href=#35 id=35 data-nosnippet>35</a>//! 1. **Rotation.** Window token `t` uses row `t` of the rotary table. The
+<a href=#36 id=36 data-nosnippet>36</a>//!    block turns the first `w` dims of each head of `q` and `k`, in adjacent
+<a href=#37 id=37 data-nosnippet>37</a>//!    pairs, as `RotaryEncoding::apply` does. `v` does not turn. The block
+<a href=#38 id=38 data-nosnippet>38</a>//!    casts the table rows to the dtype of `q` and `k`.
+<a href=#39 id=39 data-nosnippet>39</a>//! 2. **Keys and values.** On the general path, the attention call reads the
+<a href=#40 id=40 data-nosnippet>40</a>//!    `c` slots of the incoming KV cache, followed by the `s` pairs of the
+<a href=#41 id=41 data-nosnippet>41</a>//!    window. On the fast path, it reads only the `s` pairs of the window (see
+<a href=#42 id=42 data-nosnippet>42</a>//!    "The two paths").
+<a href=#43 id=43 data-nosnippet>43</a>//! 3. **Mask.** On the general path, one bool mask of the full shape
+<a href=#44 id=44 data-nosnippet>44</a>//!    `[b, h, s, c + s]` holds the fill, the causal mask, the sliding window
+<a href=#45 id=45 data-nosnippet>45</a>//!    and the padding. On the fast path, the mask has the shape
+<a href=#46 id=46 data-nosnippet>46</a>//!    `[b, h, s, s]`, or the call has no mask. `true` means hidden. The mask
+<a href=#47 id=47 data-nosnippet>47</a>//!    is not a broadcast, because a broadcast mask hits the open cubecl bug
+<a href=#48 id=48 data-nosnippet>48</a>//!    #4778.
+<a href=#49 id=49 data-nosnippet>49</a>//!    - Slot `j` holds pair `p = n − 1 − ((n − 1 − j) mod c)`. It is empty
+<a href=#50 id=50 data-nosnippet>50</a>//!      when `p &lt; 0`.
+<a href=#51 id=51 data-nosnippet>51</a>//!    - Window token `u` is pair `n + u`. With the causal mask, query `t` reads
+<a href=#52 id=52 data-nosnippet>52</a>//!      it only when `u ≤ t`.
+<a href=#53 id=53 data-nosnippet>53</a>//!    - With a sliding window, query `t` reads only the pairs above
+<a href=#54 id=54 data-nosnippet>54</a>//!      `n + t − window`. The current token is one of these `window` pairs.
+<a href=#55 id=55 data-nosnippet>55</a>//!    - A padded key is hidden from each query, and a padded query reads no
+<a href=#56 id=56 data-nosnippet>56</a>//!      pair.
+<a href=#57 id=57 data-nosnippet>57</a>//! 4. **No readable pair.** The docs of `module::attention` do not define a
+<a href=#58 id=58 data-nosnippet>58</a>//!    query with each pair hidden. So where `mask.all_dim(-1)` holds, the
+<a href=#59 id=59 data-nosnippet>59</a>//!    block un-hides the whole row of the mask before the op. After the op, it
+<a href=#60 id=60 data-nosnippet>60</a>//!    sets the output of that query to 0. So its gradient is exactly 0 on each
+<a href=#61 id=61 data-nosnippet>61</a>//!    backend. A call with no mask has a readable pair for each query.
+<a href=#62 id=62 data-nosnippet>62</a>//! 5. **Padding.** The block sets the padded outputs to 0 after the `output`
+<a href=#63 id=63 data-nosnippet>63</a>//!    projection. A zero before that projection is not sufficient, because
+<a href=#64 id=64 data-nosnippet>64</a>//!    `output_bias` adds a value.
+<a href=#65 id=65 data-nosnippet>65</a>//! 6. **KV write.** Pair `p` goes to slot `p mod c`, and no other pair moves.
+<a href=#66 id=66 data-nosnippet>66</a>//!    Slot `j` takes window token `t = len_b − 1 − ((n + len_b − 1 − j) mod c)`
+<a href=#67 id=67 data-nosnippet>67</a>//!    when `t ≥ 0`. If not, it keeps its pair. `mod` is the Euclidean modulo
+<a href=#68 id=68 data-nosnippet>68</a>//!    (`remainder_scalar` on an int tensor). The `%` of Rust truncates, and it
+<a href=#69 id=69 data-nosnippet>69</a>//!    gives wrong slots.
+<a href=#70 id=70 data-nosnippet>70</a>//! 7. **Shift.** `start_b` and `kv_count_b` each increase by `len_b`. The new
+<a href=#71 id=71 data-nosnippet>71</a>//!    table is a `gather` at `j + len_b` over the old table followed by `s`
+<a href=#72 id=72 data-nosnippet>72</a>//!    new rows, the positions `start_b + L` to `start_b + L + s − 1`.
+<a href=#73 id=73 data-nosnippet>73</a>//!
+<a href=#74 id=74 data-nosnippet>74</a>//! The step is the forward on one token, with the default options and no
+<a href=#75 id=75 data-nosnippet>75</a>//! padding. So one code path serves both.
+<a href=#76 id=76 data-nosnippet>76</a>//!
+<a href=#77 id=77 data-nosnippet>77</a>//! ## The two paths
+<a href=#78 id=78 data-nosnippet>78</a>//!
+<a href=#79 id=79 data-nosnippet>79</a>//! [`SoftmaxAttentionOptions::read_kv_cache`](crate::softmax_attention::core::SoftmaxAttentionOptions::read_kv_cache)
+<a href=#80 id=80 data-nosnippet>80</a>//! selects the path. The two paths differ only in the keys, the values, the
+<a href=#81 id=81 data-nosnippet>81</a>//! mask and `is_causal` of the attention call. They share each other step of
+<a href=#82 id=82 data-nosnippet>82</a>//! a call, and the overflow rules.
+<a href=#83 id=83 data-nosnippet>83</a>//!
+<a href=#84 id=84 data-nosnippet>84</a>//! - **General path** (`read_kv_cache = true`, the default). The keys are the
+<a href=#85 id=85 data-nosnippet>85</a>//!   `c` slots of the KV cache and the `s` pairs of the window. A call costs
+<a href=#86 id=86 data-nosnippet>86</a>//!   `s × (c + s)` scores. The mask has the full shape `[b, h, s, c + s]`,
+<a href=#87 id=87 data-nosnippet>87</a>//!   and `is_causal` is `false`.
+<a href=#88 id=88 data-nosnippet>88</a>//! - **Fast path** (`read_kv_cache = false`). The keys are only the `s` pairs
+<a href=#89 id=89 data-nosnippet>89</a>//!   of the window, so the call has no axis of size `c`. A call costs `s × s`
+<a href=#90 id=90 data-nosnippet>90</a>//!   scores. The arguments of the call are:
+<a href=#91 id=91 data-nosnippet>91</a>//!
+<a href=#92 id=92 data-nosnippet>92</a>//! | Block | Input | Mask | `is_causal` |
+<a href=#93 id=93 data-nosnippet>93</a>//! |---|---|---|---|
+<a href=#94 id=94 data-nosnippet>94</a>//! | `CausalSoftmaxAttention` | no sliding window, or `s ≤ window`, with any padding | `None` | `true` |
+<a href=#95 id=95 data-nosnippet>95</a>//! | `CausalSoftmaxAttention` | a sliding window with `s &gt; window`, with any padding | `[b, h, s, s]`: the causal mask and the sliding window | `false` |
+<a href=#96 id=96 data-nosnippet>96</a>//! | `SoftmaxAttention` | no padding | `None` | `false` |
+<a href=#97 id=97 data-nosnippet>97</a>//! | `SoftmaxAttention` | padding | `[b, h, s, s]`: hides the padded keys | `false` |
+<a href=#98 id=98 data-nosnippet>98</a>//!
+<a href=#99 id=99 data-nosnippet>99</a>//! - The causal rows need no padding mask. The padding is on the right, and a
+<a href=#100 id=100 data-nosnippet>100</a>//!   real query reads only the pairs on its left. Step 5 sets the outputs of
+<a href=#101 id=101 data-nosnippet>101</a>//!   the padded queries to 0.
+<a href=#102 id=102 data-nosnippet>102</a>//! - Without the causal mask, a real query would read the padded keys on its
+<a href=#103 id=103 data-nosnippet>103</a>//!   right. So `SoftmaxAttention` needs a mask when the call has padding.
+<a href=#104 id=104 data-nosnippet>104</a>//! - On cubecl, a call with no mask can use a flash kernel.
+<a href=#105 id=105 data-nosnippet>105</a>//! - From an empty KV cache, the two paths agree in the outputs, in the cache
+<a href=#106 id=106 data-nosnippet>106</a>//!   and in the gradients. From a warm cache, the fast path cuts the attention
+<a href=#107 id=107 data-nosnippet>107</a>//!   context on purpose: no query reads a pair of an earlier call.
+<a href=#108 id=108 data-nosnippet>108</a>//! - The fast path writes its pairs into the KV cache. An overflow thus makes
+<a href=#109 id=109 data-nosnippet>109</a>//!   the KV cache wrong for the next call, and each overflow rule holds on
+<a href=#110 id=110 data-nosnippet>110</a>//!   the fast path too.
+<a href=#111 id=111 data-nosnippet>111</a>//!
+<a href=#112 id=112 data-nosnippet>112</a>//! ## Overflow
+<a href=#113 id=113 data-nosnippet>113</a>//!
+<a href=#114 id=114 data-nosnippet>114</a>//! A full KV cache has no correct result, and a NaN cannot pass as a correct
+<a href=#115 id=115 data-nosnippet>115</a>//! result. So an overflow gives NaN:
+<a href=#116 id=116 data-nosnippet>116</a>//!
+<a href=#117 id=117 data-nosnippet>117</a>//! - With no sliding window, a row with `n + len_b &gt; c` gives NaN in all its
+<a href=#118 id=118 data-nosnippet>118</a>//!   outputs, its padded positions included. The other rows keep their
+<a href=#119 id=119 data-nosnippet>119</a>//!   values. A host assert `s ≤ c` is always on, also on the fast path. Under `debug_assertions`, the
+<a href=#120 id=120 data-nosnippet>120</a>//!   forward also asserts on the host that the largest `n + len_b` is at most
+<a href=#121 id=121 data-nosnippet>121</a>//!   `c`. The step has no such assert, because a captured step must not read
+<a href=#122 id=122 data-nosnippet>122</a>//!   back to the host.
+<a href=#123 id=123 data-nosnippet>123</a>//! - With a sliding window, a host assert `c ≥ window` on the shape of the
+<a href=#124 id=124 data-nosnippet>124</a>//!   cache is always on.
+<a href=#125 id=125 data-nosnippet>125</a>//! - In each block, a row gives NaN in all its outputs when `start_b` or
+<a href=#126 id=126 data-nosnippet>126</a>//!   `kv_count_b` is at least 2²⁴ after the call. f32 does not count past
+<a href=#127 id=127 data-nosnippet>127</a>//!   that value.
+<a href=#128 id=128 data-nosnippet>128</a>//!
+<a href=#129 id=129 data-nosnippet>129</a>//! The NaN of an overflow does not go through the `check-nan` guard.
+<a href=#130 id=130 data-nosnippet>130</a>
+<a href=#131 id=131 data-nosnippet>131</a></span><span class="kw">pub mod </span>cache;
+<a href=#132 id=132 data-nosnippet>132</a><span class="kw">pub mod </span>causal;
+<a href=#133 id=133 data-nosnippet>133</a><span class="kw">pub mod </span>core;
+<a href=#134 id=134 data-nosnippet>134</a><span class="kw">pub mod </span>settings;
+<a href=#135 id=135 data-nosnippet>135</a><span class="kw">pub mod </span>softmax_attention;
+<a href=#136 id=136 data-nosnippet>136</a>
+<a href=#137 id=137 data-nosnippet>137</a><span class="doccomment">/// Public re-exports for softmax attention.
+<a href=#138 id=138 data-nosnippet>138</a></span><span class="kw">pub mod </span>prelude {
+<a href=#139 id=139 data-nosnippet>139</a>    <span class="kw">pub use </span><span class="kw">super</span>::cache::SoftmaxAttentionCache;
+<a href=#140 id=140 data-nosnippet>140</a>    <span class="kw">pub use </span><span class="kw">super</span>::causal::{CausalSoftmaxAttention, CausalSoftmaxAttentionConfig};
+<a href=#141 id=141 data-nosnippet>141</a>    <span class="kw">pub use </span><span class="kw">super</span>::core::{SoftmaxAttentionCore, SoftmaxAttentionOptions};
+<a href=#142 id=142 data-nosnippet>142</a>    <span class="kw">pub use </span><span class="kw">super</span>::settings::{SoftmaxAttentionSettings, SoftmaxAttentionSpec};
+<a href=#143 id=143 data-nosnippet>143</a>    <span class="kw">pub use </span><span class="kw">super</span>::softmax_attention::{SoftmaxAttention, SoftmaxAttentionConfig};
+<a href=#144 id=144 data-nosnippet>144</a>}
+<a href=#145 id=145 data-nosnippet>145</a>
+<a href=#146 id=146 data-nosnippet>146</a><span class="attr">#[cfg(all(test, feature = <span class="string">"_dev-test"</span>))]
+<a href=#147 id=147 data-nosnippet>147</a></span><span class="kw">mod </span>tests;
+</code></pre></div></section></main></body></html>

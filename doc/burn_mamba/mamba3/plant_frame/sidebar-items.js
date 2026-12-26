@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["InProjStreams","PlantEntry","PlantResets","PlantTail"]};
+window.SIDEBAR_ITEMS = {"fn":["rotation_start_where_empty"],"struct":["InProjStreams","PlantEntry","PlantResets","PlantTail"]};
