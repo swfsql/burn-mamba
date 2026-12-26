@@ -2,7 +2,7 @@
 
 Repo: burn-mamba
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: `08-burn-stack-grad-horizon-hook.md`, `09-mamba3-rope-trick-rename.md`,
 `16-mamba3-empty-row-rotation.md`
@@ -159,3 +159,31 @@ These rules come from `../burn-stack/docs/burn/autodiff-semantics.md`.
 - Seam in `docs/agents/testing.md`: no row names `src/padding/tests.rs`. Add it to the row
   "Mechanism against its direct form", because the direct form of a padded batch is each row
   alone.
+
+## Comments
+
+- Committed on `hybrid` at `8dbe0d20aadc830254a9e32d70ea7578c56f71b0`, at
+  version `0.97.0`, pinning burn-stack to
+  `102dc15e71880b98a453cd8b01d09b3e98bcc1f1`.
+- Both no-Mamba checks (`softmax-attention,backend-flex` with and without
+  `--tests`) compiled with zero errors and only the expected unused warnings in
+  `src/padding.rs`, `src/spec_check.rs` and `src/padding/tests.rs`.
+- `cargo test --lib padding -- --test-threads=1` and `./scripts/check.sh`
+  passed with zero warnings.
+- Mutation results (value-preserving gradient-only breaks, each reverted cleanly):
+  - Mamba-1 input gradient: leaking `t - t.detach()` in the padded conv window
+    of `mamba1.rs` failed `the input's gradient` (diff 2.36, scale 3.41, in 5
+    of 5 repeats). A leak on `fill_padded(delta)` stayed within the input
+    gradient tolerance, and the existing parameter gradient check caught it
+    (`parameter 0` diff 0.0128 / scale 12.6, `parameter 1` diff 0.0073 / scale
+    1.91).
+  - Mamba-2 input gradient: leaking `dt_bsh - dt_bsh.detach()` at padded
+    positions of `fill_padded(dt_bsh)` in `mamba2.rs` failed
+    `the input's gradient` (diff 0.0190, scale 4.73).
+  - Mamba-3 input gradient: leaking `da - da.detach()` at padded positions of
+    `zero(self.da)` in `helpers.rs` failed `the input's gradient` (diff 0.0368,
+    scale 6.32).
+  - Incoming-cache gradient (detaching `incoming` in `RowEnd::start_field` on
+    padded calls): failed `incoming cache tensor 0` in Mamba-1 (diff 2.70,
+    scale 3.70), `incoming cache tensor 0` in Mamba-2 (diff 4.11, scale 5.11)
+    and `incoming cache tensor 1` in Mamba-3 (diff 3.10, scale 4.10).
