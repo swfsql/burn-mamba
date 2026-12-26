@@ -452,7 +452,7 @@ fn prefix_sum_on_the_circle_keeps_whole_turns_in_f16() {
     ignore = "f16 build only: a half-precision check (an f16 input)"
 )]
 fn a_decode_wrap_keeps_whole_turns_in_f16() {
-    use crate::mamba3::rotation::rope::wrap_angle;
+    use crate::mamba3::rotation::wrap_angle;
     let device = test_device();
     let steps = 4096;
     let mut angle = Tensor::<1>::zeros([1], &device).cast(FloatDType::F16);

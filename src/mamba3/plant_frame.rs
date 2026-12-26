@@ -26,6 +26,11 @@
 //! ([`Mamba3FrameCache`]) of the cache. Only the scan of each pathway writes
 //! the state.
 //!
+//! A row is empty when its last segment has no real token. The entry returns
+//! the start rotation of an empty row untouched, in value and in gradient. The
+//! start rotation is that of the origin for a row with a reset, else that of
+//! the incoming cache. See [`crate::row_end`].
+//!
 //! A bug in the frame fails both pathways alike, and a parity test cannot show
 //! it. So the tests of this module compare the split and the tail with their
 //! definitions (ADR-0007).
@@ -168,7 +173,7 @@ impl Mamba3 {
         let pad_bs = pad_bt.map(|pad_bt| crate::padding::repeat_positions(pad_bt, u));
 
         // ── Initialise the caches that the caller did not give ────────────────
-        let fresh = || self.zero_cache(batch, &device);
+        let fresh = || self.fresh_cache(batch, &device);
         let cache = cache.unwrap_or_else(fresh);
         // A reset is at the first token of a chunk, which is its first
         // micro-step on the write axis. See [`crate::packing`].
@@ -277,6 +282,33 @@ impl Mamba3 {
             ngroups,
             self.spec.rotation_spec(),
             packed.as_ref().map(|p| (&p.segments.start_bs, p.origin.frame.rotation.clone())),
+        );
+        // An empty row returns its start rotation untouched. The scan ends
+        // with a normalization of the quaternion. That normalization rounds
+        // the value again, and its backward removes the radial part of the
+        // gradient. One rule covers each kind that turns, so it applies to
+        // the quaternions and to the angles. A mixed layout holds both.
+        let incoming = cache.frame.rotation.clone();
+        let (origin_quats, origin_angles) = packed
+            .as_ref()
+            .map(|p| p.origin.frame.rotation.clone())
+            .map(|origin| (origin.quats_bhk4, origin.angles_bha))
+            .unzip();
+        let new_rotation = RotationState::new(
+            rotation_start_where_empty(
+                &row_end,
+                "quaternions",
+                new_rotation.quats_bhk4,
+                incoming.quats_bhk4,
+                origin_quats,
+            ),
+            rotation_start_where_empty(
+                &row_end,
+                "angles",
+                new_rotation.angles_bha,
+                incoming.angles_bha,
+                origin_angles,
+            ),
         );
         san(&b_bsmhr);
         san(&c_btmhr);
@@ -449,6 +481,37 @@ impl Mamba3 {
             tropical_ab_bsh: parts.take(TropicalA).zip(parts.take(TropicalB)),
         }
     }
+}
+
+/// [`RowEnd::start_where_empty`] on one optional tensor of a
+/// [`RotationState`]. `None` stays `None`: the block has no rotation of that
+/// kind. `origin` is `None` for a call with no resets, else the same tensor of
+/// the origin cache.
+///
+/// # Panics
+///
+/// If one of the states holds the tensor and another one does not. `name` is
+/// the name of the tensor in the message.
+fn rotation_start_where_empty<const D: usize>(
+    row_end: &RowEnd,
+    name: &str,
+    field: Option<Tensor<D>>,
+    incoming: Option<Tensor<D>>,
+    origin: Option<Option<Tensor<D>>>,
+) -> Option<Tensor<D>> {
+    assert_eq!(
+        field.is_some(),
+        incoming.is_some(),
+        "the new rotation and the incoming rotation must both hold {name}, or neither"
+    );
+    if let Some(origin) = &origin {
+        assert_eq!(
+            field.is_some(),
+            origin.is_some(),
+            "the new rotation and the origin rotation must both hold {name}, or neither"
+        );
+    }
+    Some(row_end.start_where_empty(field?, incoming?, origin.flatten()))
 }
 
 #[cfg(all(test, feature = "_dev-test"))]

@@ -4,7 +4,9 @@
 //! [Mamba-1](https://arxiv.org/abs/2312.00752),
 //! [Mamba-2](https://arxiv.org/abs/2405.21060), and
 //! [Mamba-3](https://arxiv.org/abs/2603.15569) SSM architectures on top of the
-//! [Burn](https://github.com/tracel-ai/burn/) deep learning framework.
+//! [Burn](https://github.com/tracel-ai/burn/) deep learning framework. It also
+//! has a softmax attention family, with the rotary position embedding of Burn
+//! (ADR-0013).
 //!
 //! The crate ports the official CUDA/Triton kernels to standard, portable Burn
 //! tensor operations. It has **no custom kernels**, so the same code runs on
@@ -12,7 +14,7 @@
 //!
 //! ## Module families
 //!
-//! Each family has its own module and supplies one causal block. The block
+//! Each Mamba family has its own module and supplies one causal block. The block
 //! implements [`Block`](burn_stack::modules::Block) and
 //! [`CausalBlock`](burn_stack::modules::CausalBlock):
 //!
@@ -22,6 +24,12 @@
 //!   recurrence as a chunkwise algorithm made of matrix multiplications.
 //! - [`mamba3`] — SSD with trapezoidal discretisation, a complex-valued state
 //!   transition (a data-dependent rotation of B/C), and MIMO rank expansion.
+//!
+//! The softmax attention family ([`softmax_attention`]) is not a Mamba family.
+//! It supplies two blocks: a causal block that implements both traits, and a
+//! block without the causal mask that implements only
+//! [`Block`](burn_stack::modules::Block). These blocks are not arms of
+//! `MambaBlock`.
 //!
 //! The block-agnostic [`burn_stack`] crate holds everything around the block.
 //! It holds the Pre-LN [`Layer`](burn_stack::modules::Layer), the
@@ -34,9 +42,10 @@
 //!
 //! ## Two execution modes
 //!
-//! Every block of this crate, and each layer and network over it, has a
+//! Every causal block of this crate, and each layer and network over it, has a
 //! parallel `forward()` (training and prompt prefill) and a recurrent `step()`
-//! (token-by-token decoding). A bidirectional stack has only the `forward()`. A
+//! (token-by-token decoding). A bidirectional stack and the softmax attention
+//! block without the causal mask have only the `forward()`. A
 //! `forward()` over a sequence equals `step()` unrolled token by token from the
 //! same initial cache. The test suites assert this parity on outputs, final
 //! cache, and gradients.
@@ -65,6 +74,10 @@ pub mod mamba2;
 /// (a data-dependent rotation) and MIMO.
 #[cfg(feature = "mamba3")]
 pub mod mamba3;
+/// Softmax attention: a causal block and a block without the causal mask,
+/// with the rotary position embedding of Burn.
+#[cfg(feature = "softmax-attention")]
+pub mod softmax_attention;
 
 /// Convenience re-exports: `use burn_mamba::prelude::*;` brings the enabled
 /// model families and their public types into scope.
@@ -78,14 +91,16 @@ pub mod prelude {
     #[cfg(feature = "mamba3")]
     pub use crate::mamba3::{self, prelude::*};
 
+    #[cfg(feature = "softmax-attention")]
+    pub use crate::softmax_attention::{self, prelude::*};
+
     // The run-time family choice (this crate).
     #[cfg(any(feature = "mamba1", feature = "mamba2", feature = "mamba3"))]
     pub use crate::family::{
         MambaBidiLayers, MambaBidiLayersConfig, MambaBlock, MambaBlockConfig, MambaCache,
         MambaHNetVocabNet, MambaHNetVocabNetConfig, MambaLatentNet, MambaLatentNetConfig,
-        MambaVocabNet, MambaVocabNetConfig,
+        MambaScanOptions, MambaVocabNet, MambaVocabNetConfig,
     };
-    pub use crate::family::MambaScanOptions;
 
     // The block-generic composition layer (`burn-stack`).
     pub use burn_stack::modules::{
@@ -94,12 +109,19 @@ pub mod prelude {
     pub use burn_stack::prelude::*;
 }
 
+#[cfg(any(feature = "mamba1", feature = "mamba2", feature = "mamba3"))]
 pub mod family;
 
 pub mod packing;
 mod padding;
-mod row_end;
 #[cfg(any(feature = "mamba1", feature = "mamba2", feature = "mamba3"))]
+mod row_end;
+#[cfg(any(
+    feature = "mamba1",
+    feature = "mamba2",
+    feature = "mamba3",
+    feature = "softmax-attention"
+))]
 mod spec_check;
 /// The SSD path: the method that computes the chunkwise SSD scan of Mamba-2
 /// and Mamba-3.

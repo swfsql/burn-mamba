@@ -1,7 +1,8 @@
 # AGENTS.md
 
-burn-mamba provides Mamba-1, Mamba-2 and Mamba-3 blocks for
-[`burn-stack`](../burn-stack) using portable Burn tensor ops (ADR-0001).
+burn-mamba provides Mamba-1, Mamba-2 and Mamba-3 blocks and the softmax
+attention blocks (ADR-0013) for [`burn-stack`](../burn-stack) using portable
+Burn tensor ops (ADR-0001).
 
 ## Build and test
 
@@ -23,11 +24,12 @@ Feature flags (`Cargo.toml` holds the full list):
 
 - `backend-*` enables `burn/<backend>` (`backend-flex` is default, and
   `BURN_DEVICE` selects when several backends compile in).
-- `mamba1`/`mamba2`/`mamba3`/`autodiff`/`optim` are default. `cubecl`/`fusion`
+- `mamba1`/`mamba2`/`mamba3`/`softmax-attention`/`autodiff`/`optim` are
+  default. `softmax-attention` needs no `autodiff`. `cubecl`/`fusion`
   enable the memory-saving custom backward. `check-nan`/`check-inf` enable
   NaN/Inf guards. `dev-f16`/`dev-simd`/`dev-autotune` serve tests and examples.
-- Every feature forwards to `burn-stack` (ADR-0002). Every new cubecl backend
-  feature also goes into `build.rs`.
+- Each feature that `burn-stack` also has forwards to it (ADR-0002). Every new
+  cubecl backend feature also goes into `build.rs`.
 
 ## Where to look
 

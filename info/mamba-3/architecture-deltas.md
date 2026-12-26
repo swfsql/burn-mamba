@@ -148,8 +148,8 @@ The `B`/`C` path, in the order of the reference kernel (`mamba3.py` →
 `mamba3_siso_fwd.py`) and of this crate (`helpers::qk_norm_expand_bias`, then
 `rotate_bc_forward`):
 
-$$\tilde B_t=\mathrm{rope}\big(\mathrm{rmsnorm}(B^{\text{raw}}_t)+b_B\big),\qquad
-\tilde C_t=\mathrm{rope}\big(\mathrm{rmsnorm}(C^{\text{raw}}_t)+b_C\big)$$
+$$\tilde B_t=\mathrm{rope\_trick}\big(\mathrm{rmsnorm}(B^{\text{raw}}_t)+b_B\big),\qquad
+\tilde C_t=\mathrm{rope\_trick}\big(\mathrm{rmsnorm}(C^{\text{raw}}_t)+b_C\big)$$
 
 with `b_B, b_C ∈ ℝ^{H×M×N}` learnable, initialised to **ones**. The norm is
 first, the bias second, the rotation third. §4.7–4.8 show that the third

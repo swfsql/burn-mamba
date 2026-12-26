@@ -7,7 +7,7 @@ A directory `x/` next to a file `x.rs` holds only the `tests.rs` of `x.rs`.
 src/
 ├─ padding.rs            right padding inside a block
 ├─ packing.rs            packed segments (`forward_packed`)
-├─ row_end.rs            `RowEnd`: the read of each "last samples" cache field at the row end
+├─ row_end.rs            `RowEnd`: the read of each "last samples" cache field at the row end, the start field of an empty row
 ├─ spec_check.rs         the check of a block spec against the shapes of the parameters (ADR-0012)
 ├─ ssd_path.rs           `SsdPath`: the SSD path of Mamba-2 and Mamba-3
 ├─ standard_ssd/         the standard SSD scan on primitives (ADR-0010)
@@ -16,12 +16,12 @@ src/
 │  └─ read_axis.rs       the read-axis helpers on primitives
 ├─ mamba1/               Mamba-1 block (sequential selective scan) + cache
 │  └─ spec.rs            `Mamba1Spec`: the block spec, and the full check `check_spec`
-├─ mamba2/               Mamba-2 block (`mamba2.rs`: the SSD math) + `cache.rs` (`zero_cache`, `cache_with_state`)
+├─ mamba2/               Mamba-2 block (`mamba2.rs`: the SSD math) + `cache.rs` (`fresh_cache`, `cache_with_state`)
 │  ├─ scan_options.rs    `Mamba2ScanOptions`: the SSD path and the chunk length
 │  ├─ spec.rs            `Mamba2Spec`: the block spec, and the full check `check_spec`
 │  └─ ssd/               the three SSD paths, run by `Mamba2SsdInput` (`ssd_path.rs`)
 │     └─ serial_recalculated/  the chain rule and `D` skip around the standard scan
-├─ mamba3/               Mamba-3 block (`mamba3.rs`: the math) + `cache.rs` (the cache of both pathways, the frame cache, the tap FIFO, `zero_cache`, `cache_with_state`)
+├─ mamba3/               Mamba-3 block (`mamba3.rs`: the math) + `cache.rs` (the cache of both pathways, the frame cache, the tap FIFO, `fresh_cache`, `cache_with_state`)
 │  ├─ helpers.rs         shared by both pathways and by forward and step
 │  ├─ in_proj_layout.rs  the table of the channel groups of the in-projection
 │  ├─ plant_frame.rs     the entry and the tail around each scan
@@ -39,10 +39,17 @@ src/
 │  │  └─ ssd/            one-pass SSD paths, `diag.rs` (the diagonal γ-correction)
 │  │     ├─ serial_recalculated/  recompute backward (+ its `diag.rs`)
 │  │     └─ ssd_path/    `Mamba3SingleSsdInput`
-│  ├─ rotation/          `RotationKind`, `RotationConfig`, `RotationSpec`, `RotationState`, `rotate_bc_forward`, `rope.rs` (RoPE trick)
+│  ├─ rotation/          `RotationKind`, `RotationConfig`, `RotationSpec`, `RotationState`, `rotate_bc_forward`, `wrap_angle`, `rope_trick.rs` (RoPE trick)
 │  ├─ product/           MambaProduct (micro-steps)
 │  ├─ positive/          positive systems: `scan.rs`, `kalman.rs` (gain), `tropical.rs`
 │  └─ quat_scan/         quaternion cumulative product, recompute backward
+├─ softmax_attention/    the softmax attention family (ADR-0013), outside `family/`. `mod.rs`: the math of a call
+│  ├─ settings.rs        `SoftmaxAttentionSettings` (the shared config), `SoftmaxAttentionSpec`
+│  ├─ core.rs            `SoftmaxAttentionCore` (the four projections, the shared forward), `SoftmaxAttentionOptions`
+│  ├─ cache.rs           `SoftmaxAttentionCache` (the KV cache and the plain rotary state), its traversal, `fresh_cache`
+│  ├─ causal.rs          `CausalSoftmaxAttention`: the causal block, its config and its trait impls
+│  ├─ softmax_attention.rs  `SoftmaxAttention`: the block without the causal mask, its config and its trait impls
+│  └─ tests.rs           the mechanisms against their direct forms (Burn, the attention op, the definitions)
 └─ family/               the run-time family choice (ADR-0009)
    ├─ mod.rs             `MambaScanOptions`, why the MIMO tensors are not Muon matrices
    ├─ block.rs           `MambaBlock`, `MambaCache`, the network aliases

@@ -6,7 +6,8 @@
 [docsurl]: https://swfsql.github.io/burn-mamba/doc/burn_mamba/index.html
 
 > An experimental implementation of **Mamba-1, Mamba-2, and Mamba-3**
-> for the [Burn](https://github.com/tracel-ai/burn) deep learning framework.
+> for the [Burn](https://github.com/tracel-ai/burn) deep learning framework,
+> with a softmax attention family beside them.
 
 `burn-mamba` ports the selective state space model (SSM) architectures of
 [Mamba-1](https://arxiv.org/abs/2312.00752),
@@ -76,6 +77,14 @@ each kind buys.
 - **All three families**: Mamba-1, Mamba-2, and Mamba-3, each as a block that
   plugs into Pre-LN layers, layer stacks, and full networks (from
   [`burn-stack`](https://github.com/swfsql/burn-stack)).
+- **Softmax attention**: a causal block (with an optional sliding window) and
+  a block without the causal mask. They use the rotary position embedding of
+  Burn and a KV cache of a fixed attention capacity, and they plug into the
+  same containers. They are not arms of `MambaBlock`. The general path (the
+  default) reads the KV cache, and a window of `s` tokens with the attention
+  capacity `c` costs `s × (c + s)` scores. The fast path
+  (`read_kv_cache = false`) reads only the pairs of the window, and costs
+  `s × s` scores. From an empty KV cache, the two paths agree.
 - **Backend-agnostic**: pure Burn tensor ops, no custom kernels, so it runs
   unchanged on every backend.
 - **Two execution modes**: a parallel `forward()` and a recurrent `step()`
@@ -116,6 +125,7 @@ selects the backend with the `Device` that it constructs.
 | Feature | Purpose |
 |---------|---------|
 | `mamba1` / `mamba2` / `mamba3` | Enable each family (all on by default). `mamba2`/`mamba3` imply `autodiff`. |
+| `softmax-attention` | Enable the softmax attention family (on by default). It does not need `autodiff`. |
 | `autodiff` | Required for Mamba-2/3. Enables the memory-saving custom backward. |
 | `optim` | Muon parameter groups over the fused projections (on by default). |
 | `cubecl` | Enables the custom backward on CubeCL backends. |
@@ -334,6 +344,10 @@ Burn ops (no hand-written kernels), so it puts backend portability before raw
 throughput. Forward/step parity and gradient-agreement tests check that the
 forms of each block agree. They do not check that a form matches the papers or
 the official kernels.
+
+The softmax attention family defaults to the behavior of Burn (ADR-0014).
+Tests check that it reduces to Burn's `RotaryEncoding` and `module::attention`.
+A consumer applies the conventions of a checkpoint at load time.
 
 <details>
 <summary><b>References &amp; learning resources</b></summary>

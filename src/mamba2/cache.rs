@@ -25,7 +25,7 @@
 //!    KV-cache of a Transformer grows linearly with the sequence length, but
 //!    the state is always O(per_head_dim·state_rank).
 //!
-//! [`Mamba2::zero_cache`] builds the cache of a fresh sequence.
+//! [`Mamba2::fresh_cache`] builds the cache of a fresh sequence.
 //! [`Mamba2::cache_with_state`] builds it with a learnable initial state.
 
 use crate::mamba2::prelude::*;
@@ -89,7 +89,7 @@ impl Mamba2 {
     /// # Panics
     /// If the shape of a parameter that it reads differs from the spec, for
     /// example on a stored tiled block.
-    pub fn zero_cache(&self, batch: usize, device: &Device) -> Mamba2Cache {
+    pub fn fresh_cache(&self, batch: usize, device: &Device) -> Mamba2Cache {
         let (conv_dim, conv_kernel) = self.read_conv1d();
         let conv_bvk = Tensor::zeros(Shape::new([batch, conv_dim, conv_kernel]), device);
         let ssm_bhpr = Tensor::zeros(
@@ -99,9 +99,9 @@ impl Mamba2 {
         Mamba2Cache { conv_bvk, ssm_bhpr }
     }
 
-    /// The zero cache of `batch` rows, with the state `state_hpr` in each row.
+    /// The fresh cache of `batch` rows, with the state `state_hpr` in each row.
     /// It is the cache of a fresh sequence that starts from a learnable
-    /// initial state `h₀`. The conv window is that of [`Self::zero_cache`].
+    /// initial state `h₀`. The conv window is that of [`Self::fresh_cache`].
     ///
     /// `ssm_bhpr` is `state_hpr` broadcast over the rows. So the cache keeps
     /// the graph of `state_hpr`, and a gradient reaches it. The conv window
@@ -161,7 +161,7 @@ impl Mamba2 {
             state_hpr.dims(),
             "state_hpr must have the shape [nheads, per_head_dim, state_rank]"
         );
-        let zero = self.zero_cache(batch, &state_hpr.device());
+        let zero = self.fresh_cache(batch, &state_hpr.device());
         let ssm_bhpr = state_hpr
             .unsqueeze_dim::<4>(0)
             .expand([batch, nheads, per_head_dim, state_rank]);

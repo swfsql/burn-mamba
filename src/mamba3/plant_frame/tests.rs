@@ -293,6 +293,36 @@ fn muon_plan_at_one_micro_step() {
 }
 
 // ---------------------------------------------------------------------------
+// The start rotation of an empty row
+// ---------------------------------------------------------------------------
+
+/// The rotation of a call with no padding, where the incoming state and the
+/// origin state hold a tensor or not. The new state always holds one.
+fn start_rotation(incoming: bool, origin: Option<bool>) -> Option<Tensor<3>> {
+    let device = test_device();
+    let angles = |holds: bool| holds.then(|| Tensor::<3>::zeros([2, 1, 1], &device));
+    rotation_start_where_empty(
+        &RowEnd::new(None, None, 1),
+        "angles",
+        angles(true),
+        angles(incoming),
+        origin.map(angles),
+    )
+}
+
+#[test]
+#[should_panic(expected = "the new rotation and the incoming rotation must both hold angles")]
+fn incoming_rotation_without_the_tensor_panics() {
+    let _ = start_rotation(false, None);
+}
+
+#[test]
+#[should_panic(expected = "the new rotation and the origin rotation must both hold angles")]
+fn origin_rotation_without_the_tensor_panics() {
+    let _ = start_rotation(true, Some(false));
+}
+
+// ---------------------------------------------------------------------------
 // The tail
 // ---------------------------------------------------------------------------
 

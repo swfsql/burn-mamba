@@ -14,7 +14,7 @@
 //! `SO(2) ≅ U(1)` is **abelian**, so the cumulative rotation collapses to a
 //! sum of angles, and `B`/`C` absorb it (the "RoPE trick", Prop. *Complex SSM,
 //! Data-Dependent RoPE Equivalence*). See
-//! [`crate::mamba3::rotation::rope::apply_rope`].
+//! [`crate::mamba3::rotation::rope_trick::apply_rope_trick`].
 //!
 //! The next rung of the ladder is a **quaternion** (`k = 4`) rotational state:
 //! the rotation of the transition is in the left-isoclinic subgroup
@@ -45,7 +45,7 @@
 //! and [`rotate_bc_forward`] renormalises the prefixes. The cross-chunk carry
 //! is one quaternion per block/head, the analogue of [`RotationState::angles_bha`].
 //!
-//! `SO(2)` ([`apply_rope`]) is the abelian collapse. If each
+//! `SO(2)` ([`apply_rope_trick`]) is the abelian collapse. If each
 //! quaternion has one fixed axis, they commute, and [`quat_cumprod`] reduces to
 //! a sum of half-angles (asserted in the tests).
 //!
@@ -153,11 +153,11 @@
 
 /// The RoPE trick of [`RotationKind::Complex2D`]: the pairwise rotation that
 /// `B`/`C` absorb.
-pub mod rope;
+pub mod rope_trick;
 
 use crate::mamba3::helpers;
 use crate::mamba3::helpers::prefix_sum;
-use crate::mamba3::rotation::rope::{apply_rope, apply_rope_partial, wrap_angle};
+use crate::mamba3::rotation::rope_trick::{apply_rope_trick, apply_rope_trick_partial};
 use burn::module::Module;
 use burn::prelude::*;
 
@@ -173,7 +173,7 @@ use burn::prelude::*;
 ///   real-only block projects no rotation channels and caches no tensors.
 /// - [`Complex2D`](RotationKind::Complex2D) — the abelian `SO(2)`/complex
 ///   rotation (2D per block): cumulative *angles* (a prefix sum), applied by
-///   [`apply_rope`].
+///   [`apply_rope_trick`].
 /// - [`Quaternion4D`](RotationKind::Quaternion4D) — the non-abelian
 ///   `SU(2) ⊂ SO(4)` quaternion rotation (4D per block): a cumulative *product*
 ///   by [`quat_cumprod`], applied by [`rotate_state_rank_blocks`].
@@ -1197,7 +1197,7 @@ pub fn quat_cumprod(q_bshj4: Tensor<5>, init: Option<Tensor<4>>) -> (Tensor<5>, 
 
 /// Apply a per-block quaternion rotation to the first `rotation_dim` entries
 /// of the `state_rank` axis (a multiple of 4). The rest is unchanged. The
-/// quaternion analogue of [`apply_rope_partial`].
+/// quaternion analogue of [`apply_rope_trick_partial`].
 ///
 /// `q` has one quaternion per rotated block (`rotation_dim / 4` of them).
 /// `DB` must equal `D + 1`.
@@ -1240,6 +1240,39 @@ pub fn rotate_blocks_two_sided_partial<const D: usize, const DB: usize>(
         let head_rot = rotate_state_rank_blocks_two_sided::<D, DB>(head, ql, qr);
         Tensor::cat(vec![head_rot, tail], D - 1)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Reduction of an angle modulo 2π
+// ---------------------------------------------------------------------------
+
+/// Reduce angles modulo `2π` into `[−π, π]`, leaving the autodiff graph intact.
+///
+/// `sin`/`cos` are `2π`-periodic, so a subtraction of an integer multiple of
+/// `2π` does not change the rotation. In f16 and bf16, the dtype cannot hold
+/// `2π`, so the subtraction is in two parts (`helpers::sub_periods`).
+/// Otherwise, each wrap of the decode cache would lose `1.9·10⁻³` per turn.
+///
+/// `|angle| ≤ π` keeps precision in low-bit floats. About
+/// half of the representable `f16` values are in `|x| ≤ 1`, and the periodic
+/// `sin`/`cos` lose accuracy only when the argument drifts to large
+/// magnitudes. The same applies to the cumulative angle accumulator. Without
+/// this, it would grow without bound over a long sequence or many decode
+/// steps.
+///
+/// The wrap does not remove the rounding of the angle itself. In f16, the
+/// spacing at `|angle| ≈ π` is `2⁻⁹ ≈ 2·10⁻³`, and each decode step rounds the
+/// sum again. So a long f16 decode drifts: in a numpy simulation, 4096
+/// micro-steps of 1–2.5 rad drift by 0.18–0.82 rad. Only an f32 angle scan and an f32
+/// angle cache remove this drift.
+///
+/// The integer multiple `k` is `detach`ed, so autodiff sees it as a constant:
+/// `d/dx (x − k·2π) = 1`, and the backward pass is the same as for the
+/// unwrapped angle.
+pub fn wrap_angle<const D: usize>(angles: Tensor<D>) -> Tensor<D> {
+    let two_pi = 2.0 * std::f32::consts::PI;
+    let k = (angles.clone().detach() * (1.0f32 / two_pi)).round();
+    helpers::sub_periods(angles, k, two_pi)
 }
 
 // ---------------------------------------------------------------------------
@@ -1449,7 +1482,7 @@ pub fn generator_increment_grouped<
 ///   stacked factors (`r` left rotor factors, `r` right rotor factors, then `q`
 ///   quaternion factors).
 /// - When `c > 0`, the abelian angle scan runs over `c` angles. When only
-///   `Complex2D` (and optional `Real1D`) is active, [`apply_rope_partial`]
+///   `Complex2D` (and optional `Real1D`) is active, [`apply_rope_trick_partial`]
 ///   preserves the reference MIMO half-and-half pair distance (`state_rank/2`).
 ///   When mixed with 4D blocks, `Complex2D` pairs within its `2·c` slice.
 ///
@@ -1724,7 +1757,7 @@ pub fn rotate_bc_forward(
             nheads,
             spec.complex_blocks,
         ]);
-        let b = apply_rope_partial::<5>(
+        let b = apply_rope_trick_partial::<5>(
             b_bsmhr,
             cum_angles_bsmha.clone(),
             spec.complex_dims(),
@@ -1732,7 +1765,7 @@ pub fn rotate_bc_forward(
         );
         let cum_angles_btmha =
             helpers::read_positions::<5, 6>(cum_angles_bsmha, 1, read_stride);
-        let c = apply_rope_partial::<5>(
+        let c = apply_rope_trick_partial::<5>(
             c_btmhr,
             cum_angles_btmha,
             spec.complex_dims(),
@@ -1832,7 +1865,7 @@ fn apply_mixed_slices(
     if let Some(ang) = angles {
         let w = spec.complex_dims();
         let slice = take_slice(&v, offset, w);
-        parts.push(apply_rope::<5>(slice, ang, rotate_pairwise));
+        parts.push(apply_rope_trick::<5>(slice, ang, rotate_pairwise));
         offset += w;
     }
     if spec.real_dims > 0 {

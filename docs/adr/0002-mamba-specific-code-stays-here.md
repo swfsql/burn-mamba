@@ -14,7 +14,10 @@ reference implementation, or a consumer.
 - An exception is rare. A mechanism that more than one family uses can have a
   family-specific setting in burn-stack. The code names it after the
   mechanism, not after the family, and its doc says why it is in burn-stack.
-- Every feature of this crate forwards to burn-stack. The `backend-*` cfgs take
-  effect where `burn_stack::impl_backend_ext_for_burn_backends!` expands, which
-  is in this crate. A backend that only one side adds loses its `BackendExt`
-  impls without an error.
+- Each feature of this crate that burn-stack also has forwards to it. The
+  `backend-*` cfgs take effect where
+  `burn_stack::impl_backend_ext_for_burn_backends!` expands, which is in this
+  crate. A backend that only one side adds loses its `BackendExt` impls without
+  an error.
+- This crate also holds the softmax attention family (ADR-0013). Its code
+  stays here too, for the same reason.

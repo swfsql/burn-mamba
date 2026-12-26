@@ -15,7 +15,7 @@
 //! 2. **State** — the per-channel state matrix. It compresses the
 //!    full past into a fixed size, for any number of tokens.
 //!
-//! [`Mamba1::zero_cache`] builds the cache of a fresh sequence. Mirrors
+//! [`Mamba1::fresh_cache`] builds the cache of a fresh sequence. Mirrors
 //! [`crate::mamba2::cache`]. The Mamba-1 state has no head axis.
 
 use crate::mamba1::prelude::*;
@@ -67,7 +67,7 @@ impl Mamba1 {
     /// # Panics
     /// If the shape of `a_log` or of `conv1d.weight` differs from the spec,
     /// for example on a stored tiled block.
-    pub fn zero_cache(&self, batch: usize, device: &Device) -> Mamba1Cache {
+    pub fn fresh_cache(&self, batch: usize, device: &Device) -> Mamba1Cache {
         self.check_a_log();
         self.check_conv1d();
         let spec = &self.spec;

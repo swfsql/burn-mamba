@@ -2,7 +2,7 @@
 //!
 //! [`Mamba3Cache`] is the cache that one block keeps between calls. The caches
 //! of a layer stack are a `Vec<Mamba3Cache>`, with one cache for each virtual
-//! layer. [`Mamba3::zero_cache`] builds the cache of a fresh sequence.
+//! layer. [`Mamba3::fresh_cache`] builds the cache of a fresh sequence.
 //! [`Mamba3::cache_with_state`] builds it with a learnable initial state.
 //!
 //! A cache holds:
@@ -243,7 +243,7 @@ impl Mamba3 {
     /// # Panics
     /// If the shape of a parameter that it reads differs from the spec, for
     /// example on a stored tiled block.
-    pub fn zero_cache(&self, batch: usize, device: &Device) -> Mamba3Cache {
+    pub fn fresh_cache(&self, batch: usize, device: &Device) -> Mamba3Cache {
         let ssm_bhpr = Tensor::zeros(
             [batch, self.nheads(), self.per_head_dim(), self.spec.state_rank],
             device,
@@ -255,9 +255,9 @@ impl Mamba3 {
         Mamba3Cache { ssm_bhpr, frame }
     }
 
-    /// The zero cache of `batch` rows, with the state `state_hpr` in each row.
+    /// The fresh cache of `batch` rows, with the state `state_hpr` in each row.
     /// It is the cache of a fresh sequence that starts from a learnable
-    /// initial state `h₀`. The frame cache is that of [`Self::zero_cache`]:
+    /// initial state `h₀`. The frame cache is that of [`Self::fresh_cache`]:
     /// the tap FIFO, the rotation and the registers of the positive systems.
     ///
     /// `ssm_bhpr` is `state_hpr` broadcast over the rows. So the cache keeps
@@ -318,7 +318,7 @@ impl Mamba3 {
             state_hpr.dims(),
             "state_hpr must have the shape [nheads, per_head_dim, state_rank]"
         );
-        let zero = self.zero_cache(batch, &state_hpr.device());
+        let zero = self.fresh_cache(batch, &state_hpr.device());
         let ssm_bhpr = state_hpr
             .unsqueeze_dim::<4>(0)
             .expand([batch, nheads, per_head_dim, state_rank]);

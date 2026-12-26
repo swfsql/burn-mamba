@@ -3,6 +3,10 @@
 //! last `width` entries. `start` is the origin field for a row with a reset,
 //! else the incoming field.
 //!
+//! For a field with no samples, the direct form takes the row of the start
+//! field when the last segment has no real sample. Else it takes the row of
+//! the field.
+//!
 //! The values are small integers, so each read is exact in `f16` too.
 
 use super::*;
@@ -80,9 +84,28 @@ fn direct(rows: &[Row], width: usize, zeros: bool) -> Vec<f32> {
     out
 }
 
+/// The direct form of [`RowEnd::start_where_empty`], `[batch, FEATURES]` on
+/// the host. The field is `sample` at position 0. A row with no real position
+/// in its last segment takes `origin` if it has a reset, else `incoming`.
+fn direct_start_where_empty(rows: &[Row]) -> Vec<f32> {
+    let mut out = Vec::new();
+    for (b, row) in rows.iter().enumerate() {
+        let first = row.starts.last().copied();
+        let empty = row.pad[first.unwrap_or(0)..].iter().all(|&pad| pad);
+        let value = match (empty, first) {
+            (false, _) => sample,
+            (true, None) => incoming,
+            (true, Some(_)) => origin,
+        };
+        out.extend((0..FEATURES).map(|f| value(b, 0, f)));
+    }
+    out
+}
+
 /// Builds the [`RowEnd`] of `rows`, reads along `axis` (1 or 2), and compares
-/// each read with its direct form. A call with no `p` has no padding, and a
-/// call with no `|` has no resets.
+/// each read with its direct form. It does the same for the start field of the
+/// empty rows. A call with no `p` has no padding, and a call with no `|` has no
+/// resets.
 fn check(rows: &[&str], chunk_len: usize, micro_steps: usize, width: usize, axis: usize) {
     let device = test_device();
     let rows: Vec<Row> = rows.iter().map(|r| parse(r)).collect();
@@ -125,6 +148,14 @@ fn check(rows: &[&str], chunk_len: usize, micro_steps: usize, width: usize, axis
 
     let got = row_end.read_after_zeros(samples, axis, width);
     assert_eq!(host(got), direct(&rows, width, true), "the read after zeros");
+
+    // A field with no axis of samples: one entry for each row.
+    let of_rows = |value: fn(usize, usize, usize) -> f32| {
+        tensor(batch, 1, value, &device).reshape([batch, FEATURES])
+    };
+    let got = row_end.start_where_empty(of_rows(sample), of_rows(incoming), Some(of_rows(origin)));
+    let got: Vec<f32> = got.into_data().try_into_vec_as::<f32>().unwrap();
+    assert_eq!(got, direct_start_where_empty(&rows), "the start field of the empty rows");
 }
 
 #[test]
@@ -158,6 +189,15 @@ fn last_segment_of_padding_only() {
     check(&["..|..|pp", "..|.p|pp", "|pp|..|.."], 2, 1, 1, 1);
 }
 
+/// The first row resets at its first position and holds only padding, so it
+/// takes the origin field. The third row holds only padding with no reset, so
+/// it takes the incoming field.
+#[test]
+fn reset_at_the_start_of_a_row_of_padding_only() {
+    check(&["|pppppp", "......", "pppppp", "..|..pp"], 2, 1, 3, 2);
+    check(&["|pppppp", "......", "pppppp", "..|..pp"], 2, 1, 1, 1);
+}
+
 /// With no padding, a read of at most one token cannot cross the last reset:
 /// it is one `narrow`.
 #[test]
@@ -174,6 +214,16 @@ fn resets_need_the_origin_field() {
     let row_end = RowEnd::new(None, Some((&reset_bn, 2)), 2);
     let samples = tensor(1, 4, sample, &device);
     row_end.read(samples, 1, 1, tensor(1, 1, incoming, &device), None);
+}
+
+#[test]
+#[should_panic(expected = "needs the origin field")]
+fn empty_rows_with_resets_need_the_origin_field() {
+    let device = test_device();
+    let pad_bs = Tensor::<2, Bool>::from_data(TensorData::new(vec![false, false, true, true], [1, 4]), &device);
+    let reset_bn = Tensor::<2, Bool>::from_data(TensorData::new(vec![false, true], [1, 2]), &device);
+    let row_end = RowEnd::new(Some(&pad_bs), Some((&reset_bn, 2)), 2);
+    row_end.start_where_empty(tensor(1, 1, sample, &device), tensor(1, 1, incoming, &device), None);
 }
 
 /// The read takes entries of `start`, with padding, with no padding and with

@@ -158,15 +158,15 @@ impl Block for MambaBlock {
         }
     }
 
-    /// The zero cache of the family of the block, tagged with that family.
-    fn zero_cache(&self, batch: usize, device: &Device) -> MambaCache {
+    /// The fresh cache of the family of the block, tagged with that family.
+    fn fresh_cache(&self, batch: usize, device: &Device) -> MambaCache {
         match self {
             #[cfg(feature = "mamba1")]
-            Self::Mamba1(b) => MambaCache::Mamba1(Block::zero_cache(b, batch, device)),
+            Self::Mamba1(b) => MambaCache::Mamba1(Block::fresh_cache(b, batch, device)),
             #[cfg(feature = "mamba2")]
-            Self::Mamba2(b) => MambaCache::Mamba2(Block::zero_cache(b, batch, device)),
+            Self::Mamba2(b) => MambaCache::Mamba2(Block::fresh_cache(b, batch, device)),
             #[cfg(feature = "mamba3")]
-            Self::Mamba3(b) => MambaCache::Mamba3(Block::zero_cache(b, batch, device)),
+            Self::Mamba3(b) => MambaCache::Mamba3(Block::fresh_cache(b, batch, device)),
         }
     }
 
