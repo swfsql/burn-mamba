@@ -2,7 +2,7 @@
 
 Repo: burn-mamba-example
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: `14-example-enums-byte-tokenizer-and-sampler.md`
 
@@ -376,6 +376,10 @@ The counts are 10 + 8 × 9 + 22 × 6 = 214. Each `Wqkv` becomes three parameters
 - Measured random-weight test margins: permutation error `5e-7` vs `0.23`
   without permutation, and step-mode / fast-path agreement `6e-7` with 15 of 30
   positions kept after the first.
-- Manual native gates pending (user approval required before fetching or
-  running the 2.72 GB checkpoint): coherent text, sequential/parallel agreement
-  over 100 bytes, and peak RSS (`VmHWM`) at most 6.0 GiB.
+- Manual native gates passed on `flex` (user run):
+  - Load time: about 25 s.
+  - Peak RAM: about 3 GB (below the 6.0 GiB gate).
+  - Generation rate: 1.35 bytes/s.
+  - Sequential greedy text: `"Mamba is the name of a species of venomous snake found in Africa. The snake is also known as the African rock python, the African rock python, ..."` (coherent start, then greedy repetition).
+  - Parallel greedy text matched the sequential start (`"Mamba is the name of a species"`).
+  - User approved resolving the ticket and pushing `burn-mamba-example` `main` while testing `MAMBA_SAMPLER=fallback` on CUDA.
