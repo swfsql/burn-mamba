@@ -2,7 +2,7 @@
 
 Repo: burn-mamba
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: `11-softmax-attention-family-and-contracts.md`
 
@@ -194,3 +194,37 @@ These rules come from `../burn-stack/docs/burn/config-semantics.md`.
   meaning of `is_causal` and of the mask.
 - Seam in `docs/agents/testing.md`: "Mechanism against its direct form". The general path is
   the direct form.
+
+## Comments
+
+- Pushed on `hybrid` at `d2c7a06424c15d5e66f7d7e27a200f4ce555aba1`, at version
+  `0.99.0`. Ticket 13 pins this commit.
+- `cargo test --lib --features dev-f16 softmax_attention -- --test-threads=1`
+  (26 passed) and `./scripts/check.sh` passed with zero warnings.
+- Mutation results in `src/softmax_attention/core.rs` (each reverted cleanly and
+  verified by diff checksum):
+  - M1 (no mask for padded `SoftmaxAttention`): failed
+    `the_fast_path_equals_the_general_path_from_an_empty_kv_cache` (diff 0.1699)
+    and `the_fast_path_gives_exact_zeros_at_padding`.
+  - M2 (`is_causal: true` with no mask for sliding window `s > window`): failed
+    `the_fast_path_equals_the_general_path_from_an_empty_kv_cache` (diff 0.2414).
+  - M3 (no KV write on the fast path): failed
+    `the_fast_path_equals_the_general_path_from_an_empty_kv_cache` (`k_bhcd`
+    diff 1.0) and `the_fast_path_cuts_the_attention_context_of_a_warm_cache`
+    (`k_bhcd` diff 0.9782).
+  - M4 (ignore `read_kv_cache`, always use general path): failed
+    `the_fast_path_cuts_the_attention_context_of_a_warm_cache` (output diff 0).
+  - M5 (no padded zeros on the fast path): failed
+    `the_fast_path_equals_the_general_path_from_an_empty_kv_cache` (diff 1.0324)
+    and `the_fast_path_gives_exact_zeros_at_padding`.
+  - M6 (shape assert `s <= c` only on general path): failed
+    `a_window_above_the_attention_capacity_panics_on_the_fast_path`.
+  - M7 (debug counter assert only on general path): failed
+    `a_forward_that_overflows_panics_on_the_fast_path_in_a_debug_build`.
+  - M8 (no NaN poison on the fast path): failed
+    `a_counter_at_the_limit_gives_nan_on_the_fast_path` (causal `start_b`).
+  - M8b (no `kv_count_b` limit on the fast path): failed
+    `a_counter_at_the_limit_gives_nan_on_the_fast_path` (sliding window
+    `kv_count_b`).
+  - M9 (`Default` gives `read_kv_cache = false`): failed
+    `the_default_options_read_the_kv_cache`.
