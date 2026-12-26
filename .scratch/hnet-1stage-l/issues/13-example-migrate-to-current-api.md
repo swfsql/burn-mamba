@@ -133,3 +133,18 @@ names `ssd_path` and `empty_caches`.
 - `docs/adr/0002-hardcoded-topologies.md`: why each value of a topology is explicit.
 - Seams in `docs/agents/testing.md` of burn-mamba-example: "Compiled-in checkpoint list",
   "Checkpoint against module" and "Sequential against parallel".
+
+## Comments
+
+- Committed locally on `main` in `burn-mamba-example` at
+  `70f24b6066ddd668d82b14c76da6d78ddca591ab` (version `0.11.0`, pinning
+  `burn-mamba` to `d2c7a06424c15d5e66f7d7e27a200f4ce555aba1`, single
+  `burn-stack` `0.53.0` in `Cargo.lock`). Not pushed.
+- Added `activation_bias: None` to the `GatedMlpConfig` struct literal in
+  `mamba3_187m::mlp` to satisfy burn-stack `0.53.0` while keeping plain SiLU.
+- `rg` check for old names found 0 matches, bench `cargo check` passed, and
+  `./scripts/check.sh` passed (38 tests passed, 2 ignored, both wasm builds
+  clean, zero warnings).
+- Manual gate pending: before (`120d533`) and after (`70f24b6`) native `flex`
+  runs of all four checkpoints by the user. Note that burn-stack ADR-0010
+  changed RMS norm to `sqrt(max(mean(x^2), eps))` between the two pins.
