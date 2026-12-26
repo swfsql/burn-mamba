@@ -365,3 +365,17 @@ The counts are 10 + 8 × 9 + 22 × 6 = 214. Each `Wqkv` becomes three parameters
   `docs/adr/0004-compile-time-list-run-time-pick.md`.
 - Seams in `docs/agents/testing.md` of burn-mamba-example: "Checkpoint against module", "Manifest
   against checkpoint", "Compiled-in checkpoint list" and "Sequential against parallel".
+
+## Comments
+
+- Committed locally on `main` in `burn-mamba-example` at
+  `1dfee71b664be9840dae10706417921d4a495905` (version `0.13.0`). Not pushed.
+- Automated checks passed with zero warnings: `./scripts/check.sh` (76 tests
+  passed, 2 ignored, both wasm builds clean), bench `cargo check`, native-only
+  `hnet-1stage-l` `cargo check`, and the wasm `compile_error!` check.
+- Measured random-weight test margins: permutation error `5e-7` vs `0.23`
+  without permutation, and step-mode / fast-path agreement `6e-7` with 15 of 30
+  positions kept after the first.
+- Manual native gates pending (user approval required before fetching or
+  running the 2.72 GB checkpoint): coherent text, sequential/parallel agreement
+  over 100 bytes, and peak RSS (`VmHWM`) at most 6.0 GiB.
