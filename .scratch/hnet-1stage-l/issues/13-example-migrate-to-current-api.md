@@ -2,7 +2,7 @@
 
 Repo: burn-mamba-example
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: `12-softmax-attention-fast-path.md`
 
@@ -145,6 +145,6 @@ names `ssd_path` and `empty_caches`.
 - `rg` check for old names found 0 matches, bench `cargo check` passed, and
   `./scripts/check.sh` passed (38 tests passed, 2 ignored, both wasm builds
   clean, zero warnings).
-- Manual gate pending: before (`120d533`) and after (`70f24b6`) native `flex`
-  runs of all four checkpoints by the user. Note that burn-stack ADR-0010
-  changed RMS norm to `sqrt(max(mean(x^2), eps))` between the two pins.
+- Manual gate passed: the user ran all four checkpoints (`mamba1-130m`,
+  `mamba2-130m`, `mamba3-siso-187m` and `mamba3-mimo-187m`) natively on `flex`
+  and reported all four ok.
