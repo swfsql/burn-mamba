@@ -5,40 +5,12 @@
 //! channels of B/C. See the [module header](crate::mamba3::rotation) for why
 //! these angles are a *state transition*, not a positional encoding.
 
+use crate::mamba3::rotation::wrap_angle;
 use burn::prelude::*;
 
 // ---------------------------------------------------------------------------
 // RoPE trick
 // ---------------------------------------------------------------------------
-
-/// Reduce angles modulo `2π` into `[−π, π]`, leaving the autodiff graph intact.
-///
-/// `sin`/`cos` are `2π`-periodic, so a subtraction of an integer multiple of
-/// `2π` does not change the rotation. In f16 and bf16, the dtype cannot hold
-/// `2π`, so the subtraction is in two parts (`helpers::sub_periods`).
-/// Otherwise, each wrap of the decode cache would lose `1.9·10⁻³` per turn.
-///
-/// `|angle| ≤ π` keeps precision in low-bit floats. About
-/// half of the representable `f16` values are in `|x| ≤ 1`, and the periodic
-/// `sin`/`cos` lose accuracy only when the argument drifts to large
-/// magnitudes. The same applies to the cumulative angle accumulator. Without
-/// this, it would grow without bound over a long sequence or many decode
-/// steps.
-///
-/// The wrap does not remove the rounding of the angle itself. In f16, the
-/// spacing at `|angle| ≈ π` is `2⁻⁹ ≈ 2·10⁻³`, and each decode step rounds the
-/// sum again. So a long f16 decode drifts: in a numpy simulation, 4096
-/// micro-steps of 1–2.5 rad drift by 0.18–0.82 rad. Only an f32 angle scan and an f32
-/// angle cache remove this drift.
-///
-/// The integer multiple `k` is `detach`ed, so autodiff sees it as a constant:
-/// `d/dx (x − k·2π) = 1`, and the backward pass is the same as for the
-/// unwrapped angle.
-pub fn wrap_angle<const D: usize>(angles: Tensor<D>) -> Tensor<D> {
-    let two_pi = 2.0 * std::f32::consts::PI;
-    let k = (angles.clone().detach() * (1.0f32 / two_pi)).round();
-    crate::mamba3::helpers::sub_periods(angles, k, two_pi)
-}
 
 /// Rotate the pairs of `x` along its last dimension (the RoPE trick).
 ///
@@ -66,7 +38,7 @@ pub fn wrap_angle<const D: usize>(angles: Tensor<D>) -> Tensor<D> {
 /// - `x`:      `[..., state_rank]` where `state_rank` is even
 /// - `angles`: `[..., state_rank / 2]`  (one angle per pair)
 /// - output:   same shape as `x`
-pub fn apply_rope<const D: usize>(
+pub fn apply_rope_trick<const D: usize>(
     x: Tensor<D>,
     angles: Tensor<D>,
     rotate_pairwise: bool,
@@ -113,8 +85,8 @@ pub fn apply_rope<const D: usize>(
 
 /// Apply the RoPE trick to only the rotation-active entries of the last
 /// dimension. The rest is unchanged. When `rotation_dim == state_rank` (a full
-/// rotation), this is [`apply_rope`]. `rotation_dim` must be positive: a block
-/// that rotates nothing is
+/// rotation), this is [`apply_rope_trick`]. `rotation_dim` must be positive: a
+/// block that rotates nothing is
 /// [`RotationKind::Real1D`](crate::mamba3::rotation::RotationKind::Real1D),
 /// which never comes here.
 ///
@@ -131,7 +103,7 @@ pub fn apply_rope<const D: usize>(
 ///   `state_rank/2 + n`. With a partial rotation, only the first
 ///   `num_rotation_angles` pairs turn. The other elements in both halves are
 ///   unchanged.
-pub fn apply_rope_partial<const D: usize>(
+pub fn apply_rope_trick_partial<const D: usize>(
     x: Tensor<D>,
     angles: Tensor<D>,
     rotation_dim: usize,
@@ -141,22 +113,23 @@ pub fn apply_rope_partial<const D: usize>(
 
     let state_rank = x.dims()[D - 1];
     if rotation_dim == state_rank {
-        return apply_rope::<D>(x, angles, rotate_pairwise);
+        return apply_rope_trick::<D>(x, angles, rotate_pairwise);
     }
 
     if rotate_pairwise {
         // Pairs are local. A slice of the first rotation_dim entries gives the
         // same result as the reference. The reference rotates the whole
         // headdim, with identity cos/sin for the tail pairs.
-        let x_rope = x.clone().narrow(D - 1, 0, rotation_dim);
+        let x_rope_trick = x.clone().narrow(D - 1, 0, rotation_dim);
         let x_rest = x.narrow(D - 1, rotation_dim, state_rank - rotation_dim);
-        let x_rope_rotated = apply_rope::<D>(x_rope, angles, true);
-        return Tensor::cat(vec![x_rope_rotated, x_rest], D - 1);
+        let x_rope_trick_rotated = apply_rope_trick::<D>(x_rope_trick, angles, true);
+        return Tensor::cat(vec![x_rope_trick_rotated, x_rest], D - 1);
     }
 
     // Half-and-half partial rotation: the pair distance must be `state_rank/2`,
-    // not `rotation_dim/2`. `apply_rope` on a slice of the first `rotation_dim`
-    // entries would pair within the slice and give the wrong rotation.
+    // not `rotation_dim/2`. `apply_rope_trick` on a slice of the first
+    // `rotation_dim` entries would pair within the slice and give the wrong
+    // rotation.
     let half = state_rank / 2;
     let num_rotation_angles = rotation_dim / 2;
     debug_assert!(
@@ -168,9 +141,9 @@ pub fn apply_rope_partial<const D: usize>(
     // rotation-active prefix from the pass-through suffix.
     let x_h1 = x.clone().narrow(D - 1, 0, half);
     let x_h2 = x.narrow(D - 1, half, half);
-    let x_h1_rope = x_h1.clone().narrow(D - 1, 0, num_rotation_angles);
+    let x_h1_rope_trick = x_h1.clone().narrow(D - 1, 0, num_rotation_angles);
     let x_h1_pass = x_h1.narrow(D - 1, num_rotation_angles, half - num_rotation_angles);
-    let x_h2_rope = x_h2.clone().narrow(D - 1, 0, num_rotation_angles);
+    let x_h2_rope_trick = x_h2.clone().narrow(D - 1, 0, num_rotation_angles);
     let x_h2_pass = x_h2.narrow(D - 1, num_rotation_angles, half - num_rotation_angles);
 
     // angles: [..., num_rotation_angles]. It broadcasts element-wise against
@@ -178,8 +151,8 @@ pub fn apply_rope_partial<const D: usize>(
     let angles = wrap_angle(angles);
     let cos = angles.clone().cos();
     let sin = angles.sin();
-    let x_h1_rot = cos.clone() * x_h1_rope.clone() - sin.clone() * x_h2_rope.clone();
-    let x_h2_rot = sin * x_h1_rope + cos * x_h2_rope;
+    let x_h1_rot = cos.clone() * x_h1_rope_trick.clone() - sin.clone() * x_h2_rope_trick.clone();
+    let x_h2_rot = sin * x_h1_rope_trick + cos * x_h2_rope_trick;
 
     // Reassemble: [ first-half-rotated | first-half-passthrough | second-half-rotated | second-half-passthrough ]
     let x_h1_out = Tensor::cat(vec![x_h1_rot, x_h1_pass], D - 1);

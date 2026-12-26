@@ -186,8 +186,8 @@
 //!   does the same work in one call.
 //! - The rotation applies to B and C before the SSD calls. Its one entry
 //!   point is [`rotate_bc_forward`](crate::mamba3::rotation::rotate_bc_forward)
-//!   ([`apply_rope`](crate::mamba3::rotation::rope::apply_rope) for the
-//!   abelian kind, a quaternion scan for the others).
+//!   ([`apply_rope_trick`](crate::mamba3::rotation::rope_trick::apply_rope_trick)
+//!   for the abelian kind, a quaternion scan for the others).
 //! - The MIMO expansion multiplies the V tensor by the per-rank `mimo_x`
 //!   projection.
 //!

@@ -13,7 +13,7 @@
 //! collapse to a `cumsum` of angles (`Complex2D`), and gradient parity.
 
 use super::*;
-use crate::mamba3::rotation::rope::apply_rope;
+use crate::mamba3::rotation::rope_trick::apply_rope_trick;
 use crate::ssd_path::SsdPath;
 use burn_stack::utils::test_helpers::{dtype_tol, max_abs_diff, max_rel_diff};
 use burn::module::Param;
@@ -683,13 +683,14 @@ fn single_axis_collapses_to_cumsum() {
 
 // ---------------------------------------------------------------------------
 // 5. k=2 cross-check: the abelian restriction of the quaternion pathway
-//    reproduces the *production* rotation (`apply_rope`, the `Complex2D` kind).
+//    reproduces the *production* rotation (`apply_rope_trick`, the `Complex2D`
+//    kind).
 // ---------------------------------------------------------------------------
 
 /// A single quaternion's left-multiplication `L_q` is **isoclinic**: with
 /// `q = (cos φ, sin φ, 0, 0)` it rotates both the `(0,1)` and `(2,3)` planes of
-/// its 4-block by the same angle `φ`. The production `apply_rope` (interleaved)
-/// rotates each 2-pair `(0,1),(2,3),…` by its own angle.
+/// its 4-block by the same angle `φ`. The production `apply_rope_trick`
+/// (interleaved) rotates each 2-pair `(0,1),(2,3),…` by its own angle.
 ///
 /// The test restricts the quaternion machinery to a single fixed axis (the
 /// abelian case). It also locks the two rotation pairs of each block to a
@@ -736,12 +737,12 @@ fn k2_quaternion_matches_production_rotation() {
         .unsqueeze_dim::<5>(4) // [b,s,h,J,1]
         .expand([batch, sequence, nheads, blocks, 2]) // [b,s,h,J,2]
         .reshape([batch, sequence, nheads, state_rank / 2]); // [b,s,h,r/2]
-    let b_rope = apply_rope::<4>(bvec, angles_bshr2, /* rotate_pairwise = */ true);
+    let b_rope_trick = apply_rope_trick::<4>(bvec, angles_bshr2, /* rotate_pairwise = */ true);
 
-    let d = max_abs_diff(b_quat, b_rope);
+    let d = max_abs_diff(b_quat, b_rope_trick);
     assert!(
         d < dtype_tol(VAL_TOL),
-        "k=2 quaternion vs production apply_rope: max abs diff = {d:.6} (tol {})", dtype_tol(VAL_TOL)
+        "k=2 quaternion vs production apply_rope_trick: max abs diff = {d:.6} (tol {})", dtype_tol(VAL_TOL)
     );
 }
 
