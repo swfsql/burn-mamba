@@ -4,7 +4,8 @@ Repo: burn-mamba
 
 Status: ready-for-agent
 
-Blocked by: `08-burn-stack-grad-horizon-hook.md`, `09-mamba3-rope-trick-rename.md`
+Blocked by: `08-burn-stack-grad-horizon-hook.md`, `09-mamba3-rope-trick-rename.md`,
+`16-mamba3-empty-row-rotation.md`
 
 Spec: `../spec.md`
 
@@ -93,7 +94,8 @@ The order of the tickets of this effort is below. They all stay in
 | `07-reconcile-burn-stack-branches.md` | burn-stack | none |
 | `08-burn-stack-grad-horizon-hook.md` | burn-stack | 07 |
 | `09-mamba3-rope-trick-rename.md` | burn-mamba | none |
-| `10-burn-mamba-pin-gates-and-padding-prep.md` (this ticket) | burn-mamba | 08, 09 |
+| `16-mamba3-empty-row-rotation.md` | burn-mamba | none |
+| `10-burn-mamba-pin-gates-and-padding-prep.md` (this ticket) | burn-mamba | 08, 09, 16 |
 | `11-softmax-attention-family-and-contracts.md` | burn-mamba | 10 |
 | `12-softmax-attention-fast-path.md` | burn-mamba | 11 |
 | `13-example-migrate-to-current-api.md` | burn-mamba-example | 12 |
@@ -105,6 +107,9 @@ What the blockers deliver:
 - **Ticket 08.** burn-stack 0.53.0, on one branch, with `Block::takes_grad_horizon`. Its
   default is `true`, so the Mamba blocks need no change.
 - **Ticket 09.** burn-mamba 0.96.0, with `rope_trick` in the names of the RoPE-trick code.
+- **Ticket 16.** A Mamba-3 row with no real token returns its rotation untouched, in value and
+  in gradient. Without it, the new comparison of the incoming cache fails for `Quaternion4D`
+  and `Rotor4D`.
 
 Facts and reasons:
 
