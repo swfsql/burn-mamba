@@ -187,3 +187,12 @@ The order of the tickets of this effort is below. They all stay in
 - Seams in `docs/agents/testing.md` of burn-mamba-example: "Tokenizer pieces", "Compiled-in
   checkpoint list", "Checkpoint against module" and "Asset state". The finite check has no
   row. Its test goes next to `LogitsProcessorWrapper`, and this ticket adds a row for it.
+
+## Comments
+
+- Committed locally on `main` in `burn-mamba-example` at
+  `24861813c713f7160c4a3e5c3cc1774e2e37c903` (version `0.12.0`). Not pushed.
+- Bench `cargo check` passed and `./scripts/check.sh` passed (52 tests passed,
+  2 ignored, both wasm builds clean, zero warnings).
+- Manual gate pending: native `flex` run of one checkpoint by the user to
+  check that sequential and parallel text match Ticket 13 (`70f24b6`).
