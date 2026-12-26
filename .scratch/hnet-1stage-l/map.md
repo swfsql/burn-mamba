@@ -97,6 +97,15 @@ gates, like the other examples do:
   file loads natively in 11.2 s, with 2.70 GiB of anon memory and a peak RSS
   of 4.80 GiB, against the 10 GiB cap. The file is now in the hub cache of
   this machine.
+- [A byte model in burn-mamba-example](issues/06-byte-model-in-example.md): a
+  native-only checkpoint, `hnet-1stage-l`, last in `CHECKPOINTS`. Enums for the
+  network, the caches and the tokenizer keep one run wrapper. The load module
+  splits `Wqkv` and permutes Wq and Wk (214 tensors to 258 parameters).
+
+  The agreement gate is greedy, with no repeat penalty: 400 bytes by step and
+  100 bytes by forward. The attention capacity is 400, and the logits must be
+  finite before each sample. Two prerequisite tickets come first: reconcile
+  the burn-stack branches, and move burn-mamba-example to the current API.
 
 ## Not yet specified
 
@@ -115,10 +124,19 @@ gates, like the other examples do:
   the cap is free ([load probe](issues/05-load-probe.md)). That is at most
   about 27k positions for one row, before the activations.
 
-  Each call, also a step, copies the whole rotary table of each layer. So
-  burn-mamba-example sets `default_max_window` to its longest forward window,
-  not to the attention capacity
-  ([ticket 04](issues/04-softmax-attention-block-contracts.md)).
+  For `hnet_1stage_L`, burn-mamba-example sets the attention capacity to 400
+  ([ticket 06](issues/06-byte-model-in-example.md)). The KV caches then take
+  about 103 MiB. The cost of longer prompts stays open.
+
+  Each call, also a step, copies the whole rotary table of each layer
+  ([ticket 04](issues/04-softmax-attention-block-contracts.md)). At 400
+  positions, the tables of the main stack take only about 1.61 MiB. So the
+  example sets `default_max_window` to the attention capacity, which removes a
+  second limit. With a very large attention capacity, a caller must size
+  `default_max_window` to its longest forward window instead.
+- **Bench and kernels cases for `hnet_1stage_L` in burn-mamba-example.** For
+  now, `benches/model.rs` skips the H-Net entries
+  ([ticket 06](issues/06-byte-model-in-example.md)).
 - **Load in f16 or bf16.** The f32 load fits on the CPU, so the destination
   does not need it. The checkpoint is F32 only. f16 or bf16 can still matter
   for a GPU backend with small VRAM, or to halve the KV caches of the main

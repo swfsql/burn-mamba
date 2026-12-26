@@ -261,8 +261,14 @@ into the KV cache and advances both counters, so each rule here also holds with
 - A host assert on the shape is always on: `s ≤ c`.
 - A host assert on the counter, in the forward under `debug_assertions`,
   reads `max(kv_count + len)`. The step does no host read, because a captured
-  step must not read back to the host. The caller checks `kv_fill` outside
-  the capture. The example does this each time it reads the sampled byte.
+  step must not read back to the host. So the caller has two checks to make,
+  outside the capture:
+  - **The count.** Check `kv_count_b ≤ c`, or bound the sequence length to `c`
+    before the run. Do not use `kv_fill` for this check. It saturates at `c`,
+    so it cannot tell a full KV cache from one that overflowed.
+  - **The values.** Check that the outputs or the logits are finite. NaN poison
+    can look like a normal stop. For example, the argmax of 256 NaN logits can
+    be 255, which is the EOS of a byte model (ticket 06).
 
 ### Cache traversal and gradient horizon
 
