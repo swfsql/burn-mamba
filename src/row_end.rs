@@ -49,6 +49,17 @@
 //! A last segment that holds only padding has `e ≤ s`, and its read is
 //! `start`: the field of the origin.
 //!
+//! # Empty rows
+//!
+//! A row is empty when its last segment has no real token: `e ≤ s`. A
+//! cumulative field, such as the rotation of Mamba-3, has no samples to read.
+//! The call computes it from its start field and all positions of the row. On
+//! an empty row, that work can round the value or change the gradient.
+//!
+//! So an empty row takes its row of the start field
+//! ([`RowEnd::start_where_empty`]). Its value is then exact, and its full
+//! gradient goes to the start field. A call with no padding has no empty row.
+//!
 //! # One `narrow`
 //!
 //! The gather and the `cat` cost memory. A read is one `narrow`, with no
@@ -74,7 +85,8 @@
 use burn::prelude::*;
 
 /// The row-end reader of one call: it reads each "last samples" cache field
-/// at the row end of each row. See the module header.
+/// at the row end of each row. For a cumulative field, it gives each empty row
+/// its start field. See the module header.
 pub(crate) struct RowEnd {
     /// `[batch]`: the row end of each row. `None` when no row of the call has
     /// padding. Each row end is then the end of the call.
@@ -126,16 +138,67 @@ impl RowEnd {
         incoming: Tensor<D>,
         origin: Option<Tensor<D>>,
     ) -> Tensor<D> {
+        self.read_after(samples, axis, width, self.start_field(incoming, origin))
+    }
+
+    /// `field`, where each empty row takes its row of the start field. A row
+    /// is empty when its last segment has no real token. See the module header.
+    ///
+    /// The three tensors have the same shape. Axis 0 is the batch, and no axis
+    /// holds samples. The start field is `origin` for a row with a reset in
+    /// the call, else `incoming`. A call with no resets does not read
+    /// `origin`. A call with no padding has no empty row, so the method
+    /// returns `field` and runs no op.
+    ///
+    /// # Panics
+    ///
+    /// If the call has padding and resets, and `origin` is `None`.
+    #[cfg_attr(not(feature = "mamba3"), allow(dead_code))]
+    pub fn start_where_empty<const D: usize>(
+        &self,
+        field: Tensor<D>,
+        incoming: Tensor<D>,
+        origin: Option<Tensor<D>>,
+    ) -> Tensor<D> {
+        let Some(end_b) = &self.end_b else {
+            return field;
+        };
+        let start = self.start_field(incoming, origin)();
+        assert_eq!(field.dims(), start.dims());
+        let empty_b = match &self.resets {
+            None => end_b.clone().lower_equal_elem(0),
+            Some((reset_bn, chunk_len)) => end_b.clone().lower_equal(last_segment_start_b(reset_bn, *chunk_len)),
+        };
+        replace_rows(field, empty_b, start)
+    }
+
+    /// The start field of each row: `origin` for a row with a reset in the
+    /// call, else `incoming`. The check of `origin` runs at once. The ops run
+    /// when the caller calls the result, because a read can skip the start
+    /// field.
+    ///
+    /// # Panics
+    ///
+    /// If the call has resets and `origin` is `None`.
+    fn start_field<const D: usize>(
+        &self,
+        incoming: Tensor<D>,
+        origin: Option<Tensor<D>>,
+    ) -> impl FnOnce() -> Tensor<D> {
         let reset_bn = self.resets.as_ref().map(|(reset_bn, _)| reset_bn);
         assert!(
             reset_bn.is_none() || origin.is_some(),
             "a row-end read in a call with resets needs the origin field. The last segment of a row \
              with a reset starts from it"
         );
-        self.read_after(samples, axis, width, || match reset_bn.zip(origin) {
+        move || match reset_bn.zip(origin) {
             None => incoming,
-            Some((reset_bn, origin)) => origin_where_reset(incoming, origin, reset_bn),
-        })
+            Some((reset_bn, origin)) => {
+                let [batch, _nchunks] = reset_bn.dims();
+                let reset_b = reset_bn.clone().any_dim(1).reshape([batch]);
+                replace_rows(incoming, reset_b, origin)
+            }
+        }
     }
 
     /// [`Self::read`] with zeros for `start` in each row. The decay of the
@@ -196,18 +259,13 @@ impl RowEnd {
     }
 }
 
-/// `incoming`, where each row with a reset takes its row of `origin`: the
-/// field that the last segment of each row starts from. Axis 0 is the batch.
-fn origin_where_reset<const D: usize>(
-    incoming: Tensor<D>,
-    origin: Tensor<D>,
-    reset_bn: &Tensor<2, Bool>,
-) -> Tensor<D> {
-    let dims = incoming.dims();
+/// `x`, where each row that is `true` in `rows_b` takes its row of `source`.
+/// Axis 0 is the batch.
+fn replace_rows<const D: usize>(x: Tensor<D>, rows_b: Tensor<1, Bool>, source: Tensor<D>) -> Tensor<D> {
+    let dims = x.dims();
     let mut shape = [1usize; D];
     shape[0] = dims[0];
-    let reset_rows = reset_bn.clone().any_dim(1).reshape(shape).expand(dims);
-    incoming.mask_where(reset_rows, origin)
+    x.mask_where(rows_b.reshape(shape).expand(dims), source)
 }
 
 /// The first position of the last segment of each row, `[batch]`. A row with

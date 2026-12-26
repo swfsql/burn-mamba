@@ -26,6 +26,11 @@
 //! ([`Mamba3FrameCache`]) of the cache. Only the scan of each pathway writes
 //! the state.
 //!
+//! A row is empty when its last segment has no real token. The entry returns
+//! the start rotation of an empty row untouched, in value and in gradient. The
+//! start rotation is that of the origin for a row with a reset, else that of
+//! the incoming cache. See [`crate::row_end`].
+//!
 //! A bug in the frame fails both pathways alike, and a parity test cannot show
 //! it. So the tests of this module compare the split and the tail with their
 //! definitions (ADR-0007).
@@ -277,6 +282,30 @@ impl Mamba3 {
             self.spec.rotation_spec(),
             packed.as_ref().map(|p| (&p.segments.start_bs, p.origin.frame.rotation.clone())),
         );
+        // An empty row returns its start rotation untouched. The scan ends
+        // with a normalization of the quaternion. That normalization rounds
+        // the value again, and its backward removes the radial part of the
+        // gradient. One rule covers each kind that turns.
+        let incoming = cache.frame.rotation.clone();
+        let origin = packed.as_ref().map(|p| p.origin.frame.rotation.clone());
+        let new_rotation = match new_rotation {
+            RotationState::Real(_) => incoming.expect_real(),
+            RotationState::Angle(field) => RotationState::Angle(row_end.start_where_empty(
+                field,
+                incoming.angle(),
+                origin.map(RotationState::angle),
+            )),
+            RotationState::Quaternion(field) => RotationState::Quaternion(row_end.start_where_empty(
+                field,
+                incoming.quaternion(),
+                origin.map(RotationState::quaternion),
+            )),
+            RotationState::Rotor(field) => RotationState::Rotor(row_end.start_where_empty(
+                field,
+                incoming.rotor(),
+                origin.map(RotationState::rotor),
+            )),
+        };
         san(&b_bsmhr);
         san(&c_btmhr);
         new_rotation.sanity();

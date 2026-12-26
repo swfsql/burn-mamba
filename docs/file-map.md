@@ -7,7 +7,7 @@ A directory `x/` next to a file `x.rs` holds only the `tests.rs` of `x.rs`.
 src/
 ├─ padding.rs            right padding inside a block
 ├─ packing.rs            packed segments (`forward_packed`)
-├─ row_end.rs            `RowEnd`: the read of each "last samples" cache field at the row end
+├─ row_end.rs            `RowEnd`: the read of each "last samples" cache field at the row end, the start field of an empty row
 ├─ spec_check.rs         the check of a block spec against the shapes of the parameters (ADR-0012)
 ├─ ssd_path.rs           `SsdPath`: the SSD path of Mamba-2 and Mamba-3
 ├─ standard_ssd/         the standard SSD scan on primitives (ADR-0010)

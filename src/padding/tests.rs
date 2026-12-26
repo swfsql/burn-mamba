@@ -6,6 +6,11 @@
 //!
 //! Each call continues an unpadded one, so the cache that it reads is not
 //! fresh. A row with no real token at all must return that cache untouched.
+//!
+//! One more check covers the rotation of Mamba-3, in a padded call and in a
+//! packed call. A row whose last segment has no real token returns its start
+//! rotation, with no difference. The full gradient goes to that start
+//! rotation.
 
 #[cfg(feature = "mamba1")]
 use crate::mamba1::prelude::*;
@@ -265,6 +270,108 @@ fn padded_mamba3_is_each_row_alone() {
             |x, cache, pad| block.forward_single_ssd(x, cache, &scan_options, pad),
             |c: &Mamba3Cache| mamba3_fields!(c),
         );
+    }
+}
+
+/// Makes the rotation of `cache` a new leaf that takes gradients. Returns that
+/// leaf, `[batch, everything else]`.
+#[cfg(feature = "mamba3")]
+fn rotation_leaf(cache: &mut Mamba3Cache) -> Tensor<2> {
+    fn leaf<const D: usize>(t: &mut Tensor<D>) -> Tensor<2> {
+        let leaf = rows(t).detach().require_grad();
+        *t = leaf.clone().reshape(t.dims());
+        leaf
+    }
+    match &mut cache.frame.rotation {
+        RotationState::Real(_) => panic!("a real transition holds no rotation"),
+        RotationState::Angle(t) => leaf(t),
+        RotationState::Quaternion(t) | RotationState::Rotor(t) => leaf(t),
+    }
+}
+
+/// The rotation of a cache, `[batch, everything else]`. An angle stays an
+/// angle, so a turn of `2π` is a difference.
+#[cfg(feature = "mamba3")]
+fn rotation_rows(cache: &Mamba3Cache) -> Tensor<2> {
+    match &cache.frame.rotation {
+        RotationState::Real(_) => panic!("a real transition holds no rotation"),
+        RotationState::Angle(t) => rows(t),
+        RotationState::Quaternion(t) | RotationState::Rotor(t) => rows(t),
+    }
+}
+
+/// A row is empty when its last segment has no real token. The call returns
+/// the start rotation of that row untouched, in value and in gradient. The
+/// start rotation is that of the origin for a row with a reset, else that of
+/// the incoming cache.
+///
+/// Row 1 of each call is empty, and row 0 is full:
+///
+/// - padded: row 1 holds only padding, with no reset,
+/// - packed: row 1 has real tokens in its first chunk. It has a reset at its
+///   second chunk, which holds only padding.
+///
+/// The loss is `sum(w · rotation)` over row 1, so the gradient of its start
+/// rotation is `w`.
+#[cfg(feature = "mamba3")]
+#[test]
+fn empty_row_returns_its_start_rotation() {
+    const CHUNK: usize = 2;
+    const TOKENS: usize = 2 * CHUNK;
+    const MICRO_STEPS: usize = 2;
+    let device = test_device().autodiff();
+    let normal = Distribution::Normal(0.0, 1.0);
+    // `Minimal` takes no resets.
+    let scan_options = Mamba3ScanOptions::new(SsdPath::Serial).with_chunk_len(Some(CHUNK * MICRO_STEPS));
+    for kind in [RotationKind::Complex2D, RotationKind::Quaternion4D, RotationKind::Rotor4D] {
+        // Single-SSD delegates to double-SSD for a pattern with no tap.
+        let block = mamba3(kind, TapPattern::Vertical, MICRO_STEPS, 1, Gain::Projected, Tropical::None).init(&device);
+        for (pathway, packed) in [
+            (Pathway::DoubleSsd, false),
+            (Pathway::DoubleSsd, true),
+            (Pathway::SingleSsd, false),
+            (Pathway::SingleSsd, true),
+        ] {
+            let what = format!("{kind:?}, {pathway:?}, packed {packed}");
+            let forward = match pathway {
+                Pathway::DoubleSsd => Mamba3::forward_double_ssd_packed,
+                Pathway::SingleSsd => Mamba3::forward_single_ssd_packed,
+            };
+            let warm_cache = || {
+                let x0 = Tensor::<3>::random([2, PREFIX, D_MODEL], normal, &device);
+                forward(&block, x0, None, None, &scan_options, None, None).1
+            };
+            let (mut incoming, mut origin) = (warm_cache(), warm_cache());
+            let (incoming_leaf, origin_leaf) = (rotation_leaf(&mut incoming), rotation_leaf(&mut origin));
+
+            let x = Tensor::<3>::random([2, TOKENS, D_MODEL], normal, &device);
+            let (start_leaf, cache) = if packed {
+                let pad = pad_mask(&[TOKENS, CHUNK], TOKENS, &device);
+                // The first padded token of row 1 is the reset.
+                let reset = Tensor::<1, Int>::arange(0..(2 * TOKENS) as i64, &device)
+                    .equal_elem((TOKENS + CHUNK) as i64)
+                    .reshape([2, TOKENS]);
+                let (_, cache) =
+                    forward(&block, x, Some(incoming), Some(origin), &scan_options, Some(pad), Some(reset));
+                (&origin_leaf, cache)
+            } else {
+                let pad = pad_mask(&[TOKENS, 0], TOKENS, &device);
+                let (_, cache) = forward(&block, x, Some(incoming), None, &scan_options, Some(pad), None);
+                (&incoming_leaf, cache)
+            };
+
+            let got = rotation_rows(&cache).narrow(0, 1, 1);
+            let w = Tensor::<2>::random(got.dims(), normal, &device);
+            let grads = (got.clone() * w.clone()).sum().backward();
+            let start_grad = Tensor::from_inner(start_leaf.grad(&grads).expect("the start rotation has a gradient"));
+            assert_close(start_grad.narrow(0, 1, 1), w, GRAD_TOL, &format!("{what}: the gradient of the start rotation"));
+            if packed && let Some(grad) = incoming_leaf.grad(&grads) {
+                let largest = grad.abs().max().into_scalar::<f32>();
+                assert!(largest <= dtype_tol(GRAD_TOL), "{what}: the incoming rotation has a gradient of {largest}");
+            }
+            let diff = max_abs_diff(got, start_leaf.clone().narrow(0, 1, 1));
+            assert_eq!(diff, 0.0, "{what}: the rotation of the empty row moves");
+        }
     }
 }
 
