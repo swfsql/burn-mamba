@@ -2,7 +2,7 @@
 
 Repo: burn-mamba
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: None (can start immediately)
 
@@ -247,3 +247,29 @@ That document does not describe `mask_where`. These facts come from `float_mask_
   table row.
 
 ## Comments
+
+- Committed on `hybrid` at `d99219af815d433c392d72c39456900c8c2f9184`, keeping
+  version `0.96.0`.
+- `./scripts/check.sh` passed with zero warnings (340 lib tests, all example
+  tests, per-family builds, docs, host paths, and prose lint).
+- Before-fix results on `empty_row_returns_its_start_rotation`:
+  - `Quaternion4D`: gradient differed by 1.45 to 2.24 (limit about 0.003) in
+    both padded and packed cases on both pathways, with value drift up to
+    1.2e-7.
+  - `Rotor4D`: gradient differed by 1.51 to 2.70 (limit about 0.003) in both
+    padded and packed cases on both pathways, with value drift up to 1.2e-7.
+  - `Complex2D`: gradient passed (difference 0), value failed in the packed
+    case on both pathways (2e-8 to 1.2e-7), and value passed in the padded case
+    (difference 0).
+- Mutation results (each reverted cleanly and verified byte-identical):
+  - Removing the call in `plant_entry` failed
+    `empty_row_returns_its_start_rotation` (first at `Complex2D`, double-SSD,
+    packed). The pre-fix run above proved `Quaternion4D` and `Rotor4D` fail
+    too.
+  - Making `start_where_empty` read only `end_b == 0` failed
+    `packed_mamba3_streams_are_the_batch_of_their_sequences` on the stream with
+    `[9, 2, 0]` (chunk 3, call 5, origin cache field 3 gradient off by 1.66)
+    and failed `last_segment_of_padding_only` in `row_end`.
+  - Using `incoming` as the start field of every row failed the packed case of
+    `empty_row_returns_its_start_rotation` (gradient off by 2.82) and three
+    `row_end` tests.
