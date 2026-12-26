@@ -2,7 +2,7 @@
 
 Repo: burn-mamba
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: `10-burn-mamba-pin-gates-and-padding-prep.md`
 
@@ -399,3 +399,60 @@ These rules come from `../burn-stack/docs/burn/config-semantics.md`.
   `../burn-stack/src/reference/tests/grad_horizon.rs`.
 - Seams in `docs/agents/testing.md`: "Block contracts" (also the source of forward/step
   parity for this family) and "Mechanism against its direct form".
+
+## Comments
+
+- Committed on `hybrid` at `e2678b1e85166172ca58d6e2105d31b3b9e006d9`, at
+  version `0.98.0`.
+- `cargo test --lib --features dev-f16 softmax_attention -- --test-threads=1`
+  (19 passed), `cargo test --lib --features dev-f16 padding -- --test-threads=1`
+  (11 passed) and `./scripts/check.sh` passed with zero warnings.
+- Mutation results (each reverted cleanly and verified byte-identical):
+  - M01a (truncating `%` in KV write): failed `padded_rows_equal_each_row_alone`
+    and `padded_softmax_attention_is_each_row_alone`.
+  - M01b (truncating `%` in mask slot pairs): failed `forward_equals_step_unrolled`,
+    `forward_splits_into_windows_through_the_cache`,
+    `a_fresh_call_reduces_to_the_attention_op` and
+    `sliding_window_matches_its_definition`.
+  - M02 (zero padding before `output` projection): failed
+    `padded_softmax_attention_is_each_row_alone` and
+    `a_query_with_no_readable_pair_gives_zero`.
+  - M03 (sliding window `window + 1`): failed
+    `sliding_window_matches_its_definition`.
+  - M04 (table gather at `j` instead of `j + len_b`): failed
+    `forward_equals_step_unrolled`, `forward_splits_into_windows_through_the_cache`,
+    `rotary_state_reduces_to_burn` and `sliding_window_matches_its_definition`.
+  - M05 (wrong rotation sign): failed `a_fresh_call_reduces_to_the_attention_op`
+    and `rotary_state_reduces_to_burn`.
+  - M06 (traversal visits `kv_count_b` first): failed
+    `rotary_state_stays_plain_under_checkpointing`.
+  - M07 (detached `k` and `v` in KV write): failed `gradients_go_across_windows`.
+  - M09 (`s <= c` assert disabled, after tightening expected panic text):
+    failed `a_window_above_the_attention_capacity_panics`.
+  - M10 (debug counter assert disabled): failed
+    `a_forward_that_overflows_panics_in_a_debug_build`.
+  - M11 (overflow poison at `> c + 1`): failed
+    `the_step_that_overflows_gives_nan` and `only_the_row_that_overflows_gives_nan`.
+  - M12 (poison every row on any overflow): failed
+    `only_the_row_that_overflows_gives_nan`.
+  - M13 (counter limit set to infinity): failed `a_counter_at_the_limit_gives_nan`.
+  - M14 (`s <= L` assert disabled): failed
+    `a_window_above_the_rotary_table_panics`.
+  - M15 (`init` sliding-window assert disabled): failed
+    `a_sliding_window_above_the_attention_capacity_panics_in_init`.
+  - M16 (forward `c >= window` assert disabled): failed
+    `a_sliding_window_above_the_attention_capacity_panics_in_the_forward`.
+  - M17 (even-width rule removed): failed `an_odd_rotary_width_panics`.
+  - M18 (divisibility rule removed): failed
+    `n_heads_that_does_not_divide_d_model_panics`.
+  - M19 (`kv_fill` clamp at `c + 100`): failed
+    `kv_fill_saturates_at_the_attention_capacity`.
+  - M20 (`output` Muon spec dropped): failed `each_config_gives_four_muon_specs`.
+  - M21 (`len_b` ignores padding mask): failed `padded_rows_equal_each_row_alone`,
+    `padded_softmax_attention_is_each_row_alone` and
+    `only_the_row_that_overflows_gives_nan`.
+  - M08 / M08b (removing no-readable-pair un-hide or post-attention zero):
+    survived on `flex` because only padded queries can have no readable pair,
+    post-output padding zeroing zeroes them, and `flex` gives finite values on
+    fully hidden rows. Both guards stay in place for backends without that
+    guarantee.
