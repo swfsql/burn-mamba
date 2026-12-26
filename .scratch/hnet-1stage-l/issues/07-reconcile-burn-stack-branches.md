@@ -2,7 +2,7 @@
 
 Repo: burn-stack
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: None (can start immediately)
 
@@ -78,3 +78,11 @@ Only the method name `zero_cache` goes, in the two files above.
   `src/modules/hnet/routing.rs`: the methods to call.
 - `AGENTS.md` of burn-stack, "Workspace rules": the rules for a commit, a push
   and a version bump.
+
+## Comments
+
+- Pushed burn-stack merge commit `bd5f5cead2640b854ee7d8da5e649758a9c3129d` to
+  `main` and fast-forwarded `hybrid` to the same hash, at version `0.53.0`.
+- `rg -n "zero_cache" src docs README.md AGENTS.md` gave no matches.
+- `cargo test --lib activation -- --test-threads=1` and `./scripts/check.sh`
+  (345 passed, 0 failed, 4 ignored) passed.

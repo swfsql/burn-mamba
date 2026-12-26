@@ -2,7 +2,7 @@
 
 Repo: burn-mamba
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: None (can start immediately)
 
@@ -108,3 +108,14 @@ names in the script and the note. Each mention of them in our own prose changes 
   rename.
 - Seam in `docs/agents/testing.md`: "Mechanism against its direct form". The
   existing tests are the proof, and no new test is necessary.
+
+## Comments
+
+- Committed on `hybrid` at `c39d48cd2e860051086b0414533c7ffb7bb01767`, at
+  version `0.96.0`.
+- `rg -n "apply_rope\b|apply_rope_partial|rotation::rope\b|rope\.rs|_rope\b" src examples docs info scripts README.md`
+  matched only the three quoted `apply_rope` entries in `docs/source-terms.md`.
+- `cargo test --lib mamba3::rotation -- --test-threads=1`,
+  `cargo test --lib mamba3::helpers -- --test-threads=1`,
+  `python3 scripts/mamba-3/architecture_deltas.py` (35 passed, 0 failed), and
+  `./scripts/check.sh` passed with zero warnings.

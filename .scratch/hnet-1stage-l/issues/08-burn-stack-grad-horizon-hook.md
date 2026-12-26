@@ -2,7 +2,7 @@
 
 Repo: burn-stack
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: `07-reconcile-burn-stack-branches.md`
 
@@ -141,3 +141,30 @@ to the new switch of the test config.
   reads the text of a panic.
 - Seams in `docs/agents/testing.md` of burn-stack: "Containers with `RefBlock`"
   and "Block contracts".
+
+## Comments
+
+- Pushed burn-stack commit `102dc15e71880b98a453cd8b01d09b3e98bcc1f1` to `main`
+  and `hybrid`, keeping version `0.53.0`.
+- `cargo test --lib -- --test-threads=1` (309 passed, 0 failed, 4 ignored) and
+  `./scripts/check.sh` (353 passed, 0 failed, 4 ignored) passed.
+- Mutation results (each reverted cleanly):
+  - Required mutation for `a_stack_with_no_horizon_runs_a_block_that_takes_none`
+    (which passed before production code changed): ignoring `grad_horizon.is_none()`
+    in the check broke `a_stack_with_no_horizon_runs_a_block_that_takes_none`,
+    `a_call_with_a_late_horizon_refuses_a_block_that_takes_none`, and
+    `a_bidi_block_keeps_the_refusal_of_its_inner_blocks`.
+  - Extra mutations:
+    - Checking only layer 0 broke
+      `one_refusing_layer_refuses_the_horizon_of_the_stack`.
+    - Moving the `grad_tracked` assert after the non-autodiff return broke both
+      plain-device late-horizon tests.
+    - Removing the `LayersBuilder::init` assert broke the build panic tests.
+    - Checking only the straight block in `BidiBlock` broke
+      `a_bidi_block_takes_a_horizon_only_when_both_inner_blocks_do`.
+  - Both new cut-contract skip tests failed first (on `Breach::InnerBackend`
+    before the assert, then on the assert before the early return).
+- Note on pre-existing flake:
+  `modules::hnet::tests::predictor_and_mixed_forward_and_step_have_the_same_gradients`
+  failed once during an earlier run. Fifty-six isolated runs showed 3 failures
+  on unmodified `bd5f5ce` and 0 failures with this commit.
