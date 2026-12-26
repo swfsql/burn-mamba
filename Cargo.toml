@@ -134,5 +134,10 @@ path = "examples/tally/record/main.rs"
 name = "tally-drift"
 path = "examples/tally/drift/main.rs"
 
+# Optimize dependencies in dev and test builds so CPU backend tests run fast
+# while this crate stays unoptimized for quick incremental rebuilds.
+[profile.dev.package."*"]
+opt-level = 2
+
 # [patch."https://github.com/swfsql/burn-stack.git"]
 # burn-stack = { path = "../burn-stack" }
