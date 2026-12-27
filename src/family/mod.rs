@@ -18,6 +18,12 @@
 //! bidirectional stack. [`MambaScanOptions`] is the `Options` of the enum. A
 //! cache or scan options of the wrong family panic.
 //!
+//! A hybrid stack mixes the Mamba families and softmax attention: its block is
+//! an [`EitherBlock`](burn_stack::modules::EitherBlock) over a [`MambaBlock`]
+//! and a causal softmax attention block. The `hybrid` module holds its type
+//! aliases and its `{ shape, blocks }` configs
+//! (`docs/adr/0016-a-hybrid-stack-is-a-layer-stack-of-either-blocks.md`).
+//!
 //! This is also where the three families meet the generic stack: the
 //! `impl Block for Mamba{1,2,3}`, `impl CausalBlock for Mamba{1,2,3}` and
 //! `impl BlockConfig for Mamba{1,2,3}Config` blocks are in [`adapters`]. The
@@ -72,6 +78,10 @@ pub mod cache_traversal;
 /// The serializable `{ shape, block }` configs, and [`MambaBlockConfig`].
 #[cfg(any(feature = "mamba1", feature = "mamba2", feature = "mamba3"))]
 pub mod config;
+/// The hybrid stacks of Mamba layers and softmax attention layers: the type
+/// aliases and the `{ shape, blocks }` configs.
+#[cfg(all(feature = "softmax-attention", any(feature = "mamba1", feature = "mamba2", feature = "mamba3")))]
+pub mod hybrid;
 
 #[cfg(any(feature = "mamba1", feature = "mamba2", feature = "mamba3"))]
 pub use block::{
@@ -81,6 +91,11 @@ pub use block::{
 pub use config::{
     MambaBidiLayersConfig, MambaBlockConfig, MambaHNetVocabNetConfig, MambaLatentNetConfig,
     MambaVocabNetConfig,
+};
+#[cfg(all(feature = "softmax-attention", any(feature = "mamba1", feature = "mamba2", feature = "mamba3")))]
+pub use hybrid::{
+    MambaHybridBlock, MambaHybridBlockConfig, MambaHybridCache, MambaHybridLatentNet,
+    MambaHybridLatentNetConfig, MambaHybridOptions, MambaHybridVocabNet, MambaHybridVocabNetConfig,
 };
 
 #[cfg(all(test, feature = "_dev-test"))]

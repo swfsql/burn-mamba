@@ -4,7 +4,7 @@
 //! - exact outputs, and the class markers through the enum,
 //! - the fresh cache of Mamba-3,
 //! - an H-Net with stages of one family and a main stack of another,
-//! - the mismatch panics and the mixed-stack rule.
+//! - the mismatch panics and the rule of two Mamba families in one stack.
 //!
 //! `block_contract.rs` runs the block contracts on the enum.
 
@@ -578,12 +578,14 @@ fn wrong_cache_panics() {
     let _ = b.forward(x, Some(caches), MambaScanOptions::mamba3_default(), None, None);
 }
 
-/// A hand-built mixed stack panics at its first `forward` (one `Options` value)
-/// and at a `step` with no cache (the first block sizes each fresh cache). Only
-/// a `step` from caches that the caller built slot by slot runs.
+/// A hand-built stack of two Mamba families panics at its first `forward`,
+/// because [`MambaScanOptions`] is one value. A `step` takes no options, and
+/// each virtual layer starts from the fresh cache of its own real layer. So a
+/// `step` with no cache runs, and it equals a `step` from the fresh cache of
+/// each block.
 #[test]
 #[cfg(all(feature = "mamba2", feature = "mamba3"))]
-fn mixed_stack_rules() {
+fn two_mamba_families_in_one_stack() {
     let device = test_device();
     let mut net: MambaLatentNet = latent_shape(2).init(MambaBlockConfig::Mamba3(m3()), &device);
     net.layers.real_layers[0].block = MambaBlock::Mamba2(BlockConfig::init_block(&m2(), &device));
@@ -591,12 +593,12 @@ fn mixed_stack_rules() {
     let x0 = x.clone().narrow(1, 0, 1).squeeze_dim(1);
 
     let forward = catch_unwind(AssertUnwindSafe(|| net.forward(x, None, MambaScanOptions::mamba3_default(), None, None)));
-    assert!(forward.is_err(), "a mixed stack must panic at its first forward");
-    let step = catch_unwind(AssertUnwindSafe(|| net.step(x0.clone(), None, None)));
-    assert!(step.is_err(), "a mixed stack must panic at a step with no cache");
+    assert!(forward.is_err(), "a stack of two Mamba families must panic at its first forward");
 
+    let (y_fresh, _) = net.step(x0.clone(), None, None);
     let caches: Vec<MambaCache> =
         net.layers.real_layers.iter().map(|layer| layer.block.fresh_cache(2, &device)).collect();
     let (y, _) = net.step(x0, Some(caches), None);
     assert_eq!(y.dims(), [2, 5]);
+    assert_eq!(max_abs_diff(y_fresh, y), 0.0, "a step with no cache and a step from the fresh caches");
 }

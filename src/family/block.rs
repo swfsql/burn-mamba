@@ -9,7 +9,10 @@
 //! call panics when its cache or its scan options are of another family than
 //! the block.
 //! `docs/adr/0009-family-choice-at-the-block.md` gives the consequences for the
-//! parameter paths, the caches and a mixed stack.
+//! parameter paths and the caches.
+//! `docs/adr/0016-a-hybrid-stack-is-a-layer-stack-of-either-blocks.md` gives
+//! the rules of a hybrid stack: a stack whose real layers hold blocks of more
+//! than one family.
 
 use crate::family::MambaScanOptions;
 use burn::prelude::*;

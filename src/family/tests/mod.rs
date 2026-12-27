@@ -8,6 +8,8 @@
 //!
 //! - `block.rs`: the family enum [`MambaBlock`](crate::family::MambaBlock),
 //! - `config.rs`: the `{ shape, block }` configs,
+//! - `hybrid.rs`: a whole hybrid network of Mamba-3 layers and causal softmax
+//!   attention layers, and its `{ shape, blocks }` config,
 //! - `initial_state.rs`: a learnable initial state in the cache or in the
 //!   origin of a call, on each SSD path,
 //! - `reset_align.rs`: the reset alignment of each family,
@@ -27,6 +29,8 @@ mod block_contract;
 #[cfg(feature = "mamba3")]
 mod capture;
 mod config;
+#[cfg(all(feature = "softmax-attention", feature = "mamba3"))]
+mod hybrid;
 #[cfg(any(feature = "mamba2", feature = "mamba3"))]
 mod initial_state;
 #[cfg(feature = "optim")]

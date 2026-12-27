@@ -66,7 +66,7 @@ pub fn train(
         None => PackLayout::default(),
         Some(_) => {
             let scan_options = &settings.scan_options;
-            let chunk = net.layers.real_layers[0].block.reset_align(scan_options).unwrap_or_else(|| {
+            let chunk = net.layers.reset_align(scan_options).unwrap_or_else(|| {
                 panic!("Mamba-1 and a Minimal SSD path take no packed rows: the scan options are {scan_options:?}")
             });
             let align = settings.pack_align.unwrap_or(chunk);

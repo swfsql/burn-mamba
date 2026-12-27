@@ -34,3 +34,4 @@ bidirectional stack or an H-Net varies per family.
   stage sizes its own zero caches. So they do not enforce the rule.
 - The caches of a layer stack are a `Vec<MambaCache>`, and each cache has its
   family tag.
+- ADR-0016 supersedes the rule that a stack holds one family.

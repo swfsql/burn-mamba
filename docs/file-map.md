@@ -50,13 +50,15 @@ src/
 │  ├─ causal.rs          `CausalSoftmaxAttention`: the causal block, its config and its trait impls
 │  ├─ softmax_attention.rs  `SoftmaxAttention`: the block without the causal mask, its config and its trait impls
 │  └─ tests.rs           the mechanisms against their direct forms (Burn, the attention op, the definitions)
-└─ family/               the run-time family choice (ADR-0009)
+└─ family/               the run-time family choice (ADR-0009) and the hybrid stacks (ADR-0016)
    ├─ mod.rs             `MambaScanOptions`, why the MIMO tensors are not Muon matrices
    ├─ block.rs           `MambaBlock`, `MambaCache`, the network aliases
    ├─ adapters.rs        `impl Block`/`CausalBlock`/`BlockConfig` of each family
    ├─ config.rs          `MambaBlockConfig`, the `{ shape, block }` configs
+   ├─ hybrid.rs          the hybrid stack aliases (`MambaHybridBlock`, …) and the `{ shape, blocks }` configs
    ├─ cache_traversal.rs  the cache traversal (`CacheTensors`) of each family: the one list of the tensors (backend hop, captured steps)
-   └─ tests/             the block contracts on each block setting and bidirectional setting (`block_contract.rs`), the tests that only Mamba needs
+   └─ tests/             the block contracts on each block setting, bidirectional setting and hybrid setting (`block_contract.rs`), the tests that only Mamba needs
+      ├─ hybrid.rs       a whole hybrid network: the caches, forward/step parity, the config, the paths, the Muon plan, the refusals
       └─ spec.rs         the block spec of each family: a read on a stored tiled block, the full check of `in_proj`
 build.rs                 the `cube_backend` cfg (the cubecl `backend-*` features)
 benches/layer.rs         single-block benches, run by `bench.sh`/`kernels.sh`

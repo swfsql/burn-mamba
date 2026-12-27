@@ -184,6 +184,12 @@ bidirectional stack is a `Layers<BidiBlock<M>>`. It has a `forward()` and no
 `Layers<BidiBlock<MambaBlock>>`. So they select the family at run time. See the
 [examples](#examples) for complete training and inference programs.
 
+A hybrid stack mixes the Mamba families and softmax attention in one layer
+stack. Its block is `MambaHybridBlock`, an `EitherBlock` of burn-stack that holds
+a `MambaBlock` or a `CausalSoftmaxAttention`. `MambaHybridLatentNetConfig` and
+`MambaHybridVocabNetConfig` take one block config for each real layer
+(ADR-0016).
+
 ## Two execution modes
 
 | Method | Mode | Best for | Cost per token |

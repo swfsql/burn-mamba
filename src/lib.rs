@@ -38,7 +38,9 @@
 //! latent/vocab networks. It also holds multi-gate
 //! residuals, class tokens, LR and virtual-layer schedules, and the Muon
 //! parameter groups. The [`family`] module holds `MambaBlock`, one enum over
-//! the three blocks, which selects a family at run time.
+//! the three blocks, which selects a family at run time. A layer stack can mix
+//! the Mamba families and softmax attention: the `family::hybrid` module holds
+//! the types and the configs of such a hybrid stack (ADR-0016).
 //!
 //! ## Two execution modes
 //!
@@ -100,6 +102,11 @@ pub mod prelude {
         MambaBidiLayers, MambaBidiLayersConfig, MambaBlock, MambaBlockConfig, MambaCache,
         MambaHNetVocabNet, MambaHNetVocabNetConfig, MambaLatentNet, MambaLatentNetConfig,
         MambaScanOptions, MambaVocabNet, MambaVocabNetConfig,
+    };
+    #[cfg(all(feature = "softmax-attention", any(feature = "mamba1", feature = "mamba2", feature = "mamba3")))]
+    pub use crate::family::{
+        MambaHybridBlock, MambaHybridBlockConfig, MambaHybridCache, MambaHybridLatentNet,
+        MambaHybridLatentNetConfig, MambaHybridOptions, MambaHybridVocabNet, MambaHybridVocabNetConfig,
     };
 
     // The block-generic composition layer (`burn-stack`).

@@ -17,23 +17,23 @@ of a whole hybrid network and burn-mamba ADR-0016. The pin moves to burn-stack
 
 ### Pin and version
 
-- [ ] Move both `rev` values of burn-stack in `Cargo.toml` to the pushed commit of
+- [x] Move both `rev` values of burn-stack in `Cargo.toml` to the pushed commit of
   ticket 02. Follow "The burn-stack pin" of `docs/agents/issue-tracker.md`.
-- [ ] Bump the version to `0.100.0`. The pin moves a burn-stack minor version.
-- [ ] Fix each break that burn-stack 0.54.0 gives in this repo. For example,
+- [x] Bump the version to `0.100.0`. The pin moves a burn-stack minor version.
+- [x] Fix each break that burn-stack 0.54.0 gives in this repo. For example,
   `src/padding/tests.rs` builds a `LayersBuilder` with `..LayersBuilder::new(2, block)`,
   and it must still compile. Fix the examples too.
-- [ ] Move `examples/tiny-stories/training.rs` from
+- [x] Move `examples/tiny-stories/training.rs` from
   `net.layers.real_layers[0].block.reset_align(..)` to
   `net.layers.reset_align(..)`. The value does not change for a stack of one
   family.
 
 ### Types and configs
 
-- [ ] Add `src/family/hybrid.rs`, behind
+- [x] Add `src/family/hybrid.rs`, behind
   `#[cfg(all(feature = "softmax-attention", any(feature = "mamba1", feature = "mamba2", feature = "mamba3")))]`.
   Export its items from `src/family/mod.rs` and from the prelude of the crate.
-- [ ] Add these type aliases:
+- [x] Add these type aliases:
 
   | Alias | Type |
   |---|---|
@@ -44,21 +44,21 @@ of a whole hybrid network and burn-mamba ADR-0016. The pin moves to burn-stack
   | `MambaHybridLatentNet` | `LatentNetwork<MambaHybridBlock>` |
   | `MambaHybridVocabNet` | `VocabNetwork<MambaHybridBlock>` |
 
-- [ ] Add `MambaHybridLatentNetConfig { shape: LatentShape, blocks: Vec<MambaHybridBlockConfig> }`
+- [x] Add `MambaHybridLatentNetConfig { shape: LatentShape, blocks: Vec<MambaHybridBlockConfig> }`
   and `MambaHybridVocabNetConfig { shape: VocabShape, blocks: Vec<MambaHybridBlockConfig> }`.
   Each derives `Config` and `Debug`. Each has:
   - `init(device)`, through `LatentShape::init_of` or `VocabShape::init_of`,
   - `muon_plan()`, through `NetworkShape::muon_plan_of`,
   - an `impl ModelConfigExt`, as the other configs of `src/family/config.rs` have.
-- [ ] Each struct doc states the rules: one config for each real layer (or one
+- [x] Each struct doc states the rules: one config for each real layer (or one
   config for all), the variant selects the family, and the options are
   `(MambaScanOptions, SoftmaxAttentionOptions)`.
-- [ ] Update the header of `src/family/block.rs`. It cites ADR-0009 for a mixed
+- [x] Update the header of `src/family/block.rs`. It cites ADR-0009 for a mixed
   stack. It then cites ADR-0016.
 
 ### ADR and docs
 
-- [ ] Write `docs/adr/0016-a-hybrid-stack-is-a-layer-stack-of-either-blocks.md`.
+- [x] Write `docs/adr/0016-a-hybrid-stack-is-a-layer-stack-of-either-blocks.md`.
   Its decision: a hybrid stack is a `Layers<EitherBlock<MambaBlock, CausalSoftmaxAttention>>`,
   with one block config for each real layer. Its consequences:
   - it supersedes the consequence of ADR-0009 that a stack holds one family, and
@@ -77,20 +77,20 @@ of a whole hybrid network and burn-mamba ADR-0016. The pin moves to burn-stack
     ticket decides the fix.
   - Give the considered options of burn-stack ADR-0016 by reference, and add the
     fourth arm of `MambaBlock` that ADR-0013 rejects.
-- [ ] In ADR-0009, add one line under its consequences: "ADR-0016 supersedes the
+- [x] In ADR-0009, add one line under its consequences: "ADR-0016 supersedes the
   rule that a stack holds one family." Do not change its other text.
-- [ ] Add an entry **Hybrid stack** to `GLOSSARY.md`: "A layer stack whose real
+- [x] Add an entry **Hybrid stack** to `GLOSSARY.md`: "A layer stack whose real
   layers hold blocks of more than one family."
-- [ ] Update `docs/file-map.md` with `src/family/hybrid.rs` and
+- [x] Update `docs/file-map.md` with `src/family/hybrid.rs` and
   `src/family/tests/hybrid.rs`.
-- [ ] Update the scope lines of `AGENTS.md`, `src/lib.rs` and `README.md`: a stack
+- [x] Update the scope lines of `AGENTS.md`, `src/lib.rs` and `README.md`: a stack
   can mix the Mamba families and softmax attention.
 
 ### Tests: block contracts
 
 Seam "Block contracts" of `docs/agents/testing.md`.
 
-- [ ] In `src/family/tests/block_contract.rs`, run each contract on two hybrid
+- [x] In `src/family/tests/block_contract.rs`, run each contract on two hybrid
   settings, behind the gate of `src/family/hybrid.rs`:
   - `MambaHybridBlockConfig::Left(MambaBlockConfig::Mamba3(m3()))`, with the
     options `(MambaScanOptions::Mamba3(scan), SoftmaxAttentionOptions::default())`
@@ -100,7 +100,7 @@ Seam "Block contracts" of `docs/agents/testing.md`.
     `causal_softmax_attention_settings`, with the options
     `(MambaScanOptions::mamba3_default(), SoftmaxAttentionOptions::default())`
     and the tolerance `SOFTMAX_ATTENTION_TOL`.
-- [ ] Each causal contract also runs on both settings.
+- [x] Each causal contract also runs on both settings.
 
 ### Tests: a hybrid network
 
@@ -125,21 +125,21 @@ The network of the spec is a `MambaHybridVocabNetConfig`:
 
 The tests:
 
-- [ ] `a_hybrid_network_starts_each_layer_from_its_own_cache`. The variants of
+- [x] `a_hybrid_network_starts_each_layer_from_its_own_cache`. The variants of
   `net.layers.fresh_caches(2, &device)` are `[L, L, R, L, L, L, R]`.
-- [ ] `a_hybrid_network_forward_equals_step_unrolled`. Both runs start from `None`
+- [x] `a_hybrid_network_forward_equals_step_unrolled`. Both runs start from `None`
   caches. Compare the logits and the caches.
-- [ ] `a_hybrid_network_splits_into_windows_through_the_caches`. A forward of 12
+- [x] `a_hybrid_network_splits_into_windows_through_the_caches`. A forward of 12
   positions equals a forward of 5 positions and then of 7 positions. Use the
   general path of attention (`read_kv_cache = true`).
-- [ ] `a_hybrid_config_json_round_trip_keeps_the_network`. Round-trip the config
+- [x] `a_hybrid_config_json_round_trip_keeps_the_network`. Round-trip the config
   through `config_to_json` and `MambaHybridVocabNetConfig::load_binary`. Load the
   record of the first network into the network of the parsed config. The logits
   are equal.
-- [ ] `the_parameter_paths_of_a_hybrid_network_hold_the_variant`. The paths hold
+- [x] `the_parameter_paths_of_a_hybrid_network_hold_the_variant`. The paths hold
   `layers.real_layers.0.block.Left.Mamba3.` and
   `layers.real_layers.2.block.Right.core.query.weight`.
-- [ ] `the_muon_plan_of_a_hybrid_network_selects_each_weight_once`. Use
+- [x] `the_muon_plan_of_a_hybrid_network_selects_each_weight_once`. Use
   `MuonPlan::describe` on the network:
   - exactly one spec selects each Mamba-3 projection of real layers 0 and 1,
   - exactly one spec selects each of `core.query.weight`, `core.key.weight`,
@@ -147,28 +147,28 @@ The tests:
   - `mlp.fc1.weight` and `mlp.fc2.weight` exist on real layers 2 and 3 only, and
     exactly one spec selects each one,
   - no spec selects the embedding, the LM head or `flag_head`.
-- [ ] `a_hybrid_network_takes_no_packed_rows`. `net.layers.reset_align(&options)`
+- [x] `a_hybrid_network_takes_no_packed_rows`. `net.layers.reset_align(&options)`
   is `None`, and `forward_packed` panics with "takes no packed rows".
-- [ ] `a_hybrid_network_refuses_a_gradient_horizon`. A config with
+- [x] `a_hybrid_network_refuses_a_gradient_horizon`. A config with
   `grad_horizon = Some(GradHorizon::last(2, 7))` panics at `init`.
-- [ ] `the_attention_layers_of_a_hybrid_network_read_their_own_options`. A forward
+- [x] `the_attention_layers_of_a_hybrid_network_read_their_own_options`. A forward
   with `read_kv_cache = false` from fresh caches gives the same logits as a
   forward with `read_kv_cache = true`. From a warm cache, the two differ.
 
 ### Close
 
-- [ ] Add `src/family/tests/hybrid.rs` to the row "Forward/step parity" of
+- [x] Add `src/family/tests/hybrid.rs` to the row "Forward/step parity" of
   `docs/agents/testing.md`.
-- [ ] Do a mutation run for each new test that did not fail first. Record each
+- [x] Do a mutation run for each new test that did not fail first. Record each
   result under `## Comments`. Include these breaks:
   - `muon_plan` of a hybrid config calls `NetworkShape::muon_plan` with
     `blocks[0]`,
   - `init` of a hybrid config ignores `blocks` after the first config,
   - the options tuple swaps its halves in one test.
-- [ ] Run `cargo test --lib -- --test-threads=1` and
+- [x] Run `cargo test --lib -- --test-threads=1` and
   `cargo test --examples -j 1 -- --test-threads=1`.
-- [ ] Run `cargo run --example reset-majority -- --training --inference`.
-- [ ] The complete check passes: `./scripts/check.sh`. Each per-family build in it
+- [x] Run `cargo run --example reset-majority -- --training --inference`.
+- [x] The complete check passes: `./scripts/check.sh`. Each per-family build in it
   gives no warning.
 
 ## Context
@@ -275,3 +275,106 @@ These rules come from `../burn-stack/docs/burn/config-semantics.md`.
 - Seams in `docs/agents/testing.md`: "Block contracts" and "Forward/step parity".
 
 ## Comments
+
+### Version
+
+The ticket asks for `0.100.0`. But `Cargo.toml` was already `0.100.0`: commit
+`105d49e5e` set it, and that commit is pushed. The pin move breaks the API, so
+the version is `0.101.0`.
+
+### Pin
+
+Both `rev` values are `4831c0fd982e2fd128cead243a2337869787ffcc` (burn-stack
+`4831c0f`, version 0.54.0, pushed). The `[patch]` stays commented out.
+`cargo check` updated `Cargo.lock`.
+
+### Breaks of burn-stack 0.54.0
+
+- The lib, the tests and the examples compiled with no change.
+  `src/padding/tests.rs` (`..LayersBuilder::new(2, block)`) still compiles.
+- `examples/tiny-stories/training.rs` calls `net.layers.reset_align(..)`.
+- One test broke at run time: `mixed_stack_rules` (`src/family/tests/block.rs`).
+  It asked that a stack of Mamba-2 and Mamba-3 panics at a `step` with no
+  cache. Ticket 01 gives each virtual layer the fresh cache of its own real
+  layer, so that step now runs. The test is now
+  `two_mamba_families_in_one_stack`. The first `forward` still panics, and a
+  step with no cache equals a step from the fresh cache of each block.
+
+### Test result
+
+- `cargo test --lib -- --test-threads=1`: 400 passed, 0 failed, 3 ignored.
+- `cargo test --examples -j 1 -- --test-threads=1`: each example passes.
+  `mnist-class` builds, and it has no tests.
+- `cargo run --example reset-majority -- --training --inference`: exit 0. The
+  validation accuracies of epoch 80 are 87.66% (random), 91.56% (long prefix)
+  and 77.62% (long suffix).
+- `./scripts/check.sh`: exit 0. Each per-family build gives no warning. The
+  first run found one long sentence in ADR-0016. The second run passed after
+  the fix.
+- Each comparison of `src/family/tests/hybrid.rs` passes at `dtype_tol(1e-4)`.
+  No tolerance changed.
+
+Tests that failed first: `mixed_stack_rules` (above). Each new test passed at
+its first run. The hybrid types are new, and the mechanisms are in burn-stack.
+The mutation runs below check each of them.
+
+### Mutation result
+
+Each run is `cargo test --lib -- --test-threads=1` with the filter
+`family::tests::hybrid` or `family::tests::block_contract`. Each file is a copy
+of its backup from before the runs, and a search for each break finds nothing.
+
+- **M1. `muon_plan` of the vocab config calls `NetworkShape::muon_plan` with
+  `blocks[0]`.** `the_muon_plan_of_a_hybrid_network_selects_each_weight_once`
+  fails: `core.query.weight` of real layer 2 is on the fallback.
+- **M2. `init` of the vocab config ignores `blocks` after the first config.**
+  6 tests fail: the fresh caches (`[L, L, L, L, L, L, L]`), the paths, the
+  Muon plan, the packed rows (`reset_align` is `Some(4)`), the horizon (no
+  panic) and the options (no difference from a warm cache). The JSON test, the
+  parity test and the window test pass, because both networks hold one family.
+- **M3. The options tuple swaps its halves in `options_with`.** The compiler
+  rejects it (E0308).
+- **M4. The JSON test reorders the parsed blocks (`swap(0, 2)`)**, as a JSON
+  that loses the order gives. `a_hybrid_config_json_round_trip_keeps_the_network`
+  fails: Burn reports the missing `Right` tensors of real layer 0 and `Left`
+  tensors of real layer 2. The JSON code is the derive of Burn, so this break
+  is in the test.
+- **M5. The step of causal attention reads no KV cache.**
+  `a_hybrid_network_forward_equals_step_unrolled` fails at position 1
+  (difference 0.144).
+- **M6. The forward of a Mamba-3 `MambaBlock` starts from a fresh cache.**
+  `a_hybrid_network_splits_into_windows_through_the_caches` fails (difference
+  0.153).
+- **M7. Causal attention gives the reset alignment `Some(1)`.**
+  `a_hybrid_network_takes_no_packed_rows` fails: `reset_align` is `Some(4)`.
+- **M8. Causal attention takes a gradient horizon.**
+  `a_hybrid_network_refuses_a_gradient_horizon` fails: no panic.
+- **M9. The attention core ignores `read_kv_cache`.**
+  `the_attention_layers_of_a_hybrid_network_read_their_own_options` fails: the
+  difference from a warm cache is 0.
+- **M10. The `Left` hybrid contract setting has Mamba-2 scan options.** 8
+  contracts fail, each on that setting, with "the family of the scan options
+  does not match the block". The step contracts, the untied contracts and the
+  Muon contracts read no scan options, so they pass. This break is in the
+  test: the contracts and `EitherBlock` are in burn-stack.
+
+### Decisions
+
+- `src/family/tests/hybrid.rs` and the hybrid contract settings have the gate
+  `all(feature = "softmax-attention", feature = "mamba3")`, not the gate of
+  `src/family/hybrid.rs`. They use `m3()` and `MambaScanOptions::Mamba3`, which
+  need `mamba3`. So a build with `mamba1` and `softmax-attention` still
+  compiles its tests.
+- `a_hybrid_network_takes_no_packed_rows` asks for "real layer 2 takes no
+  packed rows". The shorter text also matches the default panic of
+  `block_forward_packed`, which names no layer.
+- The Muon test reads the paths and the owners from `MuonPlan::describe`. The
+  report gives only the last spec that matches a weight, so the test counts the
+  specs of each weight through `ProjSpec::predicates`.
+- `block_contract.rs` has a function `causal(capacity)` in place of the
+  closure of `causal_softmax_attention_settings`. The `Right` hybrid setting
+  uses it.
+- ADR-0016 also states that a hybrid stage of the H-Net is later work. The
+  glossary entry **Hybrid stack** avoids "mixed stack" too.
+- The headers of `src/family/mod.rs`, `src/family/tests/mod.rs` and
+  `block_contract.rs` name the hybrid stack, its tests and its settings.

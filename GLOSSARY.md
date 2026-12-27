@@ -295,3 +295,9 @@ position and the positions before it. It chooses the set of positions that the
 block reads, not a direction. With it, the block is a causal block.
 _Avoid_: unidirectional, bidirectional (both for softmax attention), full
 attention (for no causal mask)
+
+### Stacks
+
+**Hybrid stack**:
+A layer stack whose real layers hold blocks of more than one family.
+_Avoid_: mixed model, hybrid model, mixed stack

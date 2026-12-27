@@ -7,10 +7,11 @@
 //! The contracts are in two groups:
 //!
 //! - A contract on [`Block`] runs on each block setting, on each softmax
-//!   attention setting and on each bidirectional setting.
-//! - A contract on [`CausalBlock`] runs on each block setting and on each
-//!   causal softmax attention setting. A bidirectional block is not a causal
-//!   block.
+//!   attention setting, on each bidirectional setting and on each hybrid
+//!   setting.
+//! - A contract on [`CausalBlock`] runs on each block setting, on each causal
+//!   softmax attention setting and on each hybrid setting. A bidirectional
+//!   block is not a causal block.
 //!
 //! Each test runs one contract on each setting of its group. It collects each
 //! failure with the name of its setting, and at the end it fails with all of
@@ -72,6 +73,18 @@
 //! The contracts on [`Block`] run on settings 1 to 5. The contracts on
 //! [`CausalBlock`] run on settings 1 to 4. The cut contracts and the packed
 //! contract return early for this family.
+//!
+//! ## The hybrid settings
+//!
+//! With `softmax-attention` and `mamba3`, two settings run a
+//! [`MambaHybridBlock`], one in each variant:
+//!
+//! - `Left`: the base Mamba-3 setting in a [`MambaBlock`], on the
+//!   `SerialRecalculated` path with a chunk length of [`CHUNK_TOKENS`] tokens.
+//! - `Right`: the softmax attention setting 1.
+//!
+//! The options of each setting hold both halves, and the block reads the half
+//! of its variant.
 //!
 //! ## The bidirectional settings
 //!
@@ -217,6 +230,8 @@ fn on_each_setting<K: ContractOnBlock>() {
         run_on(causal_softmax_attention_settings(), K::run, &mut failures);
         run_on(softmax_attention_settings(), K::run, &mut failures);
     }
+    #[cfg(all(feature = "softmax-attention", feature = "mamba3"))]
+    run_on(hybrid_settings(), K::run, &mut failures);
     assert_no_failure(failures);
 }
 
@@ -233,6 +248,8 @@ fn on_each_causal_setting<K: ContractOnCausalBlock>() {
     run_on(mamba_block_settings(), K::run, &mut failures);
     #[cfg(feature = "softmax-attention")]
     run_on(causal_softmax_attention_settings(), K::run, &mut failures);
+    #[cfg(all(feature = "softmax-attention", feature = "mamba3"))]
+    run_on(hybrid_settings(), K::run, &mut failures);
     assert_no_failure(failures);
 }
 
@@ -384,12 +401,18 @@ fn softmax_attention(capacity: usize) -> SoftmaxAttentionSettings {
     SoftmaxAttentionSettings::new(8, 2, 8, capacity)
 }
 
+/// The config of a [`CausalSoftmaxAttention`] with the shared settings and the
+/// attention capacity `capacity`.
+#[cfg(feature = "softmax-attention")]
+fn causal(capacity: usize) -> CausalSoftmaxAttentionConfig {
+    CausalSoftmaxAttentionConfig::new(softmax_attention(capacity))
+}
+
 /// The settings 1 to 4 of softmax attention. Each one is a
 /// [`CausalSoftmaxAttention`]: with no sliding window, with a rotary width of
 /// 2, and with a sliding window of 4 at two attention capacities.
 #[cfg(feature = "softmax-attention")]
 fn causal_softmax_attention_settings() -> Vec<Setting<CausalSoftmaxAttentionConfig>> {
-    let causal = |capacity| CausalSoftmaxAttentionConfig::new(softmax_attention(capacity));
     let settings = [
         ("no sliding window, c 16", causal(16)),
         ("rotary width 2, c 16", CausalSoftmaxAttentionConfig::new(softmax_attention(16).with_rotary_width(Some(2)))),
@@ -417,6 +440,33 @@ fn softmax_attention_settings() -> Vec<Setting<SoftmaxAttentionConfig>> {
         options: SoftmaxAttentionOptions::default(),
         f32_tol: SOFTMAX_ATTENTION_TOL,
     }]
+}
+
+/// The hybrid settings: a [`MambaHybridBlock`] in each variant.
+///
+/// - `Left` holds the base Mamba-3 setting in a [`MambaBlock`], on the
+///   `SerialRecalculated` path with a chunk length of [`CHUNK_TOKENS`] tokens.
+/// - `Right` holds the softmax attention setting 1.
+///
+/// Each setting has the options of both variants. The block reads only the
+/// half of its variant.
+#[cfg(all(feature = "softmax-attention", feature = "mamba3"))]
+fn hybrid_settings() -> Vec<Setting<MambaHybridBlockConfig>> {
+    let scan = m3_scan_options(SsdPath::SerialRecalculated, &m3());
+    vec![
+        Setting {
+            name: format!("MambaHybridBlock, Left, Mamba-3, {scan:?}"),
+            config: MambaHybridBlockConfig::Left(MambaBlockConfig::Mamba3(m3())),
+            options: (MambaScanOptions::Mamba3(scan), SoftmaxAttentionOptions::default()),
+            f32_tol: MAMBA3_TOL,
+        },
+        Setting {
+            name: "MambaHybridBlock, Right, CausalSoftmaxAttention, no sliding window, c 16".to_string(),
+            config: MambaHybridBlockConfig::Right(causal(16)),
+            options: (MambaScanOptions::mamba3_default(), SoftmaxAttentionOptions::default()),
+            f32_tol: SOFTMAX_ATTENTION_TOL,
+        },
+    ]
 }
 
 /// A [`MambaBlock`] setting. Its name is `label` and its scan options.
