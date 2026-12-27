@@ -2,7 +2,7 @@
 
 Repo: burn-mamba
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: ../burn-stack/.scratch/hybrid-layers/issues/01-either-block-and-per-slot-caches.md, ../burn-stack/.scratch/hybrid-layers/issues/02-per-layer-block-configs.md
 
