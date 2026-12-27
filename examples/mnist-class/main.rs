@@ -6,11 +6,11 @@
 //! few test digits and shows each digit next to its 10-bin class-probability
 //! chart.
 //!
-//! The optimizer is AdamW unless the shared flags select another:
+//! The default optimizer is AdamW + [Muon](burn_stack::optim) on the hidden
+//! weight matrices of the block (with `in_proj` split per sub-projection). The
+//! shared flags select another optimizer:
 //!
-//! - `--muon` moves the hidden weight matrices of the block to
-//!   [Muon](burn_stack::optim). It first splits the fused `in_proj` per
-//!   sub-projection.
+//! - `--adamw` trains every parameter with AdamW instead.
 //! - `--sgd` trains every weight with plain SGD instead. It is the one
 //!   optimizer whose training step can be a captured step (`--eager` runs
 //!   it eagerly).
@@ -20,10 +20,10 @@
 //! ([`cli`]).
 //!
 //! ```bash
-//! # baseline (AdamW everywhere)
+//! # default (AdamW + Muon on the hidden matrices)
 //! cargo run --release --example mnist-class --features backend-flex -- --training
-//! # AdamW + Muon on the hidden matrices
-//! cargo run --release --example mnist-class --features backend-flex -- --training --muon
+//! # AdamW everywhere
+//! cargo run --release --example mnist-class --features backend-flex -- --training --adamw
 //! # SGD, the training step replayed as a captured step
 //! cargo run --release --example mnist-class --features backend-cuda -- --training --sgd
 //! ```
@@ -36,6 +36,7 @@ pub use common::{
     mnist::dataset,
     training::{CosineAnnealingLr, Lr, OptimizerConfig, OptimizerKind, TrainingConfig},
 };
+use burn_stack::optim::FallbackConfig;
 
 /// The example's own flags (none).
 pub mod cli;
@@ -65,21 +66,32 @@ pub fn launch(app_args: &AppArgs) {
 
     // setup training and model configs
     let batch_size = 16;
-    let num_epochs = 4;
+    // Two epochs (7,500 steps) reach ~91–92% validation accuracy with the
+    // 966-parameter config and full cosine decay.
+    let num_epochs = 2;
     let training_items = 60_000;
     let training_steps_per_epoch = training_items / batch_size;
     let mut training_config = app_args.load_training_config().unwrap_or_else(|| {
         println!("Initializing new training config");
-        // Muon reuses the LR of its fallback (`MatchRmsAdamW` sizes its update
-        // to the RMS of AdamW), so the peak rate follows the fallback. The raw
+        // Muon trains the hidden weight matrices of the block, and AdamW trains
+        // the rest. `--adamw` selects plain AdamW. `MatchRmsAdamW` sizes Muon
+        // updates to the RMS of AdamW, so both share the peak rate. The raw
         // gradient step of SGD needs a larger peak, at the same peak-to-floor
         // ratio.
-        let optimizer = app_args.optimizer_or(OptimizerKind::AdamW);
-        let (max_lr, min_lr) = match optimizer {
-            OptimizerKind::AdamW | OptimizerKind::MuonAdamW => (9.6e-3, 2.4e-4),
+        let optimizer_kind = app_args.optimizer_or(OptimizerKind::MuonAdamW);
+        let mut optimizer = OptimizerConfig::of(optimizer_kind, dtype);
+        // `beta_2 = 0.98` adapts second moments faster over a short 2-epoch run
+        // than the default 0.999.
+        if let FallbackConfig::AdamW(adamw) = &optimizer.fallback {
+            optimizer.fallback = FallbackConfig::AdamW(adamw.clone().with_beta_2(0.98));
+        }
+        // `2e-2 → 5e-4` pairs with `beta_2 = 0.98` and the tied-tail width-8
+        // model to converge within 2 epochs.
+        let (max_lr, min_lr) = match optimizer_kind {
+            OptimizerKind::AdamW | OptimizerKind::MuonAdamW => (2e-2, 5e-4),
             OptimizerKind::Sgd | OptimizerKind::MuonSgd => (5e-2, 1.25e-3),
         };
-        TrainingConfig::new(OptimizerConfig::of(optimizer, dtype))
+        TrainingConfig::new(optimizer)
             .with_num_epochs(num_epochs)
             .with_batch_size(batch_size)
             .with_num_workers(2)

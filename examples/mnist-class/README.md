@@ -14,16 +14,17 @@ the prediction. Training writes the same PNGs into
 
 ## Model
 
-`model.rs` configures a very small Mamba-3 network (954 parameters):
+`model.rs` configures a very small Mamba-3 network (966 parameters):
 
-- one real layer, applied as 4 virtual layers,
-- a quaternion transition rotation,
-- one B/C group per head,
+- one real layer (`d_model = 8`), applied as 4 virtual layers,
+- two `Quaternion4D` blocks per head (100% quaternion transition rotation),
+- one shared B/C group across both heads,
+- tied `InProjTail`, fixed SiLU activation bias, and a final RMSNorm,
 - multi-gate residuals, with the depth init of the β gate.
 
 A comment at each knob explains it. With the training config of `main.rs`
-(batch 16, fp32, one cosine LR schedule over 4 epochs), it gets ~90% validation
-accuracy.
+(batch 16, fp32, Muon + AdamW, one cosine LR schedule over 2 epochs), it gets
+~91–92% validation accuracy.
 
 ## Usage
 
@@ -58,17 +59,17 @@ The metrics are the same in both modes. The recording holds its own memory.
 `--eager` runs the forward eagerly. Under SGD (below), the training step
 replays in the same way.
 
-## Optimizer: AdamW vs. AdamW + Muon vs. SGD
+## Optimizer: AdamW + Muon vs. AdamW vs. SGD
 
-The shared optimizer flags select the optimizer (AdamW by default). `--muon` puts
-the hidden weight matrices of the block on
-[Muon](https://kellerjordan.github.io/posts/muon/) instead of AdamW:
+The shared optimizer flags select the optimizer (AdamW +
+[Muon](https://kellerjordan.github.io/posts/muon/) by default). Muon trains the
+hidden weight matrices of the block, and AdamW trains the rest:
 
 ```bash
-# baseline: AdamW on every parameter
-cargo run --release --example mnist-class --features "backend-wgpu" -- --training -a /tmp/mc-adamw
-# AdamW + Muon on the hidden matrices
-cargo run --release --example mnist-class --features "backend-wgpu" -- --training -a /tmp/mc-muon --muon
+# default: AdamW + Muon on the hidden matrices
+cargo run --release --example mnist-class --features "backend-wgpu" -- --training -a /tmp/mc-muon
+# AdamW on every parameter
+cargo run --release --example mnist-class --features "backend-wgpu" -- --training -a /tmp/mc-adamw --adamw
 ```
 
 Everything else is the same:

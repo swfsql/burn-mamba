@@ -6,6 +6,7 @@ use burn_mamba::prelude::{
     ClassLatent, LatentShape, LayerUntied, Mamba3Config, Mamba3Untied, MambaBlockConfig,
     MambaLatentNetConfig, MultiGateResidualConfig, NetworkShape, ResidualsConfig, RotationConfig,
 };
+use burn_stack::modules::ActivationBias;
 use burn_stack::utils::{GradHorizon, Schedule};
 
 /// Depth of the stack: the number of applications of the single real layer.
@@ -35,31 +36,40 @@ pub const N_CLASS_LATENTS: usize = 0;
 /// at index `784 - 1`.
 pub const OUTPUT_SEQUENCE_EXTRA: usize = N_CLASS_LATENTS;
 
-/// A 954-parameter classifier. The training config in `main.rs` is batch 16,
-/// fp32 and one cosine LR schedule over 4 epochs. With it, the classifier
-/// reaches ~90% validation accuracy by the end of the 4th epoch.
+/// A 966-parameter classifier. The training config in `main.rs` uses batch 16,
+/// fp32, Muon + AdamW, and one cosine LR schedule over 2 epochs. With it, the
+/// classifier reaches ~91–92% validation accuracy in 2 epochs.
 pub fn model_config() -> MambaLatentNetConfig {
-    let d_model = 6;
+    // Tying `InProjTail` frees ~300 parameters to widen the residual stream to
+    // `d_model = 8`. Under a 1K budget, width beats untied tail matrices.
+    let d_model = 8;
     let mamba_block = Mamba3Config::new(d_model)
         .with_state_rank(8)
         .with_expand(2)
-        // d_inner = expand·d_model = 2·6 = 12
-        // per_head_dim = 6
-        // nheads = d_inner/per_head_dim = 12/6 = 2
-        .with_per_head_dim(6)
-        // The block projects B/C once per group. With ngroups = nheads, every
-        // head writes and reads its state through its own B/C.
-        .with_ngroups(2)
+        // d_inner = expand·d_model = 2·8 = 16
+        // per_head_dim = 8
+        // nheads = d_inner/per_head_dim = 16/8 = 2
+        .with_per_head_dim(8)
+        // One shared B/C group across both heads frees parameters for a second
+        // `Quaternion4D` block in each head.
+        .with_ngroups(1)
         .with_mimo_rank(1)
-        // One Quaternion4D block per head, and the other four dims stay unrotated.
-        .with_rotation(RotationConfig::blocks([0, 1, 0, -1]))
+        // Two `Quaternion4D` blocks per head (100% quaternion state). The pair
+        // lets each head hold two distinct non-abelian spatial clocks.
+        .with_rotation(RotationConfig::blocks([0, 2, 0, 0]))
+        // Default `rotation_range = 1.0` gives a fast enough phase rate for
+        // 28-pixel rows. Halving the init scale to `0.05` prevents early `tanh`
+        // saturation and rotational aliasing.
+        .with_rotation_range(1.0)
+        .with_rotation_init_scale(0.05)
         .with_has_proj_bias(false)
         .with_has_outproj_norm(true)
-        // Each virtual layer holds its own copy of these tensors:
-        // - the per-head tail of the in-projection (Δ, A, λ and the rotation),
-        // - the small per-head and norm tensors.
+        // Zero-parameter bias on the SiLU output gate. Subtracting the mean of
+        // `SiLU` under standard normal input improves early gradient flow.
+        .with_activation_bias(Some(ActivationBias::fixed_silu()))
+        // Each virtual layer holds its own copy of the small per-head and norm
+        // operating points. `InProjTail` stays tied to fund `d_model = 8`.
         .with_untied(vec![
-            Mamba3Untied::InProjTail,
             Mamba3Untied::DtBias,
             Mamba3Untied::D,
             Mamba3Untied::BNorm,
@@ -109,6 +119,9 @@ pub fn model_config() -> MambaLatentNetConfig {
         10,
         stack,
     )
+    // An RMSNorm before the 10-way readout adds 8 parameters and stabilizes
+    // convergence across seeds.
+    .with_final_norm(true)
     // Network-level class tokens have `input_size = 1` (one learnable scalar
     // each).
     .with_class_tokens(Vec::new());
