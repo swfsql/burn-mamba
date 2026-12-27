@@ -39,8 +39,8 @@
 //! residuals, class tokens, LR and virtual-layer schedules, and the Muon
 //! parameter groups. The [`family`] module holds `MambaBlock`, one enum over
 //! the three blocks, which selects a family at run time. A layer stack can mix
-//! the Mamba families and softmax attention: the `family::hybrid` module holds
-//! the types and the configs of such a hybrid stack (ADR-0016).
+//! a Mamba family and softmax attention: the `family::hybrid` module holds the
+//! types and the configs of such a hybrid stack (ADR-0016).
 //!
 //! ## Two execution modes
 //!

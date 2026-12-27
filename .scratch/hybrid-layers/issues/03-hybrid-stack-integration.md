@@ -378,3 +378,54 @@ of its backup from before the runs, and a search for each break finds nothing.
   glossary entry **Hybrid stack** avoids "mixed stack" too.
 - The headers of `src/family/mod.rs`, `src/family/tests/mod.rs` and
   `block_contract.rs` name the hybrid stack, its tests and its settings.
+
+### Review result
+
+`/mattpocock-skills:code-review` of the commits since `9b9fb9cb8`. The two
+agents ran one after the other.
+
+Standards, fixed:
+
+- The header of `tests/hybrid.rs` said "schedule" alone. It says "layer
+  schedule" (burn-stack GLOSSARY: _Avoid_ "schedule (alone)").
+- ADR-0016 said "zero cache". It says "fresh cache" (burn-stack GLOSSARY:
+  _Avoid_ "zero cache"). Its consequence on the attention rescale states the
+  current gap, with no "before this ADR".
+- `tests/hybrid.rs` held copies of the cache diff and of the path visitor of
+  `tests/block.rs`. It calls `cache_diff` and `param_shapes`, which are
+  `pub(super)` now.
+
+Standards, not changed:
+
+- The old text of ADR-0009 stays: the ticket says "Do not change its other
+  text". ADR-0016 supersedes it.
+- The name `causal(capacity)` stays: the ticket names `causal(16)`.
+- The two configs repeat their docs, their bodies and the forwarding
+  `ModelConfigExt` impls, and the hybrid gate is written three times. Each
+  follows `src/family/config.rs`.
+- The `'L'` and `'R'` characters of the tests stay, as in burn-stack.
+
+Spec, fixed:
+
+- No test built `MambaHybridLatentNetConfig`. The new test
+  `the_latent_config_builds_each_real_layer_from_its_own_config` checks its
+  fresh caches, a forward and the scopes of its Muon plan.
+- The scope lines said "can mix the Mamba families and softmax attention".
+  That reads as if two Mamba families can share a stack, and the spec says
+  that such a stack panics. `AGENTS.md`, `src/lib.rs`, `README.md` and `src/family/mod.rs` say "a
+  Mamba family and softmax attention". The opening of `README.md` also has the
+  scope line.
+- The Muon test asks that the report has the rows `embedding.weight` and
+  `flag_head.weight` before it checks that no spec selects them.
+
+Spec, not changed: ADR-0009 (above).
+
+Mutation runs of the new test, each restored from the backup:
+
+- **M1L. `muon_plan` of the latent config calls `NetworkShape::muon_plan` with
+  `blocks[0]`.** The new test fails: no spec of `core.query.weight`.
+- **M2L. `init` of the latent config ignores `blocks` after the first
+  config.** The new test fails: the variants are `[L, L, L, L, L, L, L]`.
+
+After the fixes: `./scripts/check.sh` exits 0, and the lib tests give 401
+passed, 0 failed, 3 ignored.

@@ -2,8 +2,8 @@
 
 burn-mamba provides Mamba-1, Mamba-2 and Mamba-3 blocks and the softmax
 attention blocks (ADR-0013) for [`burn-stack`](../burn-stack) using portable
-Burn tensor ops (ADR-0001). A layer stack can mix the Mamba families and
-softmax attention (ADR-0016).
+Burn tensor ops (ADR-0001). A layer stack can mix a Mamba family and softmax
+attention (ADR-0016).
 
 ## Build and test
 

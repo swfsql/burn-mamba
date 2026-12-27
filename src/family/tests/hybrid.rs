@@ -1,13 +1,14 @@
 //! A whole hybrid network: a [`MambaHybridVocabNet`] with 2 Mamba-3 real
 //! layers `M1, M2` and 2 causal softmax attention real layers `T1, T2`.
 //!
-//! The schedule runs 7 virtual layers in the order
+//! The layer schedule runs 7 virtual layers in the order
 //! `[M1, M2, T1, M1, M2, M1, T2]`. The feed-forward mask gives the
 //! feed-forward to the attention layers only. The block contracts run on each
 //! variant of the block alone (`block_contract.rs`). These tests check what
 //! only the whole network shows:
 //!
-//! - each virtual layer starts from the fresh cache of its own real layer,
+//! - each virtual layer starts from the fresh cache of its own real layer, in
+//!   the vocab network and in the latent network,
 //! - the forward equals the step unrolled, and the windows go through the
 //!   caches,
 //! - the config survives a JSON round trip, and the record of the network
@@ -20,12 +21,13 @@
 //!
 //! Each comparison uses `dtype_tol(TOL)`.
 
+use super::block::{cache_diff, param_shapes};
 use super::{D_MODEL, m3};
 use crate::prelude::*;
 use burn::config::config_to_json;
-use burn::module::{ModuleVisitor, Param};
 use burn::prelude::*;
-use burn_stack::modules::{EitherCache, TensorZip};
+use burn::tensor::Distribution;
+use burn_stack::modules::EitherCache;
 use burn_stack::utils::Packed;
 use burn_stack::utils::test_helpers::{dtype_tol, max_rel_diff, test_device};
 
@@ -111,42 +113,16 @@ fn assert_close<const D: usize>(got: Tensor<D>, want: Tensor<D>, what: &str) {
 /// Panic unless each cache in `got` has the variant of its cache in `want`,
 /// and each of its tensors is within `dtype_tol(TOL)` of the tensor in `want`.
 fn assert_close_caches(got: Vec<MambaHybridCache>, want: Vec<MambaHybridCache>, what: &str) {
-    struct MaxDiff(f32);
-    impl TensorZip for MaxDiff {
-        fn zip<const N: usize>(&mut self, a: Tensor<N>, b: Tensor<N>) -> Tensor<N> {
-            self.0 = self.0.max(max_rel_diff(a.clone(), b));
-            a
-        }
-    }
     assert_eq!(variants(&got), variants(&want), "{what}: the variants of the caches differ");
     for (i, (got, want)) in got.into_iter().zip(want).enumerate() {
-        let mut diff = MaxDiff(0.0);
-        got.zip_tensors(want, &mut diff);
-        assert!(diff.0 <= dtype_tol(TOL), "{what}: the cache of virtual layer {i} differs by {}", diff.0);
+        let diff = cache_diff(got, want);
+        assert!(diff <= dtype_tol(TOL), "{what}: the cache of virtual layer {i} differs by {diff}");
     }
 }
 
-/// The path of each float parameter of `module`.
+/// The path of each float parameter of `module`, in the order of the visit.
 fn param_paths(module: &impl Module) -> Vec<String> {
-    #[derive(Default)]
-    struct Paths {
-        path: Vec<String>,
-        paths: Vec<String>,
-    }
-    impl ModuleVisitor for Paths {
-        fn enter_module(&mut self, name: &str, _container_type: &str) {
-            self.path.push(name.to_string());
-        }
-        fn exit_module(&mut self, _name: &str, _container_type: &str) {
-            self.path.pop();
-        }
-        fn visit_float<const N: usize>(&mut self, _param: &Param<Tensor<N>>) {
-            self.paths.push(self.path.join("."));
-        }
-    }
-    let mut visitor = Paths::default();
-    module.visit(&mut visitor);
-    visitor.paths
+    param_shapes(module).into_iter().map(|(path, _)| path).collect()
 }
 
 /// Each virtual layer starts from the fresh cache of its own real layer, not
@@ -156,6 +132,28 @@ fn a_hybrid_network_starts_each_layer_from_its_own_cache() {
     let device = test_device();
     let net = config().init(&device);
     assert_eq!(variants(&net.layers.fresh_caches(BATCH, &device)), VARIANTS);
+}
+
+/// The latent config builds each real layer from its own block config. Its
+/// Muon plan scopes the specs of each attention layer to that layer.
+#[test]
+fn the_latent_config_builds_each_real_layer_from_its_own_config() {
+    let device = test_device();
+    let config = MambaHybridLatentNetConfig::new(LatentShape::new(3, 5, stack()), config().blocks);
+    let net = config.init(&device);
+    assert_eq!(variants(&net.layers.fresh_caches(BATCH, &device)), VARIANTS);
+    let x = Tensor::<3>::random([BATCH, SEQ, 3], Distribution::Normal(0.0, 1.0), &device);
+    let (y, _) = net.forward(x, None, options(), None, None);
+    assert_eq!(y.dims(), [BATCH, SEQ, 5]);
+
+    #[cfg(feature = "optim")]
+    {
+        let plan = config.muon_plan();
+        let scopes: Vec<&[String]> =
+            plan.specs.iter().filter(|spec| spec.path == "core.query.weight").map(|spec| spec.within.as_slice()).collect();
+        let want: [&[String]; 2] = [&["real_layers.2.".to_string()], &["real_layers.3.".to_string()]];
+        assert_eq!(scopes, want, "the scopes of the specs of `core.query.weight`");
+    }
 }
 
 /// The forward of the network equals its step unrolled, in the logits and in
@@ -285,6 +283,10 @@ fn the_muon_plan_of_a_hybrid_network_selects_each_weight_once() {
         for path in got {
             assert_on_muon_once(path);
         }
+    }
+    // The LM head reuses the embedding, so the network has no `lm_head`.
+    for io in ["embedding.weight", "flag_head.weight"] {
+        assert!(rows.iter().any(|(path, _)| *path == io), "no row of the report has the path {io}: {report}");
     }
     for (path, owner) in &rows {
         assert!(n_specs(path) <= 1, "{path} has {} specs", n_specs(path));

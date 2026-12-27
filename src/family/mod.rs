@@ -18,7 +18,7 @@
 //! bidirectional stack. [`MambaScanOptions`] is the `Options` of the enum. A
 //! cache or scan options of the wrong family panic.
 //!
-//! A hybrid stack mixes the Mamba families and softmax attention: its block is
+//! A hybrid stack mixes a Mamba family and softmax attention: its block is
 //! an [`EitherBlock`](burn_stack::modules::EitherBlock) over a [`MambaBlock`]
 //! and a causal softmax attention block. The `hybrid` module holds its type
 //! aliases and its `{ shape, blocks }` configs

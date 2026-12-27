@@ -72,7 +72,9 @@ impl ModuleVisitor for ParamShapes {
     }
 }
 
-fn param_shapes(module: &impl Module) -> Vec<(String, Vec<usize>)> {
+/// The path and the shape of each float parameter of `module`, in the order
+/// of the visit.
+pub(super) fn param_shapes(module: &impl Module) -> Vec<(String, Vec<usize>)> {
     let mut visitor = ParamShapes::default();
     module.visit(&mut visitor);
     visitor.shapes
@@ -90,7 +92,7 @@ impl ModuleMapper for Jitter {
 }
 
 /// The largest relative difference over each tensor pair of two caches.
-fn cache_diff<C: CacheTensors>(a: C, b: C) -> f32 {
+pub(super) fn cache_diff<C: CacheTensors>(a: C, b: C) -> f32 {
     struct MaxDiff(f32);
     impl TensorZip for MaxDiff {
         fn zip<const N: usize>(&mut self, a: Tensor<N>, b: Tensor<N>) -> Tensor<N> {

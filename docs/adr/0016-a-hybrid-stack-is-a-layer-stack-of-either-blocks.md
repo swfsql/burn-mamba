@@ -28,9 +28,9 @@ reads the half of its variant.
 ## Consequences
 
 - This ADR supersedes the consequence of ADR-0009 that a stack holds one
-  family. It also supersedes the sentence there that the first block sizes
-  each zero cache. Each virtual layer starts from the fresh cache of its own
-  real layer.
+  family. It also supersedes the rule there that the first block sizes the
+  fresh cache of each virtual layer. Each virtual layer starts from the fresh
+  cache of its own real layer.
 - It settles the decision that ADR-0013 left open: a layer stack mixes
   families through an either block.
 - Each parameter path of a block holds `Left` or `Right`, for example
@@ -45,7 +45,7 @@ reads the half of its variant.
   horizon.
 - `InitPolicy::default_residual_paths` does not name `core.output.weight`. So
   the default rescale does not reach the output projection of softmax
-  attention, but the rescale depth counts its branch. This holds for a stack
-  of softmax attention before this ADR too. A later ticket decides the fix.
+  attention, but the rescale depth counts its branch. A stack of softmax
+  attention alone has the same gap. A later ticket decides the fix.
 - The H-Net takes one block config for each stage. A hybrid stage is later
   work.

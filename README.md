@@ -7,7 +7,8 @@
 
 > An experimental implementation of **Mamba-1, Mamba-2, and Mamba-3**
 > for the [Burn](https://github.com/tracel-ai/burn) deep learning framework,
-> with a softmax attention family beside them.
+> with a softmax attention family beside them. A layer stack can mix a Mamba
+> family and softmax attention.
 
 `burn-mamba` ports the selective state space model (SSM) architectures of
 [Mamba-1](https://arxiv.org/abs/2312.00752),
@@ -184,8 +185,7 @@ bidirectional stack is a `Layers<BidiBlock<M>>`. It has a `forward()` and no
 `Layers<BidiBlock<MambaBlock>>`. So they select the family at run time. See the
 [examples](#examples) for complete training and inference programs.
 
-A hybrid stack mixes the Mamba families and softmax attention in one layer
-stack. Its block is `MambaHybridBlock`, an `EitherBlock` of burn-stack that holds
+A hybrid stack mixes a Mamba family and softmax attention in one layer stack. Its block is `MambaHybridBlock`, an `EitherBlock` of burn-stack that holds
 a `MambaBlock` or a `CausalSoftmaxAttention`. `MambaHybridLatentNetConfig` and
 `MambaHybridVocabNetConfig` take one block config for each real layer
 (ADR-0016).
