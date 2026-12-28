@@ -108,3 +108,22 @@ Seams (`docs/agents/testing.md`): "Form agreement" (D-paths:
   `dtype_tol(1e-3)` ≈ 0.0496, less than one ULP. The relative difference was
   6e-5 to 9e-4. A fix with `max_rel_diff` (`CODING_STANDARDS.md`: values that
   can grow large) changes the tolerance, so it waits for the user.
+- Resolved in `59402a9`, with no tolerance change and no test change:
+  - Cause: the Complex2D-only branch of `rotate_bc_forward` gave one
+    broadcast of the cumulative angles to both B and C. The mixed branch gave
+    B and C their own broadcasts. So the backward added the angle cotangents
+    in another order. In f16, `rot_c`, `prev_c` and `dt` then differed by one
+    ULP between the two sides. The quaternion paths agreed to the last bit.
+  - Evidence: against an f32 reference with the same inputs, the two sides
+    had the same error (`dt` at most 1.9 at a size of 340). Neither side was
+    less accurate. With separate broadcasts in both branches, the two sides
+    agree to the last bit in f32 and in f16, on every leaf.
+  - Sizes: `dt` multiplies all 11 rotation increments of a head (bound
+    `2π·1.75` or `π·1.75` per unit `Δ`). Each increment reaches all later
+    positions and the final state. This is the exact gradient, not a missing
+    normalization. `range = 1.75` adds a factor of 1.75 (at 1.0, the maximum
+    is 180 and 6 of 20 draws still fail).
+  - The test is unseeded. A seed is not part of the fix.
+  - At `59402a9`: the test passes 20 of 20 runs under `dev-f16`.
+    `cargo test --lib` passes (411 passed, 3 ignored). The `dev-f16` Mamba-3
+    lib tests pass (263 passed, 5 ignored). `./scripts/check.sh` passes.
