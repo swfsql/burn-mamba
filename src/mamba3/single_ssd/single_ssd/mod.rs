@@ -36,6 +36,7 @@ use crate::mamba3::single_ssd::prelude::*;
 use crate::standard_ssd;
 use burn_stack::modules::sanity as san;
 use burn::prelude::*;
+use burn::tensor::einsum;
 
 impl Mamba3 {
     /// [`Self::forward_single_ssd_packed`] with no resets. Only the tests call
@@ -260,7 +261,8 @@ impl Mamba3 {
         // of chunk 0.
         let (v_prev_mimo_bumhp, k_prev_bumhr) = prev_fifo(&cache.frame.tap_fifo);
         let nu_head_buh = nu_heads_bnuh.clone().narrow(1, 0, 1).squeeze_dim::<3>(1);
-        let v_prev_mimo_bumhp = v_prev_mimo_bumhp * nu_head_buh.unsqueeze_dims::<5>(&[2, 4]);
+        let v_prev_mimo_bumhp: Tensor<5> =
+            einsum!("bumhp,buh->bumhp", v_prev_mimo_bumhp, nu_head_buh);
         // The seed contracts over the slots *and* the ranks (both are outer
         // products into one accumulator). So, fused, it is the same one
         // `mimo_outer_sum` that the per-token write uses.
@@ -276,18 +278,17 @@ impl Mamba3 {
         // ranks). Each chunk weighs the slots by its own head masses.
         let seed_bnhpr = packed.as_ref().map(|p| {
             let (v_origin_mimo_bumhp, k_origin_bumhr) = prev_fifo(&p.origin.frame.tap_fifo);
-            let slot_writes_bhuP = helpers::mimo_outer_sum(
+            // `mimo_outer_sum` is 4-D, so the slots merge into the batch axis
+            // for it and split after it.
+            let slot_writes_buhpr = helpers::mimo_outer_sum(
                 v_origin_mimo_bumhp.reshape([batch * lag, mimo_rank, nheads, per_head_dim]),
                 k_origin_bumhr.reshape([batch * lag, mimo_rank, nheads, state_rank]),
                 self.spec.use_siso_decode_kernels(),
             )
-            .reshape([batch, lag, nheads, per_head_dim * state_rank])
-            .swap_dims(1, 2);
-            nu_heads_bnuh
-                .permute([0, 3, 1, 2]) // _bhnu
-                .matmul(slot_writes_bhuP) // _bhnP
-                .reshape([batch, nheads, nchunks, per_head_dim, state_rank])
-                .swap_dims(1, 2)
+            .reshape([batch, lag, nheads, per_head_dim, state_rank]);
+            let seed_bnhpr: Tensor<5> =
+                einsum!("bnuh,buhpr->bnhpr", nu_heads_bnuh, slot_writes_buhpr);
+            seed_bnhpr
         });
 
         // ── Pad sequence to multiple of chunk_len ─────────────────────────────
