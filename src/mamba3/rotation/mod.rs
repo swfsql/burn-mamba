@@ -1747,27 +1747,37 @@ pub fn rotate_bc_forward(
 
     let state = RotationState::new(new_quats, new_angles);
 
+    // B and C each take their own broadcast of the cumulative angles, and both
+    // branches below use these two tensors. So the backward adds the angle
+    // cotangents of B, C and the final state in one order for every spec. A
+    // mixed spec then gives the same gradients as its single-kind slices, to
+    // the last bit. A shared broadcast for B and C changes the order of the
+    // sum, and in f16 the result can change by one ulp.
+    let (angles_b, angles_c) = match cum_angles_bsha {
+        Some(ang) => {
+            let b_a = ang
+                .clone()
+                .unsqueeze_dim::<5>(2)
+                .expand([batch, sequence, mimo_rank, nheads, spec.complex_blocks]);
+            let c_a = helpers::read_positions::<4, 5>(ang, 1, read_stride)
+                .unsqueeze_dim::<5>(2)
+                .expand([batch, tokens, mimo_rank, nheads, spec.complex_blocks]);
+            (Some(b_a), Some(c_a))
+        }
+        None => (None, None),
+    };
+
     // ── Pure Complex2D (+ optional Real1D): keep reference MIMO half-and-half ─
     if !spec.has_quats() {
-        let cum_angles_bsha = cum_angles_bsha.expect("Complex2D is active");
-        let cum_angles_bsmha = cum_angles_bsha.clone().unsqueeze_dim::<5>(2).expand([
-            batch,
-            sequence,
-            mimo_rank,
-            nheads,
-            spec.complex_blocks,
-        ]);
         let b = apply_rope_trick_partial::<5>(
             b_bsmhr,
-            cum_angles_bsmha.clone(),
+            angles_b.expect("Complex2D is active"),
             spec.complex_dims(),
             rotate_pairwise,
         );
-        let cum_angles_btmha =
-            helpers::read_positions::<5, 6>(cum_angles_bsmha, 1, read_stride);
         let c = apply_rope_trick_partial::<5>(
             c_btmhr,
-            cum_angles_btmha,
+            angles_c.expect("Complex2D is active"),
             spec.complex_dims(),
             rotate_pairwise,
         );
@@ -1804,19 +1814,6 @@ pub fn rotate_bc_forward(
             let c_q = over_mimo_q_read(conj.clone(), q);
             let b_q = over_mimo_q(conj, q);
             (Some(b_q), Some(c_q))
-        }
-        None => (None, None),
-    };
-    let (angles_b, angles_c) = match cum_angles_bsha {
-        Some(ang) => {
-            let b_a = ang
-                .clone()
-                .unsqueeze_dim::<5>(2)
-                .expand([batch, sequence, mimo_rank, nheads, spec.complex_blocks]);
-            let c_a = helpers::read_positions::<4, 5>(ang, 1, read_stride)
-                .unsqueeze_dim::<5>(2)
-                .expand([batch, tokens, mimo_rank, nheads, spec.complex_blocks]);
-            (Some(b_a), Some(c_a))
         }
         None => (None, None),
     };
