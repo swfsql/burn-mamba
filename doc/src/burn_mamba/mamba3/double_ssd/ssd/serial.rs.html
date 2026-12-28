@@ -296,15 +296,15 @@
 <a href=#296 id=296 data-nosnippet>296</a>            .slice(<span class="macro">s!</span>[.., i_chunk, .., .., ..]) <span class="comment">// intra_chunk_state_b1hpr
 <a href=#297 id=297 data-nosnippet>297</a>            </span>.squeeze_dim(<span class="number">1</span>); <span class="comment">// intra_state_bhpr
 <a href=#298 id=298 data-nosnippet>298</a>
-<a href=#299 id=299 data-nosnippet>299</a>        </span><span class="kw">let </span>decay_bhpr = da_chunk_end_bhn
+<a href=#299 id=299 data-nosnippet>299</a>        </span><span class="kw">let </span>decay_bh = da_chunk_end_bhn
 <a href=#300 id=300 data-nosnippet>300</a>            .clone()
 <a href=#301 id=301 data-nosnippet>301</a>            .slice(<span class="macro">s!</span>[.., .., i_chunk]) <span class="comment">// da_chunk_end_bh1
-<a href=#302 id=302 data-nosnippet>302</a>            </span>.unsqueeze_dim::&lt;<span class="number">4</span>&gt;(<span class="number">3</span>) <span class="comment">// da_chunk_end_bh
-<a href=#303 id=303 data-nosnippet>303</a>            </span>.exp()
-<a href=#304 id=304 data-nosnippet>304</a>            .expand([batch, nheads, per_head_dim, state_rank]); <span class="comment">// decay_bhpr
-<a href=#305 id=305 data-nosnippet>305</a>
-<a href=#306 id=306 data-nosnippet>306</a>        // Recurrence of the plant: h[n] = decay * h[n-1] + s[n]
-<a href=#307 id=307 data-nosnippet>307</a>        </span>running_state_bhpr = decay_bhpr * running_state_bhpr + intra_state_bhpr;
+<a href=#302 id=302 data-nosnippet>302</a>            </span>.squeeze_dim::&lt;<span class="number">2</span>&gt;(<span class="number">2</span>) <span class="comment">// da_chunk_end_bh
+<a href=#303 id=303 data-nosnippet>303</a>            </span>.exp();
+<a href=#304 id=304 data-nosnippet>304</a>
+<a href=#305 id=305 data-nosnippet>305</a>        <span class="comment">// Recurrence of the plant: h[n] = decay * h[n-1] + s[n]
+<a href=#306 id=306 data-nosnippet>306</a>        </span><span class="kw">let </span>decayed_state_bhpr: Tensor&lt;<span class="number">4</span>&gt; = <span class="macro">einsum!</span>(<span class="string">"bh,bhpr-&gt;bhpr"</span>, decay_bh, running_state_bhpr);
+<a href=#307 id=307 data-nosnippet>307</a>        running_state_bhpr = decayed_state_bhpr + intra_state_bhpr;
 <a href=#308 id=308 data-nosnippet>308</a>        chunk_input_state_vec_bhpr.push(running_state_bhpr.clone());
 <a href=#309 id=309 data-nosnippet>309</a>    }
 <a href=#310 id=310 data-nosnippet>310</a>

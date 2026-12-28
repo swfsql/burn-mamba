@@ -62,84 +62,89 @@
 <a href=#62 id=62 data-nosnippet>62</a>//! relative *rotation* needs no factor, because `C̄`/`B̄` already carry it.
 <a href=#63 id=63 data-nosnippet>63</a>
 <a href=#64 id=64 data-nosnippet>64</a></span><span class="kw">use </span>burn::prelude::<span class="kw-2">*</span>;
-<a href=#65 id=65 data-nosnippet>65</a>
-<a href=#66 id=66 data-nosnippet>66</a><span class="doccomment">/// The intra-token part of the `lag`-wide correction band, to be **subtracted**
-<a href=#67 id=67 data-nosnippet>67</a>/// from the single-SSD output at token resolution.
-<a href=#68 id=68 data-nosnippet>68</a>///
-<a href=#69 id=69 data-nosnippet>69</a>/// `None` at `micro_steps == 1` (the band is the diagonal, which the kernel
-<a href=#70 id=70 data-nosnippet>70</a>/// already corrects). Callers use it only at `lag == micro_steps`, under one
-<a href=#71 id=71 data-nosnippet>71</a>/// of the lag-`u` patterns
-<a href=#72 id=72 data-nosnippet>72</a>/// ([`TapPattern::Vertical`](crate::mamba3::tap_pattern::TapPattern::Vertical) and
-<a href=#73 id=73 data-nosnippet>73</a>/// the two that add a tap to it). `excess_bsh` is the **lag-`u`** mass,
-<a href=#74 id=74 data-nosnippet>74</a>/// shifted back to the sample that owes it (`νₛ₊ᵤ`), never the whole
-<a href=#75 id=75 data-nosnippet>75</a>/// `scaleₛ − γₛ`.
-<a href=#76 id=76 data-nosnippet>76</a>///
-<a href=#77 id=77 data-nosnippet>77</a>/// # Shapes
-<a href=#78 id=78 data-nosnippet>78</a>/// - `b_bsmhr`             : `[batch, sequence, mimo_rank, nheads, state_rank]`
-<a href=#79 id=79 data-nosnippet>79</a>/// - `c_btmhr`             : `[batch, tokens, mimo_rank, nheads, state_rank]` —
-<a href=#80 id=80 data-nosnippet>80</a>///   already on the read axis, like everywhere else `C` appears
-<a href=#81 id=81 data-nosnippet>81</a>/// - `v_bsmhp`             : `[batch, sequence, mimo_rank, nheads, per_head_dim]`
-<a href=#82 id=82 data-nosnippet>82</a>/// - `excess_bsh`, `da_bsh`: `[batch, sequence, nheads]`
-<a href=#83 id=83 data-nosnippet>83</a>/// - out                   : `[batch, tokens, mimo_rank, nheads, per_head_dim]`
-<a href=#84 id=84 data-nosnippet>84</a>///
-<a href=#85 id=85 data-nosnippet>85</a>/// where `sequence = tokens · micro_steps` is the write axis.
-<a href=#86 id=86 data-nosnippet>86</a></span><span class="attr">#[allow(non_snake_case)]
-<a href=#87 id=87 data-nosnippet>87</a></span><span class="kw">pub fn </span>token_band_correction(
-<a href=#88 id=88 data-nosnippet>88</a>    v_bsmhp: Tensor&lt;<span class="number">5</span>&gt;,
-<a href=#89 id=89 data-nosnippet>89</a>    b_bsmhr: Tensor&lt;<span class="number">5</span>&gt;,
-<a href=#90 id=90 data-nosnippet>90</a>    c_btmhr: Tensor&lt;<span class="number">5</span>&gt;,
-<a href=#91 id=91 data-nosnippet>91</a>    excess_bsh: Tensor&lt;<span class="number">3</span>&gt;,
-<a href=#92 id=92 data-nosnippet>92</a>    da_bsh: Tensor&lt;<span class="number">3</span>&gt;,
-<a href=#93 id=93 data-nosnippet>93</a>    micro_steps: usize,
-<a href=#94 id=94 data-nosnippet>94</a>) -&gt; <span class="prelude-ty">Option</span>&lt;Tensor&lt;<span class="number">5</span>&gt;&gt; {
-<a href=#95 id=95 data-nosnippet>95</a>    <span class="kw">let </span>u = micro_steps;
-<a href=#96 id=96 data-nosnippet>96</a>    <span class="kw">if </span>u == <span class="number">1 </span>{
-<a href=#97 id=97 data-nosnippet>97</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#98 id=98 data-nosnippet>98</a>    }
-<a href=#99 id=99 data-nosnippet>99</a>    <span class="kw">let </span>[batch, sequence, mimo_rank, nheads, per_head_dim] = v_bsmhp.dims();
-<a href=#100 id=100 data-nosnippet>100</a>    <span class="kw">let </span>[.., state_rank] = b_bsmhr.dims();
-<a href=#101 id=101 data-nosnippet>101</a>    <span class="kw">let </span>tokens = sequence / u;
-<a href=#102 id=102 data-nosnippet>102</a>    <span class="macro">debug_assert_eq!</span>(tokens, c_btmhr.dims()[<span class="number">1</span>], <span class="string">"C is on the read axis"</span>);
-<a href=#103 id=103 data-nosnippet>103</a>    <span class="comment">// The `u−1` tapped positions per token. The `u`-th position is the read
-<a href=#104 id=104 data-nosnippet>104</a>    // itself, and the γ-diagonal of the kernel already fixed its weight.
-<a href=#105 id=105 data-nosnippet>105</a>    </span><span class="kw">let </span>taps = u - <span class="number">1</span>;
-<a href=#106 id=106 data-nosnippet>106</a>
-<a href=#107 id=107 data-nosnippet>107</a>    <span class="comment">// ── The per-tap scalar: the unpaid excess, decayed to the read ────────────
-<a href=#108 id=108 data-nosnippet>108</a>    // `Σ_{r=j+1}^{u−1} da` within the token, i.e. the reverse-exclusive
-<a href=#109 id=109 data-nosnippet>109</a>    // cumulative log-decay of the token's own window.
-<a href=#110 id=110 data-nosnippet>110</a>    </span><span class="kw">let </span>da_btuh = da_bsh.reshape([batch, tokens, u, nheads]);
-<a href=#111 id=111 data-nosnippet>111</a>    <span class="kw">let </span>cumulative_btuh = da_btuh.cumsum(<span class="number">2</span>);
-<a href=#112 id=112 data-nosnippet>112</a>    <span class="kw">let </span>total_bt1h = cumulative_btuh.clone().narrow(<span class="number">2</span>, u - <span class="number">1</span>, <span class="number">1</span>);
-<a href=#113 id=113 data-nosnippet>113</a>    <span class="kw">let </span>decay_btJh = (total_bt1h - cumulative_btuh).exp().narrow(<span class="number">2</span>, <span class="number">0</span>, taps);
-<a href=#114 id=114 data-nosnippet>114</a>    <span class="kw">let </span>excess_btJh = excess_bsh
-<a href=#115 id=115 data-nosnippet>115</a>        .reshape([batch, tokens, u, nheads])
-<a href=#116 id=116 data-nosnippet>116</a>        .narrow(<span class="number">2</span>, <span class="number">0</span>, taps);
-<a href=#117 id=117 data-nosnippet>117</a>    <span class="kw">let </span>weight_btJh = excess_btJh * decay_btJh;
-<a href=#118 id=118 data-nosnippet>118</a>
-<a href=#119 id=119 data-nosnippet>119</a>    <span class="comment">// ── Fuse (tap, mimo_rank): outer products into one accumulator ───────────
-<a href=#120 id=120 data-nosnippet>120</a>    </span><span class="kw">let </span>fused = taps * mimo_rank;
-<a href=#121 id=121 data-nosnippet>121</a>    <span class="kw">let </span>v_btJmhp = v_bsmhp
-<a href=#122 id=122 data-nosnippet>122</a>        .reshape([batch, tokens, u, mimo_rank, nheads, per_head_dim])
-<a href=#123 id=123 data-nosnippet>123</a>        .narrow(<span class="number">2</span>, <span class="number">0</span>, taps);
-<a href=#124 id=124 data-nosnippet>124</a>    <span class="kw">let </span>v_weighted_btKhp = (v_btJmhp * weight_btJh.unsqueeze_dims::&lt;<span class="number">6</span>&gt;(<span class="kw-2">&amp;</span>[<span class="number">3</span>, <span class="number">5</span>]))
-<a href=#125 id=125 data-nosnippet>125</a>        .reshape([batch, tokens, fused, nheads, per_head_dim]);
-<a href=#126 id=126 data-nosnippet>126</a>    <span class="kw">let </span>b_btKhr = b_bsmhr
-<a href=#127 id=127 data-nosnippet>127</a>        .reshape([batch, tokens, u, mimo_rank, nheads, state_rank])
-<a href=#128 id=128 data-nosnippet>128</a>        .narrow(<span class="number">2</span>, <span class="number">0</span>, taps)
-<a href=#129 id=129 data-nosnippet>129</a>        .reshape([batch, tokens, fused, nheads, state_rank]);
+<a href=#65 id=65 data-nosnippet>65</a><span class="kw">use </span>burn::tensor::einsum;
+<a href=#66 id=66 data-nosnippet>66</a>
+<a href=#67 id=67 data-nosnippet>67</a><span class="doccomment">/// The intra-token part of the `lag`-wide correction band, to be **subtracted**
+<a href=#68 id=68 data-nosnippet>68</a>/// from the single-SSD output at token resolution.
+<a href=#69 id=69 data-nosnippet>69</a>///
+<a href=#70 id=70 data-nosnippet>70</a>/// `None` at `micro_steps == 1` (the band is the diagonal, which the kernel
+<a href=#71 id=71 data-nosnippet>71</a>/// already corrects). Callers use it only at `lag == micro_steps`, under one
+<a href=#72 id=72 data-nosnippet>72</a>/// of the lag-`u` patterns
+<a href=#73 id=73 data-nosnippet>73</a>/// ([`TapPattern::Vertical`](crate::mamba3::tap_pattern::TapPattern::Vertical) and
+<a href=#74 id=74 data-nosnippet>74</a>/// the two that add a tap to it). `excess_bsh` is the **lag-`u`** mass,
+<a href=#75 id=75 data-nosnippet>75</a>/// shifted back to the sample that owes it (`νₛ₊ᵤ`), never the whole
+<a href=#76 id=76 data-nosnippet>76</a>/// `scaleₛ − γₛ`.
+<a href=#77 id=77 data-nosnippet>77</a>///
+<a href=#78 id=78 data-nosnippet>78</a>/// # Shapes
+<a href=#79 id=79 data-nosnippet>79</a>/// - `b_bsmhr`             : `[batch, sequence, mimo_rank, nheads, state_rank]`
+<a href=#80 id=80 data-nosnippet>80</a>/// - `c_btmhr`             : `[batch, tokens, mimo_rank, nheads, state_rank]` —
+<a href=#81 id=81 data-nosnippet>81</a>///   already on the read axis, like everywhere else `C` appears
+<a href=#82 id=82 data-nosnippet>82</a>/// - `v_bsmhp`             : `[batch, sequence, mimo_rank, nheads, per_head_dim]`
+<a href=#83 id=83 data-nosnippet>83</a>/// - `excess_bsh`, `da_bsh`: `[batch, sequence, nheads]`
+<a href=#84 id=84 data-nosnippet>84</a>/// - out                   : `[batch, tokens, mimo_rank, nheads, per_head_dim]`
+<a href=#85 id=85 data-nosnippet>85</a>///
+<a href=#86 id=86 data-nosnippet>86</a>/// where `sequence = tokens · micro_steps` is the write axis.
+<a href=#87 id=87 data-nosnippet>87</a>///
+<a href=#88 id=88 data-nosnippet>88</a>/// In the `einsum!` subscripts, `t` is the token (the read axis), `J` is the
+<a href=#89 id=89 data-nosnippet>89</a>/// tap, `m` is the read rank of `C` and `M` is the write rank of `B` and `V`.
+<a href=#90 id=90 data-nosnippet>90</a></span><span class="attr">#[allow(non_snake_case)]
+<a href=#91 id=91 data-nosnippet>91</a></span><span class="kw">pub fn </span>token_band_correction(
+<a href=#92 id=92 data-nosnippet>92</a>    v_bsmhp: Tensor&lt;<span class="number">5</span>&gt;,
+<a href=#93 id=93 data-nosnippet>93</a>    b_bsmhr: Tensor&lt;<span class="number">5</span>&gt;,
+<a href=#94 id=94 data-nosnippet>94</a>    c_btmhr: Tensor&lt;<span class="number">5</span>&gt;,
+<a href=#95 id=95 data-nosnippet>95</a>    excess_bsh: Tensor&lt;<span class="number">3</span>&gt;,
+<a href=#96 id=96 data-nosnippet>96</a>    da_bsh: Tensor&lt;<span class="number">3</span>&gt;,
+<a href=#97 id=97 data-nosnippet>97</a>    micro_steps: usize,
+<a href=#98 id=98 data-nosnippet>98</a>) -&gt; <span class="prelude-ty">Option</span>&lt;Tensor&lt;<span class="number">5</span>&gt;&gt; {
+<a href=#99 id=99 data-nosnippet>99</a>    <span class="kw">let </span>u = micro_steps;
+<a href=#100 id=100 data-nosnippet>100</a>    <span class="kw">if </span>u == <span class="number">1 </span>{
+<a href=#101 id=101 data-nosnippet>101</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#102 id=102 data-nosnippet>102</a>    }
+<a href=#103 id=103 data-nosnippet>103</a>    <span class="kw">let </span>[batch, sequence, mimo_rank, nheads, per_head_dim] = v_bsmhp.dims();
+<a href=#104 id=104 data-nosnippet>104</a>    <span class="kw">let </span>[.., state_rank] = b_bsmhr.dims();
+<a href=#105 id=105 data-nosnippet>105</a>    <span class="kw">let </span>tokens = sequence / u;
+<a href=#106 id=106 data-nosnippet>106</a>    <span class="macro">debug_assert_eq!</span>(tokens, c_btmhr.dims()[<span class="number">1</span>], <span class="string">"C is on the read axis"</span>);
+<a href=#107 id=107 data-nosnippet>107</a>    <span class="comment">// The `u−1` tapped positions per token. The `u`-th position is the read
+<a href=#108 id=108 data-nosnippet>108</a>    // itself, and the γ-diagonal of the kernel already fixed its weight.
+<a href=#109 id=109 data-nosnippet>109</a>    </span><span class="kw">let </span>taps = u - <span class="number">1</span>;
+<a href=#110 id=110 data-nosnippet>110</a>
+<a href=#111 id=111 data-nosnippet>111</a>    <span class="comment">// ── The per-tap scalar: the unpaid excess, decayed to the read ────────────
+<a href=#112 id=112 data-nosnippet>112</a>    // `Σ_{r=j+1}^{u−1} da` within the token, i.e. the reverse-exclusive
+<a href=#113 id=113 data-nosnippet>113</a>    // cumulative log-decay of the token's own window.
+<a href=#114 id=114 data-nosnippet>114</a>    </span><span class="kw">let </span>da_btuh = da_bsh.reshape([batch, tokens, u, nheads]);
+<a href=#115 id=115 data-nosnippet>115</a>    <span class="kw">let </span>cumulative_btuh = da_btuh.cumsum(<span class="number">2</span>);
+<a href=#116 id=116 data-nosnippet>116</a>    <span class="kw">let </span>total_bt1h = cumulative_btuh.clone().narrow(<span class="number">2</span>, u - <span class="number">1</span>, <span class="number">1</span>);
+<a href=#117 id=117 data-nosnippet>117</a>    <span class="kw">let </span>decay_btJh = (total_bt1h - cumulative_btuh).exp().narrow(<span class="number">2</span>, <span class="number">0</span>, taps);
+<a href=#118 id=118 data-nosnippet>118</a>    <span class="kw">let </span>excess_btJh = excess_bsh
+<a href=#119 id=119 data-nosnippet>119</a>        .reshape([batch, tokens, u, nheads])
+<a href=#120 id=120 data-nosnippet>120</a>        .narrow(<span class="number">2</span>, <span class="number">0</span>, taps);
+<a href=#121 id=121 data-nosnippet>121</a>    <span class="kw">let </span>weight_btJh = excess_btJh * decay_btJh;
+<a href=#122 id=122 data-nosnippet>122</a>
+<a href=#123 id=123 data-nosnippet>123</a>    <span class="comment">// ── The tapped positions of each token ────────────────────────────────────
+<a href=#124 id=124 data-nosnippet>124</a>    </span><span class="kw">let </span>v_btJmhp = v_bsmhp
+<a href=#125 id=125 data-nosnippet>125</a>        .reshape([batch, tokens, u, mimo_rank, nheads, per_head_dim])
+<a href=#126 id=126 data-nosnippet>126</a>        .narrow(<span class="number">2</span>, <span class="number">0</span>, taps);
+<a href=#127 id=127 data-nosnippet>127</a>    <span class="kw">let </span>b_btJmhr = b_bsmhr
+<a href=#128 id=128 data-nosnippet>128</a>        .reshape([batch, tokens, u, mimo_rank, nheads, state_rank])
+<a href=#129 id=129 data-nosnippet>129</a>        .narrow(<span class="number">2</span>, <span class="number">0</span>, taps);
 <a href=#130 id=130 data-nosnippet>130</a>    <span class="comment">// The read `C` is the last micro-step of the token. This copy carries the
 <a href=#131 id=131 data-nosnippet>131</a>    // cumulative rotation at which the readout happens. The code never builds
 <a href=#132 id=132 data-nosnippet>132</a>    // `C` at another rotation.
 <a href=#133 id=133 data-nosnippet>133</a>
-<a href=#134 id=134 data-nosnippet>134</a>    // ── (C · Bᵀ) · V, contracting state_rank then the fused axis ──────────────
-<a href=#135 id=135 data-nosnippet>135</a>    </span><span class="kw">let </span>c_bthmr = c_btmhr.swap_dims(<span class="number">2</span>, <span class="number">3</span>);
-<a href=#136 id=136 data-nosnippet>136</a>    <span class="kw">let </span>b_bthrK = b_btKhr.permute([<span class="number">0</span>, <span class="number">1</span>, <span class="number">3</span>, <span class="number">4</span>, <span class="number">2</span>]);
-<a href=#137 id=137 data-nosnippet>137</a>    <span class="kw">let </span>qk_bthmK = c_bthmr.matmul(b_bthrK);
-<a href=#138 id=138 data-nosnippet>138</a>    <span class="kw">let </span>v_bthKp = v_weighted_btKhp.swap_dims(<span class="number">2</span>, <span class="number">3</span>);
-<a href=#139 id=139 data-nosnippet>139</a>    <span class="kw">let </span>corr_bthmp = qk_bthmK.matmul(v_bthKp);
-<a href=#140 id=140 data-nosnippet>140</a>    <span class="prelude-val">Some</span>(corr_bthmp.swap_dims(<span class="number">2</span>, <span class="number">3</span>))
-<a href=#141 id=141 data-nosnippet>141</a>}
-<a href=#142 id=142 data-nosnippet>142</a>
-<a href=#143 id=143 data-nosnippet>143</a><span class="attr">#[cfg(all(test, feature = <span class="string">"_dev-test"</span>))]
-<a href=#144 id=144 data-nosnippet>144</a></span><span class="kw">mod </span>tests;
+<a href=#134 id=134 data-nosnippet>134</a>    // ── (C · Bᵀ) · weight · V ─────────────────────────────────────────────────
+<a href=#135 id=135 data-nosnippet>135</a>    // C·Bᵀ is a sum over state_rank. The weight then scales this Gram matrix,
+<a href=#136 id=136 data-nosnippet>136</a>    // which is smaller than V when `mimo_rank &lt; per_head_dim`. The product
+<a href=#137 id=137 data-nosnippet>137</a>    // with V sums over the taps and the write rank.
+<a href=#138 id=138 data-nosnippet>138</a>    </span><span class="kw">let </span>corr_btmhp: Tensor&lt;<span class="number">5</span>&gt; = <span class="macro">einsum!</span>(
+<a href=#139 id=139 data-nosnippet>139</a>        <span class="string">"btmhr,btJMhr,btJh,btJMhp-&gt;btmhp"</span>,
+<a href=#140 id=140 data-nosnippet>140</a>        c_btmhr,
+<a href=#141 id=141 data-nosnippet>141</a>        b_btJmhr,
+<a href=#142 id=142 data-nosnippet>142</a>        weight_btJh,
+<a href=#143 id=143 data-nosnippet>143</a>        v_btJmhp
+<a href=#144 id=144 data-nosnippet>144</a>    );
+<a href=#145 id=145 data-nosnippet>145</a>    <span class="prelude-val">Some</span>(corr_btmhp)
+<a href=#146 id=146 data-nosnippet>146</a>}
+<a href=#147 id=147 data-nosnippet>147</a>
+<a href=#148 id=148 data-nosnippet>148</a><span class="attr">#[cfg(all(test, feature = <span class="string">"_dev-test"</span>))]
+<a href=#149 id=149 data-nosnippet>149</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

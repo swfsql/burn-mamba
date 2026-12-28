@@ -36,251 +36,215 @@
 <a href=#36 id=36 data-nosnippet>36</a><span class="kw">use </span><span class="kw">crate</span>::mamba3::single_ssd::ssd::diag::y_diag_correction;
 <a href=#37 id=37 data-nosnippet>37</a><span class="kw">use </span><span class="kw">crate</span>::standard_ssd;
 <a href=#38 id=38 data-nosnippet>38</a><span class="kw">use </span>burn::prelude::<span class="kw-2">*</span>;
-<a href=#39 id=39 data-nosnippet>39</a>
-<a href=#40 id=40 data-nosnippet>40</a><span class="kw">impl </span>Mamba3SingleSsdInput {
-<a href=#41 id=41 data-nosnippet>41</a>    <span class="doccomment">/// MIMO-first Single-SSD — the `Serial` SSD path (chunk-serial, K1–K5).
-<a href=#42 id=42 data-nosnippet>42</a>    ///
-<a href=#43 id=43 data-nosnippet>43</a>    /// Sequence of kernels (matches the double-ssd `ssd_serial`):
-<a href=#44 id=44 data-nosnippet>44</a>    /// 1. **K1**: intra-chunk cumulative log-decay and per-chunk decay totals.
-<a href=#45 id=45 data-nosnippet>45</a>    /// 2. **K2**: `cb = C · Bᵀ` block matrix (unscaled).
-<a href=#46 id=46 data-nosnippet>46</a>    /// 3. **K3**: the accumulator at each chunk end, from a zero start, fed
-<a href=#47 id=47 data-nosnippet>47</a>    ///    `K_scaled = scaleₜ · B`.
-<a href=#48 id=48 data-nosnippet>48</a>    /// 4. **K4**: sequential state passing across chunks (loop over chunks).
-<a href=#49 id=49 data-nosnippet>49</a>    /// 5. **K5** (this module's new function): single-ssd chunk scan with
-<a href=#50 id=50 data-nosnippet>50</a>    ///    strict lower-triangular masking, scale broadcasting, and the
-<a href=#51 id=51 data-nosnippet>51</a>    ///    `γₜ`-weighted diagonal correction.
-<a href=#52 id=52 data-nosnippet>52</a>    ///
-<a href=#53 id=53 data-nosnippet>53</a>    /// # Returns
-<a href=#54 id=54 data-nosnippet>54</a>    /// - `y_bntmhp`: `[batch, nchunks, chunk_tokens, mimo_rank, nheads, per_head_dim]`
-<a href=#55 id=55 data-nosnippet>55</a>    /// - `final_state_bhpr`: `[batch, nheads, per_head_dim, state_rank]` —
-<a href=#56 id=56 data-nosnippet>56</a>    ///   the single-ssd accumulator at the last token.
-<a href=#57 id=57 data-nosnippet>57</a>    </span><span class="kw">pub fn </span>single_ssd_serial(<span class="self">self</span>) -&gt; (Tensor&lt;<span class="number">6</span>&gt;, Tensor&lt;<span class="number">4</span>&gt;) {
-<a href=#58 id=58 data-nosnippet>58</a>        <span class="kw">let </span>input = <span class="self">self</span>;
-<a href=#59 id=59 data-nosnippet>59</a>        input.sanity();
-<a href=#60 id=60 data-nosnippet>60</a>        <span class="kw">let </span>[batch, nchunks, chunk_len, _mimo_rank, nheads, per_head_dim] = input.v_bnlmhp.dims();
-<a href=#61 id=61 data-nosnippet>61</a>        <span class="kw">let </span>[.., state_rank] = input.b_bnlmhr.dims();
-<a href=#62 id=62 data-nosnippet>62</a>        <span class="kw">let </span>chunk_tokens = standard_ssd::chunk_tokens(chunk_len, input.read_stride);
-<a href=#63 id=63 data-nosnippet>63</a>
-<a href=#64 id=64 data-nosnippet>64</a>        <span class="macro">assert!</span>(nchunks &gt; <span class="number">0</span>, <span class="string">"sequence length must be at least 1"</span>);
-<a href=#65 id=65 data-nosnippet>65</a>        <span class="macro">assert_eq!</span>(
-<a href=#66 id=66 data-nosnippet>66</a>            [batch, nchunks, chunk_tokens, nheads],
-<a href=#67 id=67 data-nosnippet>67</a>            input.gamma_bnth.dims(),
-<a href=#68 id=68 data-nosnippet>68</a>            <span class="string">"gamma must align with the read axis"
-<a href=#69 id=69 data-nosnippet>69</a>        </span>);
-<a href=#70 id=70 data-nosnippet>70</a>        <span class="macro">assert_eq!</span>(
-<a href=#71 id=71 data-nosnippet>71</a>            [batch, nchunks, chunk_len, nheads],
-<a href=#72 id=72 data-nosnippet>72</a>            input.scale_bnlh.dims(),
-<a href=#73 id=73 data-nosnippet>73</a>            <span class="string">"scale must align with da"
-<a href=#74 id=74 data-nosnippet>74</a>        </span>);
-<a href=#75 id=75 data-nosnippet>75</a>
-<a href=#76 id=76 data-nosnippet>76</a>        <span class="comment">// ── K1: chunk cumulative decay ────────────────────────────────────────
-<a href=#77 id=77 data-nosnippet>77</a>        </span><span class="kw">let </span>(da_cumsum_bhnl, da_chunk_end_bhn) = k1_ssd_chunk_cumsum(input.da_bnlh.clone());
-<a href=#78 id=78 data-nosnippet>78</a>
-<a href=#79 id=79 data-nosnippet>79</a>        <span class="comment">// ── K2: CB matrix on unscaled B/C ─────────────────────────────────────
-<a href=#80 id=80 data-nosnippet>80</a>        // SingleSsd K5 applies the `scale` and `gamma` weights post-hoc, so K2 is
-<a href=#81 id=81 data-nosnippet>81</a>        // identical to the double-ssd K2.
-<a href=#82 id=82 data-nosnippet>82</a>        </span><span class="kw">let </span>cb_bnhTMLM: Tensor&lt;<span class="number">5</span>&gt; = k2_ssd_bmm(input.c_bntmhr.clone(), input.b_bnlmhr.clone());
-<a href=#83 id=83 data-nosnippet>83</a>
-<a href=#84 id=84 data-nosnippet>84</a>        <span class="comment">// ── K3: chunk state using K_scaled = scaleₜ · B ───────────────────────
-<a href=#85 id=85 data-nosnippet>85</a>        // The existing K3 computes `state = (V * decay)^T @ B_input`, so passing
-<a href=#86 id=86 data-nosnippet>86</a>        // `B_input = K_scaled` recovers the per-chunk accumulator.
-<a href=#87 id=87 data-nosnippet>87</a>        </span><span class="kw">let </span>scale_bnlh11 = input.scale_bnlh.clone().unsqueeze_dims::&lt;<span class="number">6</span>&gt;(<span class="kw-2">&amp;</span>[<span class="number">3</span>, <span class="number">5</span>]);
-<a href=#88 id=88 data-nosnippet>88</a>        <span class="kw">let </span>k_scaled_bnlmhr = input.b_bnlmhr.clone() * scale_bnlh11;
-<a href=#89 id=89 data-nosnippet>89</a>        <span class="kw">let </span>intra_chunk_state_bnhpr: Tensor&lt;<span class="number">5</span>&gt; = k3_ssd_chunk_state(
-<a href=#90 id=90 data-nosnippet>90</a>            input.v_bnlmhp.clone(),
-<a href=#91 id=91 data-nosnippet>91</a>            k_scaled_bnlmhr,
-<a href=#92 id=92 data-nosnippet>92</a>            da_cumsum_bhnl.clone(),
-<a href=#93 id=93 data-nosnippet>93</a>        );
-<a href=#94 id=94 data-nosnippet>94</a>
-<a href=#95 id=95 data-nosnippet>95</a>        <span class="comment">// ── K4: sequential state passing across chunks ────────────────────────
-<a href=#96 id=96 data-nosnippet>96</a>        </span><span class="kw">let </span>(chunk_input_state_bnhpr, final_state_bhpr): (Tensor&lt;<span class="number">5</span>&gt;, Tensor&lt;<span class="number">4</span>&gt;) =
-<a href=#97 id=97 data-nosnippet>97</a>            k4_ssd_state_passing(
-<a href=#98 id=98 data-nosnippet>98</a>                intra_chunk_state_bnhpr,
-<a href=#99 id=99 data-nosnippet>99</a>                da_chunk_end_bhn,
-<a href=#100 id=100 data-nosnippet>100</a>                input.initial_state_bhpr,
-<a href=#101 id=101 data-nosnippet>101</a>                input.resets,
-<a href=#102 id=102 data-nosnippet>102</a>                input.seed_bnhpr,
-<a href=#103 id=103 data-nosnippet>103</a>            );
-<a href=#104 id=104 data-nosnippet>104</a>        <span class="macro">assert_eq!</span>(
-<a href=#105 id=105 data-nosnippet>105</a>            [batch, nchunks, nheads, per_head_dim, state_rank],
-<a href=#106 id=106 data-nosnippet>106</a>            chunk_input_state_bnhpr.dims()
-<a href=#107 id=107 data-nosnippet>107</a>        );
-<a href=#108 id=108 data-nosnippet>108</a>
-<a href=#109 id=109 data-nosnippet>109</a>        <span class="comment">// ── K5: single-ssd chunk scan (strict-lower + diag γ-correction + Y_off)
-<a href=#110 id=110 data-nosnippet>110</a>        </span><span class="kw">let </span>y_bntmhp = k5_single_ssd_chunk_scan(
-<a href=#111 id=111 data-nosnippet>111</a>            da_cumsum_bhnl,
-<a href=#112 id=112 data-nosnippet>112</a>            input.v_bnlmhp,
-<a href=#113 id=113 data-nosnippet>113</a>            input.c_bntmhr,
-<a href=#114 id=114 data-nosnippet>114</a>            input.b_bnlmhr,
-<a href=#115 id=115 data-nosnippet>115</a>            cb_bnhTMLM,
-<a href=#116 id=116 data-nosnippet>116</a>            input.gamma_bnth,
-<a href=#117 id=117 data-nosnippet>117</a>            input.scale_bnlh,
-<a href=#118 id=118 data-nosnippet>118</a>            chunk_input_state_bnhpr,
-<a href=#119 id=119 data-nosnippet>119</a>            input.read_stride,
-<a href=#120 id=120 data-nosnippet>120</a>            input.siso_specialization,
-<a href=#121 id=121 data-nosnippet>121</a>        );
-<a href=#122 id=122 data-nosnippet>122</a>
-<a href=#123 id=123 data-nosnippet>123</a>        (y_bntmhp, final_state_bhpr)
-<a href=#124 id=124 data-nosnippet>124</a>    }
-<a href=#125 id=125 data-nosnippet>125</a>}
+<a href=#39 id=39 data-nosnippet>39</a><span class="kw">use </span>burn::tensor::einsum;
+<a href=#40 id=40 data-nosnippet>40</a>
+<a href=#41 id=41 data-nosnippet>41</a><span class="kw">impl </span>Mamba3SingleSsdInput {
+<a href=#42 id=42 data-nosnippet>42</a>    <span class="doccomment">/// MIMO-first Single-SSD — the `Serial` SSD path (chunk-serial, K1–K5).
+<a href=#43 id=43 data-nosnippet>43</a>    ///
+<a href=#44 id=44 data-nosnippet>44</a>    /// Sequence of kernels (matches the double-ssd `ssd_serial`):
+<a href=#45 id=45 data-nosnippet>45</a>    /// 1. **K1**: intra-chunk cumulative log-decay and per-chunk decay totals.
+<a href=#46 id=46 data-nosnippet>46</a>    /// 2. **K2**: `cb = C · Bᵀ` block matrix (unscaled).
+<a href=#47 id=47 data-nosnippet>47</a>    /// 3. **K3**: the accumulator at each chunk end, from a zero start, fed
+<a href=#48 id=48 data-nosnippet>48</a>    ///    `K_scaled = scaleₜ · B`.
+<a href=#49 id=49 data-nosnippet>49</a>    /// 4. **K4**: sequential state passing across chunks (loop over chunks).
+<a href=#50 id=50 data-nosnippet>50</a>    /// 5. **K5** (this module's new function): single-ssd chunk scan with
+<a href=#51 id=51 data-nosnippet>51</a>    ///    strict lower-triangular masking, scale broadcasting, and the
+<a href=#52 id=52 data-nosnippet>52</a>    ///    `γₜ`-weighted diagonal correction.
+<a href=#53 id=53 data-nosnippet>53</a>    ///
+<a href=#54 id=54 data-nosnippet>54</a>    /// # Returns
+<a href=#55 id=55 data-nosnippet>55</a>    /// - `y_bntmhp`: `[batch, nchunks, chunk_tokens, mimo_rank, nheads, per_head_dim]`
+<a href=#56 id=56 data-nosnippet>56</a>    /// - `final_state_bhpr`: `[batch, nheads, per_head_dim, state_rank]` —
+<a href=#57 id=57 data-nosnippet>57</a>    ///   the single-ssd accumulator at the last token.
+<a href=#58 id=58 data-nosnippet>58</a>    </span><span class="kw">pub fn </span>single_ssd_serial(<span class="self">self</span>) -&gt; (Tensor&lt;<span class="number">6</span>&gt;, Tensor&lt;<span class="number">4</span>&gt;) {
+<a href=#59 id=59 data-nosnippet>59</a>        <span class="kw">let </span>input = <span class="self">self</span>;
+<a href=#60 id=60 data-nosnippet>60</a>        input.sanity();
+<a href=#61 id=61 data-nosnippet>61</a>        <span class="kw">let </span>[batch, nchunks, chunk_len, _mimo_rank, nheads, per_head_dim] = input.v_bnlmhp.dims();
+<a href=#62 id=62 data-nosnippet>62</a>        <span class="kw">let </span>[.., state_rank] = input.b_bnlmhr.dims();
+<a href=#63 id=63 data-nosnippet>63</a>        <span class="kw">let </span>chunk_tokens = standard_ssd::chunk_tokens(chunk_len, input.read_stride);
+<a href=#64 id=64 data-nosnippet>64</a>
+<a href=#65 id=65 data-nosnippet>65</a>        <span class="macro">assert!</span>(nchunks &gt; <span class="number">0</span>, <span class="string">"sequence length must be at least 1"</span>);
+<a href=#66 id=66 data-nosnippet>66</a>        <span class="macro">assert_eq!</span>(
+<a href=#67 id=67 data-nosnippet>67</a>            [batch, nchunks, chunk_tokens, nheads],
+<a href=#68 id=68 data-nosnippet>68</a>            input.gamma_bnth.dims(),
+<a href=#69 id=69 data-nosnippet>69</a>            <span class="string">"gamma must align with the read axis"
+<a href=#70 id=70 data-nosnippet>70</a>        </span>);
+<a href=#71 id=71 data-nosnippet>71</a>        <span class="macro">assert_eq!</span>(
+<a href=#72 id=72 data-nosnippet>72</a>            [batch, nchunks, chunk_len, nheads],
+<a href=#73 id=73 data-nosnippet>73</a>            input.scale_bnlh.dims(),
+<a href=#74 id=74 data-nosnippet>74</a>            <span class="string">"scale must align with da"
+<a href=#75 id=75 data-nosnippet>75</a>        </span>);
+<a href=#76 id=76 data-nosnippet>76</a>
+<a href=#77 id=77 data-nosnippet>77</a>        <span class="comment">// ── K1: chunk cumulative decay ────────────────────────────────────────
+<a href=#78 id=78 data-nosnippet>78</a>        </span><span class="kw">let </span>(da_cumsum_bhnl, da_chunk_end_bhn) = k1_ssd_chunk_cumsum(input.da_bnlh.clone());
+<a href=#79 id=79 data-nosnippet>79</a>
+<a href=#80 id=80 data-nosnippet>80</a>        <span class="comment">// ── K2: CB matrix on unscaled B/C ─────────────────────────────────────
+<a href=#81 id=81 data-nosnippet>81</a>        // SingleSsd K5 applies the `scale` and `gamma` weights post-hoc, so K2 is
+<a href=#82 id=82 data-nosnippet>82</a>        // identical to the double-ssd K2.
+<a href=#83 id=83 data-nosnippet>83</a>        </span><span class="kw">let </span>cb_bnhTMLM: Tensor&lt;<span class="number">5</span>&gt; = k2_ssd_bmm(input.c_bntmhr.clone(), input.b_bnlmhr.clone());
+<a href=#84 id=84 data-nosnippet>84</a>
+<a href=#85 id=85 data-nosnippet>85</a>        <span class="comment">// ── K3: chunk state using K_scaled = scaleₜ · B ───────────────────────
+<a href=#86 id=86 data-nosnippet>86</a>        // The existing K3 computes `state = (V * decay)^T @ B_input`, so passing
+<a href=#87 id=87 data-nosnippet>87</a>        // `B_input = K_scaled` recovers the per-chunk accumulator.
+<a href=#88 id=88 data-nosnippet>88</a>        </span><span class="kw">let </span>k_scaled_bnlmhr: Tensor&lt;<span class="number">6</span>&gt; = <span class="macro">einsum!</span>(
+<a href=#89 id=89 data-nosnippet>89</a>            <span class="string">"bnlmhr,bnlh-&gt;bnlmhr"</span>,
+<a href=#90 id=90 data-nosnippet>90</a>            input.b_bnlmhr.clone(),
+<a href=#91 id=91 data-nosnippet>91</a>            input.scale_bnlh.clone()
+<a href=#92 id=92 data-nosnippet>92</a>        );
+<a href=#93 id=93 data-nosnippet>93</a>        <span class="kw">let </span>intra_chunk_state_bnhpr: Tensor&lt;<span class="number">5</span>&gt; = k3_ssd_chunk_state(
+<a href=#94 id=94 data-nosnippet>94</a>            input.v_bnlmhp.clone(),
+<a href=#95 id=95 data-nosnippet>95</a>            k_scaled_bnlmhr,
+<a href=#96 id=96 data-nosnippet>96</a>            da_cumsum_bhnl.clone(),
+<a href=#97 id=97 data-nosnippet>97</a>        );
+<a href=#98 id=98 data-nosnippet>98</a>
+<a href=#99 id=99 data-nosnippet>99</a>        <span class="comment">// ── K4: sequential state passing across chunks ────────────────────────
+<a href=#100 id=100 data-nosnippet>100</a>        </span><span class="kw">let </span>(chunk_input_state_bnhpr, final_state_bhpr): (Tensor&lt;<span class="number">5</span>&gt;, Tensor&lt;<span class="number">4</span>&gt;) =
+<a href=#101 id=101 data-nosnippet>101</a>            k4_ssd_state_passing(
+<a href=#102 id=102 data-nosnippet>102</a>                intra_chunk_state_bnhpr,
+<a href=#103 id=103 data-nosnippet>103</a>                da_chunk_end_bhn,
+<a href=#104 id=104 data-nosnippet>104</a>                input.initial_state_bhpr,
+<a href=#105 id=105 data-nosnippet>105</a>                input.resets,
+<a href=#106 id=106 data-nosnippet>106</a>                input.seed_bnhpr,
+<a href=#107 id=107 data-nosnippet>107</a>            );
+<a href=#108 id=108 data-nosnippet>108</a>        <span class="macro">assert_eq!</span>(
+<a href=#109 id=109 data-nosnippet>109</a>            [batch, nchunks, nheads, per_head_dim, state_rank],
+<a href=#110 id=110 data-nosnippet>110</a>            chunk_input_state_bnhpr.dims()
+<a href=#111 id=111 data-nosnippet>111</a>        );
+<a href=#112 id=112 data-nosnippet>112</a>
+<a href=#113 id=113 data-nosnippet>113</a>        <span class="comment">// ── K5: single-ssd chunk scan (strict-lower + diag γ-correction + Y_off)
+<a href=#114 id=114 data-nosnippet>114</a>        </span><span class="kw">let </span>y_bntmhp = k5_single_ssd_chunk_scan(
+<a href=#115 id=115 data-nosnippet>115</a>            da_cumsum_bhnl,
+<a href=#116 id=116 data-nosnippet>116</a>            input.v_bnlmhp,
+<a href=#117 id=117 data-nosnippet>117</a>            input.c_bntmhr,
+<a href=#118 id=118 data-nosnippet>118</a>            input.b_bnlmhr,
+<a href=#119 id=119 data-nosnippet>119</a>            cb_bnhTMLM,
+<a href=#120 id=120 data-nosnippet>120</a>            input.gamma_bnth,
+<a href=#121 id=121 data-nosnippet>121</a>            input.scale_bnlh,
+<a href=#122 id=122 data-nosnippet>122</a>            chunk_input_state_bnhpr,
+<a href=#123 id=123 data-nosnippet>123</a>            input.read_stride,
+<a href=#124 id=124 data-nosnippet>124</a>            input.siso_specialization,
+<a href=#125 id=125 data-nosnippet>125</a>        );
 <a href=#126 id=126 data-nosnippet>126</a>
-<a href=#127 id=127 data-nosnippet>127</a><span class="comment">// ---------------------------------------------------------------------------
-<a href=#128 id=128 data-nosnippet>128</a>// K5 (single-ssd) — strict-lower intra-chunk + γ-correction + state-to-output
-<a href=#129 id=129 data-nosnippet>129</a>// ---------------------------------------------------------------------------
+<a href=#127 id=127 data-nosnippet>127</a>        (y_bntmhp, final_state_bhpr)
+<a href=#128 id=128 data-nosnippet>128</a>    }
+<a href=#129 id=129 data-nosnippet>129</a>}
 <a href=#130 id=130 data-nosnippet>130</a>
-<a href=#131 id=131 data-nosnippet>131</a></span><span class="doccomment">/// SingleSsd chunk scan.
-<a href=#132 id=132 data-nosnippet>132</a>///
-<a href=#133 id=133 data-nosnippet>133</a>/// Computes the per-chunk output from three contributions, at the chunk's
-<a href=#134 id=134 data-nosnippet>134</a>/// **read** positions (`t1 = i·stride + stride−1`, see
-<a href=#135 id=135 data-nosnippet>135</a>/// [the read axis](crate::mamba3::product)) over all of its
-<a href=#136 id=136 data-nosnippet>136</a>/// write sources `t2`:
-<a href=#137 id=137 data-nosnippet>137</a>/// - **Strict lower triangular intra-chunk** (`t1 &gt; t2`):
-<a href=#138 id=138 data-nosnippet>138</a>///   `(cb[i,j] · scale[t2] · exp(cumA[t1] − cumA[t2])) · V[t2]`
-<a href=#139 id=139 data-nosnippet>139</a>/// - **Diagonal (`t1 == t2`) γ-correction**:
-<a href=#140 id=140 data-nosnippet>140</a>///   `γ[t] · (Σₙ C[t,r_out,n] · B[t,r_in,n]) · V[t,r_in,p]`
-<a href=#141 id=141 data-nosnippet>141</a>/// - **State-to-output (Y_off)** — same formula as the double-ssd K5:
-<a href=#142 id=142 data-nosnippet>142</a>///   `exp(cumA[t]) · C[t] · h'[n-1]`
-<a href=#143 id=143 data-nosnippet>143</a>///
-<a href=#144 id=144 data-nosnippet>144</a>/// `cb_bnhTMLM` is the unscaled `C · Bᵀ` matrix from K2. `b_bnlmhr` is the
-<a href=#145 id=145 data-nosnippet>145</a>/// unscaled K/B tensor (the γ-correction matmul uses it). The strict-lower
-<a href=#146 id=146 data-nosnippet>146</a>/// MIMO mask excludes the same-position `R × R` block, leaving only `t1 &gt; t2`
-<a href=#147 id=147 data-nosnippet>147</a>/// contributions in the masked CB.
-<a href=#148 id=148 data-nosnippet>148</a>///
-<a href=#149 id=149 data-nosnippet>149</a>/// # Shapes
-<a href=#150 id=150 data-nosnippet>150</a>/// `T = chunk_tokens = chunk_len / read_stride`. At `read_stride = 1`, `T = L`,
-<a href=#151 id=151 data-nosnippet>151</a>/// and every shape here is the stock one.
-<a href=#152 id=152 data-nosnippet>152</a>/// - `da_cumsum_bhnl`: `[B, H, N, L]` (base time grid, not fused)
-<a href=#153 id=153 data-nosnippet>153</a>/// - `v_bnlmhp`: `[B, N, L, M, H, P]`
-<a href=#154 id=154 data-nosnippet>154</a>/// - `b_bnlmhr`: `[B, N, L, M, H, R]`
-<a href=#155 id=155 data-nosnippet>155</a>/// - `c_bntmhr`: `[B, N, T, M, H, R]`
-<a href=#156 id=156 data-nosnippet>156</a>/// - `cb_bnhTMLM`: `[B, N, H, T·M, L·M]` (output of K2)
-<a href=#157 id=157 data-nosnippet>157</a>/// - `gamma_bnth`: `[B, N, T, H]`
-<a href=#158 id=158 data-nosnippet>158</a>/// - `scale_bnlh`: `[B, N, L, H]`
-<a href=#159 id=159 data-nosnippet>159</a>/// - `chunk_input_state_bnhpr`: `[B, N, H, P, R]` (h' at chunk start)
-<a href=#160 id=160 data-nosnippet>160</a>///
-<a href=#161 id=161 data-nosnippet>161</a>/// # Returns
-<a href=#162 id=162 data-nosnippet>162</a>/// - `y_bntmhp`: `[B, N, T, M, H, P]`
-<a href=#163 id=163 data-nosnippet>163</a></span><span class="attr">#[allow(clippy::too_many_arguments)]
-<a href=#164 id=164 data-nosnippet>164</a></span><span class="kw">pub fn </span>k5_single_ssd_chunk_scan(
-<a href=#165 id=165 data-nosnippet>165</a>    da_cumsum_bhnl: Tensor&lt;<span class="number">4</span>&gt;,
-<a href=#166 id=166 data-nosnippet>166</a>    v_bnlmhp: Tensor&lt;<span class="number">6</span>&gt;,
-<a href=#167 id=167 data-nosnippet>167</a>    c_bntmhr: Tensor&lt;<span class="number">6</span>&gt;,
-<a href=#168 id=168 data-nosnippet>168</a>    b_bnlmhr: Tensor&lt;<span class="number">6</span>&gt;,
-<a href=#169 id=169 data-nosnippet>169</a>    cb_bnhTMLM: Tensor&lt;<span class="number">5</span>&gt;,
-<a href=#170 id=170 data-nosnippet>170</a>    gamma_bnth: Tensor&lt;<span class="number">4</span>&gt;,
-<a href=#171 id=171 data-nosnippet>171</a>    scale_bnlh: Tensor&lt;<span class="number">4</span>&gt;,
-<a href=#172 id=172 data-nosnippet>172</a>    chunk_input_state_bnhpr: Tensor&lt;<span class="number">5</span>&gt;,
-<a href=#173 id=173 data-nosnippet>173</a>    read_stride: usize,
-<a href=#174 id=174 data-nosnippet>174</a>    siso_specialization: bool,
-<a href=#175 id=175 data-nosnippet>175</a>) -&gt; Tensor&lt;<span class="number">6</span>&gt; {
-<a href=#176 id=176 data-nosnippet>176</a>    <span class="kw">let </span>[batch, nchunks, chunk_len, mimo_rank, nheads, per_head_dim] = v_bnlmhp.dims();
-<a href=#177 id=177 data-nosnippet>177</a>    <span class="kw">let </span>[.., chunk_tokens, <span class="kw">_</span>, <span class="kw">_</span>, state_rank] = c_bntmhr.dims();
-<a href=#178 id=178 data-nosnippet>178</a>    <span class="kw">let </span>device = v_bnlmhp.device();
-<a href=#179 id=179 data-nosnippet>179</a>    <span class="kw">let </span>fused = chunk_len * mimo_rank; <span class="comment">// write (source) axis
-<a href=#180 id=180 data-nosnippet>180</a>    </span><span class="kw">let </span>read = chunk_tokens * mimo_rank; <span class="comment">// read (target) axis
-<a href=#181 id=181 data-nosnippet>181</a>
-<a href=#182 id=182 data-nosnippet>182</a>    // Fuse mimo_rank into the chunk axes for the SSM-style matmuls.
-<a href=#183 id=183 data-nosnippet>183</a>    </span><span class="kw">let </span>v_bnLMhp = v_bnlmhp
-<a href=#184 id=184 data-nosnippet>184</a>        .clone()
-<a href=#185 id=185 data-nosnippet>185</a>        .reshape([batch, nchunks, fused, nheads, per_head_dim]);
-<a href=#186 id=186 data-nosnippet>186</a>    <span class="kw">let </span>c_bnTMhr = c_bntmhr
-<a href=#187 id=187 data-nosnippet>187</a>        .clone()
-<a href=#188 id=188 data-nosnippet>188</a>        .reshape([batch, nchunks, read, nheads, state_rank]);
-<a href=#189 id=189 data-nosnippet>189</a>
-<a href=#190 id=190 data-nosnippet>190</a>    <span class="comment">// Per-fused-position cumulative decay (interleave-expand the base grid), on the
-<a href=#191 id=191 data-nosnippet>191</a>    // source axis and (sliced to the readout's own positions) on the target.
-<a href=#192 id=192 data-nosnippet>192</a>    </span><span class="kw">let </span>da_cumsum_bhnLM = da_cumsum_bhnl
-<a href=#193 id=193 data-nosnippet>193</a>        .clone()
-<a href=#194 id=194 data-nosnippet>194</a>        .unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">4</span>)
-<a href=#195 id=195 data-nosnippet>195</a>        .expand([batch, nheads, nchunks, chunk_len, mimo_rank])
-<a href=#196 id=196 data-nosnippet>196</a>        .reshape([batch, nheads, nchunks, fused]);
-<a href=#197 id=197 data-nosnippet>197</a>    <span class="kw">let </span>da_cumsum_bhnTM =
-<a href=#198 id=198 data-nosnippet>198</a>        helpers::read_positions::&lt;<span class="number">4</span>, <span class="number">5</span>&gt;(da_cumsum_bhnl, <span class="number">3</span>, read_stride)
-<a href=#199 id=199 data-nosnippet>199</a>            .unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">4</span>)
-<a href=#200 id=200 data-nosnippet>200</a>            .expand([batch, nheads, nchunks, chunk_tokens, mimo_rank])
-<a href=#201 id=201 data-nosnippet>201</a>            .reshape([batch, nheads, nchunks, read]);
-<a href=#202 id=202 data-nosnippet>202</a>
-<a href=#203 id=203 data-nosnippet>203</a>    <span class="comment">// ── Y_off: exp(cumA[t]) · C[t] · h'[n-1]  (same form as double-ssd K5) ──
-<a href=#204 id=204 data-nosnippet>204</a>    </span><span class="kw">let </span>exp_da_bnhTMp = da_cumsum_bhnTM
-<a href=#205 id=205 data-nosnippet>205</a>        .clone()
-<a href=#206 id=206 data-nosnippet>206</a>        .exp()
-<a href=#207 id=207 data-nosnippet>207</a>        .swap_dims(<span class="number">1</span>, <span class="number">2</span>) <span class="comment">// bnhTM
-<a href=#208 id=208 data-nosnippet>208</a>        </span>.unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">4</span>) <span class="comment">// bnhTM1
-<a href=#209 id=209 data-nosnippet>209</a>        </span>.expand([batch, nchunks, nheads, read, per_head_dim]);
-<a href=#210 id=210 data-nosnippet>210</a>
-<a href=#211 id=211 data-nosnippet>211</a>    <span class="kw">let </span>c_bnhTMr = c_bnTMhr.swap_dims(<span class="number">2</span>, <span class="number">3</span>);
-<a href=#212 id=212 data-nosnippet>212</a>    <span class="kw">let </span>chunk_input_state_bnhrp = chunk_input_state_bnhpr.transpose();
-<a href=#213 id=213 data-nosnippet>213</a>    <span class="kw">let </span>ch_bnhTMp = c_bnhTMr.matmul(chunk_input_state_bnhrp);
-<a href=#214 id=214 data-nosnippet>214</a>    <span class="kw">let </span>y_off_bnhTMp = ch_bnhTMp * exp_da_bnhTMp;
-<a href=#215 id=215 data-nosnippet>215</a>
-<a href=#216 id=216 data-nosnippet>216</a>    <span class="comment">// ── Y_lower: strict lower-tri intra-chunk with scale and decay ────────
-<a href=#217 id=217 data-nosnippet>217</a>    //
-<a href=#218 id=218 data-nosnippet>218</a>    // Mask `cb` to keep only `t1 &gt; t2`, multiply by `exp(cumA[t1] - cumA[t2])`
-<a href=#219 id=219 data-nosnippet>219</a>    // and by `scale[t2]` along the source axis, then matmul with V.
-<a href=#220 id=220 data-nosnippet>220</a>    </span><span class="kw">let </span>target_da_cumsum_bnhTMLM = da_cumsum_bhnTM
-<a href=#221 id=221 data-nosnippet>221</a>        .swap_dims(<span class="number">1</span>, <span class="number">2</span>) <span class="comment">// bnhTM
-<a href=#222 id=222 data-nosnippet>222</a>        </span>.unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">4</span>) <span class="comment">// bnhTM1
-<a href=#223 id=223 data-nosnippet>223</a>        </span>.expand([batch, nchunks, nheads, read, fused]);
-<a href=#224 id=224 data-nosnippet>224</a>    <span class="kw">let </span>source_da_cumsum_bnhTMLM = da_cumsum_bhnLM
-<a href=#225 id=225 data-nosnippet>225</a>        .swap_dims(<span class="number">1</span>, <span class="number">2</span>) <span class="comment">// bnhLM
-<a href=#226 id=226 data-nosnippet>226</a>        </span>.unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">3</span>) <span class="comment">// bnh1LM
-<a href=#227 id=227 data-nosnippet>227</a>        </span>.expand([batch, nchunks, nheads, read, fused]);
-<a href=#228 id=228 data-nosnippet>228</a>    <span class="kw">let </span>diff_bnhTMLM = target_da_cumsum_bnhTMLM - source_da_cumsum_bnhTMLM;
-<a href=#229 id=229 data-nosnippet>229</a>
-<a href=#230 id=230 data-nosnippet>230</a>    <span class="comment">// Strict-upper -inf mask over (read position, write source) on the base time
-<a href=#231 id=231 data-nosnippet>231</a>    // grid. Then interleave-expand both axes, so that the mask zeroes the MIMO
-<a href=#232 id=232 data-nosnippet>232</a>    // same-time blocks.
-<a href=#233 id=233 data-nosnippet>233</a>    </span><span class="kw">let </span>inf_upper_tl = helpers::read_causal_mask(chunk_len, read_stride, <span class="number">0</span>, <span class="kw-2">&amp;</span>device);
-<a href=#234 id=234 data-nosnippet>234</a>    <span class="kw">let </span>inf_upper_bnhTMLM = inf_upper_tl
-<a href=#235 id=235 data-nosnippet>235</a>        .unsqueeze_dims::&lt;<span class="number">5</span>&gt;(<span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>, <span class="number">2</span>])
-<a href=#236 id=236 data-nosnippet>236</a>        .expand([batch, nchunks, nheads, chunk_tokens, chunk_len])
-<a href=#237 id=237 data-nosnippet>237</a>        .unsqueeze_dim::&lt;<span class="number">6</span>&gt;(<span class="number">4</span>)
-<a href=#238 id=238 data-nosnippet>238</a>        .expand([batch, nchunks, nheads, chunk_tokens, mimo_rank, chunk_len])
-<a href=#239 id=239 data-nosnippet>239</a>        .reshape([batch, nchunks, nheads, read, chunk_len])
-<a href=#240 id=240 data-nosnippet>240</a>        .unsqueeze_dim::&lt;<span class="number">6</span>&gt;(<span class="number">5</span>)
-<a href=#241 id=241 data-nosnippet>241</a>        .expand([batch, nchunks, nheads, read, chunk_len, mimo_rank])
-<a href=#242 id=242 data-nosnippet>242</a>        .reshape([batch, nchunks, nheads, read, fused]);
-<a href=#243 id=243 data-nosnippet>243</a>    <span class="kw">let </span>decay_strict_bnhTMLM = (diff_bnhTMLM + inf_upper_bnhTMLM).exp();
-<a href=#244 id=244 data-nosnippet>244</a>
-<a href=#245 id=245 data-nosnippet>245</a>    <span class="comment">// Per-column scale: `scale[t2]` lives on the source axis (column).
-<a href=#246 id=246 data-nosnippet>246</a>    </span><span class="kw">let </span>scale_bnhLM = scale_bnlh
-<a href=#247 id=247 data-nosnippet>247</a>        .transpose() <span class="comment">// bnhl
-<a href=#248 id=248 data-nosnippet>248</a>        </span>.unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">4</span>) <span class="comment">// bnhl1
-<a href=#249 id=249 data-nosnippet>249</a>        </span>.expand([batch, nchunks, nheads, chunk_len, mimo_rank])
-<a href=#250 id=250 data-nosnippet>250</a>        .reshape([batch, nchunks, nheads, fused]);
-<a href=#251 id=251 data-nosnippet>251</a>    <span class="kw">let </span>scale_col_bnhTMLM = scale_bnhLM
-<a href=#252 id=252 data-nosnippet>252</a>        .unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">3</span>) <span class="comment">// bnh1LM
-<a href=#253 id=253 data-nosnippet>253</a>        </span>.expand([batch, nchunks, nheads, read, fused]);
-<a href=#254 id=254 data-nosnippet>254</a>
-<a href=#255 id=255 data-nosnippet>255</a>    <span class="kw">let </span>kernel_bnhTMLM = decay_strict_bnhTMLM * scale_col_bnhTMLM;
-<a href=#256 id=256 data-nosnippet>256</a>    <span class="kw">let </span>masked_cb_bnhTMLM = cb_bnhTMLM * kernel_bnhTMLM;
-<a href=#257 id=257 data-nosnippet>257</a>
-<a href=#258 id=258 data-nosnippet>258</a>    <span class="kw">let </span>v_bnhLMp = v_bnLMhp.swap_dims(<span class="number">2</span>, <span class="number">3</span>);
-<a href=#259 id=259 data-nosnippet>259</a>    <span class="kw">let </span>y_lower_bnhTMp = masked_cb_bnhTMLM.matmul(v_bnhLMp);
-<a href=#260 id=260 data-nosnippet>260</a>
-<a href=#261 id=261 data-nosnippet>261</a>    <span class="comment">// ── Y_diag: γ-weighted diagonal correction ────────────────────────────
-<a href=#262 id=262 data-nosnippet>262</a>    //
-<a href=#263 id=263 data-nosnippet>263</a>    // y_diag[t, m_out, h, p] = γ[t] · Σ_{m_in} (Σ_n C[t,m_out,n] · B[t,m_in,n]) · V[t,m_in,p]
-<a href=#264 id=264 data-nosnippet>264</a>    //
-<a href=#265 id=265 data-nosnippet>265</a>    // The same position is the *read* position, so V and B enter it at those
-<a href=#266 id=266 data-nosnippet>266</a>    // positions only. Computed fresh (small same-position product) rather than
-<a href=#267 id=267 data-nosnippet>267</a>    // extracting the block-diagonal from `cb_bnhTMLM` (which would require a
-<a href=#268 id=268 data-nosnippet>268</a>    // fiddly reshape).
-<a href=#269 id=269 data-nosnippet>269</a>    </span><span class="kw">let </span>y_diag_bntmhp = y_diag_correction(
-<a href=#270 id=270 data-nosnippet>270</a>        helpers::read_positions::&lt;<span class="number">6</span>, <span class="number">7</span>&gt;(v_bnlmhp, <span class="number">2</span>, read_stride),
-<a href=#271 id=271 data-nosnippet>271</a>        helpers::read_positions::&lt;<span class="number">6</span>, <span class="number">7</span>&gt;(b_bnlmhr, <span class="number">2</span>, read_stride),
-<a href=#272 id=272 data-nosnippet>272</a>        c_bntmhr,
-<a href=#273 id=273 data-nosnippet>273</a>        gamma_bnth,
-<a href=#274 id=274 data-nosnippet>274</a>        siso_specialization,
-<a href=#275 id=275 data-nosnippet>275</a>    );
-<a href=#276 id=276 data-nosnippet>276</a>
-<a href=#277 id=277 data-nosnippet>277</a>    <span class="comment">// Back to fused layout `[B, N, H, T·M, P]` to match y_lower / y_off.
-<a href=#278 id=278 data-nosnippet>278</a>    </span><span class="kw">let </span>y_diag_bnTMhp = y_diag_bntmhp.reshape([batch, nchunks, read, nheads, per_head_dim]);
-<a href=#279 id=279 data-nosnippet>279</a>    <span class="kw">let </span>y_diag_bnhTMp = y_diag_bnTMhp.swap_dims(<span class="number">2</span>, <span class="number">3</span>);
-<a href=#280 id=280 data-nosnippet>280</a>
-<a href=#281 id=281 data-nosnippet>281</a>    <span class="comment">// ── Combine and reshape ───────────────────────────────────────────────
-<a href=#282 id=282 data-nosnippet>282</a>    </span><span class="kw">let </span>y_bnhTMp = y_off_bnhTMp + y_lower_bnhTMp + y_diag_bnhTMp;
-<a href=#283 id=283 data-nosnippet>283</a>    <span class="kw">let </span>y_bnTMhp = y_bnhTMp.swap_dims(<span class="number">2</span>, <span class="number">3</span>);
-<a href=#284 id=284 data-nosnippet>284</a>    y_bnTMhp.reshape([batch, nchunks, chunk_tokens, mimo_rank, nheads, per_head_dim])
-<a href=#285 id=285 data-nosnippet>285</a>}
+<a href=#131 id=131 data-nosnippet>131</a><span class="comment">// ---------------------------------------------------------------------------
+<a href=#132 id=132 data-nosnippet>132</a>// K5 (single-ssd) — strict-lower intra-chunk + γ-correction + state-to-output
+<a href=#133 id=133 data-nosnippet>133</a>// ---------------------------------------------------------------------------
+<a href=#134 id=134 data-nosnippet>134</a>
+<a href=#135 id=135 data-nosnippet>135</a></span><span class="doccomment">/// SingleSsd chunk scan.
+<a href=#136 id=136 data-nosnippet>136</a>///
+<a href=#137 id=137 data-nosnippet>137</a>/// Computes the per-chunk output from three contributions, at the chunk's
+<a href=#138 id=138 data-nosnippet>138</a>/// **read** positions (`t1 = i·stride + stride−1`, see
+<a href=#139 id=139 data-nosnippet>139</a>/// [the read axis](crate::mamba3::product)) over all of its
+<a href=#140 id=140 data-nosnippet>140</a>/// write sources `t2`:
+<a href=#141 id=141 data-nosnippet>141</a>/// - **Strict lower triangular intra-chunk** (`t1 &gt; t2`):
+<a href=#142 id=142 data-nosnippet>142</a>///   `(cb[i,j] · scale[t2] · exp(cumA[t1] − cumA[t2])) · V[t2]`
+<a href=#143 id=143 data-nosnippet>143</a>/// - **Diagonal (`t1 == t2`) γ-correction**:
+<a href=#144 id=144 data-nosnippet>144</a>///   `γ[t] · (Σₙ C[t,r_out,n] · B[t,r_in,n]) · V[t,r_in,p]`
+<a href=#145 id=145 data-nosnippet>145</a>/// - **State-to-output (Y_off)** — same formula as the double-ssd K5:
+<a href=#146 id=146 data-nosnippet>146</a>///   `exp(cumA[t]) · C[t] · h'[n-1]`
+<a href=#147 id=147 data-nosnippet>147</a>///
+<a href=#148 id=148 data-nosnippet>148</a>/// `cb_bnhTMLM` is the unscaled `C · Bᵀ` matrix from K2. `b_bnlmhr` is the
+<a href=#149 id=149 data-nosnippet>149</a>/// unscaled K/B tensor (the γ-correction uses it). The strict-lower
+<a href=#150 id=150 data-nosnippet>150</a>/// MIMO mask excludes the same-position `R × R` block, leaving only `t1 &gt; t2`
+<a href=#151 id=151 data-nosnippet>151</a>/// contributions in the masked CB.
+<a href=#152 id=152 data-nosnippet>152</a>///
+<a href=#153 id=153 data-nosnippet>153</a>/// # Shapes
+<a href=#154 id=154 data-nosnippet>154</a>/// `T = chunk_tokens = chunk_len / read_stride`. At `read_stride = 1`, `T = L`,
+<a href=#155 id=155 data-nosnippet>155</a>/// and every shape here is the stock one.
+<a href=#156 id=156 data-nosnippet>156</a>/// - `da_cumsum_bhnl`: `[B, H, N, L]` (base time grid, not fused)
+<a href=#157 id=157 data-nosnippet>157</a>/// - `v_bnlmhp`: `[B, N, L, M, H, P]`
+<a href=#158 id=158 data-nosnippet>158</a>/// - `b_bnlmhr`: `[B, N, L, M, H, R]`
+<a href=#159 id=159 data-nosnippet>159</a>/// - `c_bntmhr`: `[B, N, T, M, H, R]`
+<a href=#160 id=160 data-nosnippet>160</a>/// - `cb_bnhTMLM`: `[B, N, H, T·M, L·M]` (output of K2)
+<a href=#161 id=161 data-nosnippet>161</a>/// - `gamma_bnth`: `[B, N, T, H]`
+<a href=#162 id=162 data-nosnippet>162</a>/// - `scale_bnlh`: `[B, N, L, H]`
+<a href=#163 id=163 data-nosnippet>163</a>/// - `chunk_input_state_bnhpr`: `[B, N, H, P, R]` (h' at chunk start)
+<a href=#164 id=164 data-nosnippet>164</a>///
+<a href=#165 id=165 data-nosnippet>165</a>/// # Returns
+<a href=#166 id=166 data-nosnippet>166</a>/// - `y_bntmhp`: `[B, N, T, M, H, P]`
+<a href=#167 id=167 data-nosnippet>167</a></span><span class="attr">#[allow(clippy::too_many_arguments)]
+<a href=#168 id=168 data-nosnippet>168</a></span><span class="kw">pub fn </span>k5_single_ssd_chunk_scan(
+<a href=#169 id=169 data-nosnippet>169</a>    da_cumsum_bhnl: Tensor&lt;<span class="number">4</span>&gt;,
+<a href=#170 id=170 data-nosnippet>170</a>    v_bnlmhp: Tensor&lt;<span class="number">6</span>&gt;,
+<a href=#171 id=171 data-nosnippet>171</a>    c_bntmhr: Tensor&lt;<span class="number">6</span>&gt;,
+<a href=#172 id=172 data-nosnippet>172</a>    b_bnlmhr: Tensor&lt;<span class="number">6</span>&gt;,
+<a href=#173 id=173 data-nosnippet>173</a>    cb_bnhTMLM: Tensor&lt;<span class="number">5</span>&gt;,
+<a href=#174 id=174 data-nosnippet>174</a>    gamma_bnth: Tensor&lt;<span class="number">4</span>&gt;,
+<a href=#175 id=175 data-nosnippet>175</a>    scale_bnlh: Tensor&lt;<span class="number">4</span>&gt;,
+<a href=#176 id=176 data-nosnippet>176</a>    chunk_input_state_bnhpr: Tensor&lt;<span class="number">5</span>&gt;,
+<a href=#177 id=177 data-nosnippet>177</a>    read_stride: usize,
+<a href=#178 id=178 data-nosnippet>178</a>    siso_specialization: bool,
+<a href=#179 id=179 data-nosnippet>179</a>) -&gt; Tensor&lt;<span class="number">6</span>&gt; {
+<a href=#180 id=180 data-nosnippet>180</a>    <span class="kw">let </span>[batch, nchunks, chunk_len, mimo_rank, nheads, per_head_dim] = v_bnlmhp.dims();
+<a href=#181 id=181 data-nosnippet>181</a>    <span class="kw">let </span>[.., chunk_tokens, <span class="kw">_</span>, <span class="kw">_</span>, <span class="kw">_</span>] = c_bntmhr.dims();
+<a href=#182 id=182 data-nosnippet>182</a>    <span class="kw">let </span>device = v_bnlmhp.device();
+<a href=#183 id=183 data-nosnippet>183</a>
+<a href=#184 id=184 data-nosnippet>184</a>    <span class="comment">// The base da_cumsum at the read positions the target axis needs.
+<a href=#185 id=185 data-nosnippet>185</a>    </span><span class="kw">let </span>da_cumsum_bhnt = helpers::read_positions::&lt;<span class="number">4</span>, <span class="number">5</span>&gt;(da_cumsum_bhnl.clone(), <span class="number">3</span>, read_stride);
+<a href=#186 id=186 data-nosnippet>186</a>
+<a href=#187 id=187 data-nosnippet>187</a>    <span class="comment">// ── Y_off: exp(cumA[t]) · C[t] · h'[n-1]  (same form as double-ssd K5) ──
+<a href=#188 id=188 data-nosnippet>188</a>    // C·h' is a sum over state_rank. The decay then scales it.
+<a href=#189 id=189 data-nosnippet>189</a>    </span><span class="kw">let </span>exp_da_bhnt = da_cumsum_bhnt.clone().exp();
+<a href=#190 id=190 data-nosnippet>190</a>    <span class="kw">let </span>y_off_bntmhp: Tensor&lt;<span class="number">6</span>&gt; = <span class="macro">einsum!</span>(
+<a href=#191 id=191 data-nosnippet>191</a>        <span class="string">"bntmhr,bnhpr,bhnt-&gt;bntmhp"</span>,
+<a href=#192 id=192 data-nosnippet>192</a>        c_bntmhr.clone(),
+<a href=#193 id=193 data-nosnippet>193</a>        chunk_input_state_bnhpr,
+<a href=#194 id=194 data-nosnippet>194</a>        exp_da_bhnt
+<a href=#195 id=195 data-nosnippet>195</a>    );
+<a href=#196 id=196 data-nosnippet>196</a>
+<a href=#197 id=197 data-nosnippet>197</a>    <span class="comment">// ── Y_lower: strict lower-tri intra-chunk with scale and decay ────────
+<a href=#198 id=198 data-nosnippet>198</a>    //
+<a href=#199 id=199 data-nosnippet>199</a>    // Mask `cb` to keep only `t1 &gt; t2`, multiply by `exp(cumA[t1] - cumA[t2])`
+<a href=#200 id=200 data-nosnippet>200</a>    // and by `scale[t2]` along the source axis, then contract with V. The decay
+<a href=#201 id=201 data-nosnippet>201</a>    // of the positions is the same for each pair of ranks.
+<a href=#202 id=202 data-nosnippet>202</a>    //
+<a href=#203 id=203 data-nosnippet>203</a>    // Strict-upper -inf mask over (read position, write source): `triu(0)`
+<a href=#204 id=204 data-nosnippet>204</a>    // removes the same position, which the γ-correction below adds back.
+<a href=#205 id=205 data-nosnippet>205</a>    </span><span class="kw">let </span>decay_strict_bhntl = {
+<a href=#206 id=206 data-nosnippet>206</a>        <span class="kw">let </span>target_bhnt1: Tensor&lt;<span class="number">5</span>&gt; = da_cumsum_bhnt.unsqueeze_dim(<span class="number">4</span>);
+<a href=#207 id=207 data-nosnippet>207</a>        <span class="kw">let </span>source_bhn1l: Tensor&lt;<span class="number">5</span>&gt; = da_cumsum_bhnl.unsqueeze_dim(<span class="number">3</span>);
+<a href=#208 id=208 data-nosnippet>208</a>        <span class="kw">let </span>neg_inf_111tl =
+<a href=#209 id=209 data-nosnippet>209</a>            helpers::read_causal_mask(chunk_len, read_stride, <span class="number">0</span>, <span class="kw-2">&amp;</span>device).unsqueeze::&lt;<span class="number">5</span>&gt;();
+<a href=#210 id=210 data-nosnippet>210</a>        (target_bhnt1 - source_bhn1l + neg_inf_111tl).exp()
+<a href=#211 id=211 data-nosnippet>211</a>    };
+<a href=#212 id=212 data-nosnippet>212</a>
+<a href=#213 id=213 data-nosnippet>213</a>    <span class="comment">// K2 gives CB in the fused layout. The split gives the target position
+<a href=#214 id=214 data-nosnippet>214</a>    // `t`, the read rank `m`, the source position `l` and the write rank `M`.
+<a href=#215 id=215 data-nosnippet>215</a>    </span><span class="kw">let </span>cb_bnhtmlM =
+<a href=#216 id=216 data-nosnippet>216</a>        cb_bnhTMLM.reshape([batch, nchunks, nheads, chunk_tokens, mimo_rank, chunk_len, mimo_rank]);
+<a href=#217 id=217 data-nosnippet>217</a>    <span class="comment">// The decay and the per-column scale go first, so that they multiply
+<a href=#218 id=218 data-nosnippet>218</a>    // before they meet CB. The product with V sums over `l` and `M`.
+<a href=#219 id=219 data-nosnippet>219</a>    </span><span class="kw">let </span>y_lower_bntmhp: Tensor&lt;<span class="number">6</span>&gt; = <span class="macro">einsum!</span>(
+<a href=#220 id=220 data-nosnippet>220</a>        <span class="string">"bhntl,bnlh,bnhtmlM,bnlMhp-&gt;bntmhp"</span>,
+<a href=#221 id=221 data-nosnippet>221</a>        decay_strict_bhntl,
+<a href=#222 id=222 data-nosnippet>222</a>        scale_bnlh,
+<a href=#223 id=223 data-nosnippet>223</a>        cb_bnhtmlM,
+<a href=#224 id=224 data-nosnippet>224</a>        v_bnlmhp.clone()
+<a href=#225 id=225 data-nosnippet>225</a>    );
+<a href=#226 id=226 data-nosnippet>226</a>
+<a href=#227 id=227 data-nosnippet>227</a>    <span class="comment">// ── Y_diag: γ-weighted diagonal correction ────────────────────────────
+<a href=#228 id=228 data-nosnippet>228</a>    //
+<a href=#229 id=229 data-nosnippet>229</a>    // y_diag[t, m_out, h, p] = γ[t] · Σ_{m_in} (Σ_n C[t,m_out,n] · B[t,m_in,n]) · V[t,m_in,p]
+<a href=#230 id=230 data-nosnippet>230</a>    //
+<a href=#231 id=231 data-nosnippet>231</a>    // The same position is the *read* position, so V and B enter it at those
+<a href=#232 id=232 data-nosnippet>232</a>    // positions only. Computed fresh (small same-position product) rather than
+<a href=#233 id=233 data-nosnippet>233</a>    // extracting the block-diagonal from `cb_bnhTMLM` (which would require a
+<a href=#234 id=234 data-nosnippet>234</a>    // fiddly reshape).
+<a href=#235 id=235 data-nosnippet>235</a>    </span><span class="kw">let </span>y_diag_bntmhp = y_diag_correction(
+<a href=#236 id=236 data-nosnippet>236</a>        helpers::read_positions::&lt;<span class="number">6</span>, <span class="number">7</span>&gt;(v_bnlmhp, <span class="number">2</span>, read_stride),
+<a href=#237 id=237 data-nosnippet>237</a>        helpers::read_positions::&lt;<span class="number">6</span>, <span class="number">7</span>&gt;(b_bnlmhr, <span class="number">2</span>, read_stride),
+<a href=#238 id=238 data-nosnippet>238</a>        c_bntmhr,
+<a href=#239 id=239 data-nosnippet>239</a>        gamma_bnth,
+<a href=#240 id=240 data-nosnippet>240</a>        siso_specialization,
+<a href=#241 id=241 data-nosnippet>241</a>    );
+<a href=#242 id=242 data-nosnippet>242</a>
+<a href=#243 id=243 data-nosnippet>243</a>    <span class="kw">let </span>y_bntmhp = y_off_bntmhp + y_lower_bntmhp + y_diag_bntmhp;
+<a href=#244 id=244 data-nosnippet>244</a>    <span class="macro">assert_eq!</span>(
+<a href=#245 id=245 data-nosnippet>245</a>        [batch, nchunks, chunk_tokens, mimo_rank, nheads, per_head_dim],
+<a href=#246 id=246 data-nosnippet>246</a>        y_bntmhp.dims()
+<a href=#247 id=247 data-nosnippet>247</a>    );
+<a href=#248 id=248 data-nosnippet>248</a>    y_bntmhp
+<a href=#249 id=249 data-nosnippet>249</a>}
 </code></pre></div></section></main></body></html>
