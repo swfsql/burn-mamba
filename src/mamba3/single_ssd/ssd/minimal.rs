@@ -63,6 +63,7 @@ use crate::mamba3::single_ssd::ssd::diag::y_diag_correction;
 use crate::standard_ssd;
 use burn_stack::modules::segsum;
 use burn::prelude::*;
+use burn::tensor::einsum;
 
 impl Mamba3SingleSsdInput {
     /// MIMO-first single-SSD — the `Minimal` SSD path (segsum).
@@ -87,8 +88,6 @@ impl Mamba3SingleSsdInput {
         let device = &input.v_bnlmhp.device();
         let read_stride = input.read_stride;
         let chunk_tokens = standard_ssd::chunk_tokens(chunk_len, read_stride);
-        let fused = chunk_len * mimo_rank; // write (source) axis
-        let read = chunk_tokens * mimo_rank; // read (target) axis
 
         assert!(nchunks >= 1, "sequence must be non-empty");
         assert!(chunk_len > 0, "chunk_len must be positive");
@@ -103,33 +102,17 @@ impl Mamba3SingleSsdInput {
             "scale must align with da"
         );
 
-        // ── Fuse mimo_rank into the chunk axes (matches `ssd_minimal`) ────────
-        let c_bnTMhr =
-            input
-                .c_bntmhr
-                .clone()
-                .reshape([batch, nchunks, read, nheads, state_rank]);
-        let v_bnLMhp =
-            input
-                .v_bnlmhp
-                .clone()
-                .reshape([batch, nchunks, fused, nheads, per_head_dim]);
-
         // Per-position cumulative log-decay (used for L_strict, decay_states, y_off)
-        let a_bhnl = input.da_bnlh.permute([0, 3, 1, 2]);
-        let a_cumsum_bhnl = a_bhnl.clone().cumsum(3);
+        let a_bhnl: Tensor<4> = einsum!("bnlh->bhnl", input.da_bnlh);
+        let a_cumsum_bhnl = a_bhnl.cumsum(3);
 
         // K scaled for lower-triangular and state recurrence paths
         // (the diagonal correction reuses the unscaled `b_bnlmhr`).
-        // scale_bnlh broadcast over (mimo_rank, state_rank):
-        let scale_bnlh11 = input
-            .scale_bnlh
-            .clone()
-            .unsqueeze_dims::<6>(&[3, 5]) // scale_bnlh -> scale_bnl1h1
-            ;
-        let k_scaled_bnlmhr = input.b_bnlmhr.clone() * scale_bnlh11;
-        let k_scaled_bnLMhr =
-            k_scaled_bnlmhr.reshape([batch, nchunks, fused, nheads, state_rank]);
+        let k_scaled_bnlmhr: Tensor<6> = einsum!(
+            "bnlmhr,bnlh->bnlmhr",
+            input.b_bnlmhr.clone(),
+            input.scale_bnlh
+        );
 
         // =============================================================
         // STEP 1a: Strict lower-triangular intra-chunk output (y_lower)
@@ -138,48 +121,39 @@ impl Mamba3SingleSsdInput {
         //              · exp(cumA[t1] - cumA[t2])  · PsiV[t2]
         // (The sum excludes the block diagonal in time, t1 = t2. y_diag
         // handles it.)
+        //
+        // The target position `t` and read rank `m` index C, the source
+        // position `l` and write rank `M` index K_scaled and V. The decay of
+        // the positions is the same for each pair of ranks.
         // =============================================================
-        let y_lower_bnTMhp = {
-            let c_bnhTMr = c_bnTMhr.clone().swap_dims(2, 3);
-            let k_bnhrLM = k_scaled_bnLMhr.clone().permute([0, 1, 3, 4, 2]);
-            // [batch, nchunks, nheads, T*mimo_rank, chunk_len*mimo_rank]
-            let cb_bnhTMLM = c_bnhTMr.matmul(k_bnhrLM);
-
-            // L_strict_base[i, j] = exp(cumA[row(i)] - cumA[j]) for row(i) > j,
+        let y_lower_bntmhp = {
+            // L_strict_base[t, l] = exp(cumA[row(t)] - cumA[l]) for row(t) > l,
             // else 0. It is rectangular: the read positions against every
             // source.
             //
             // Like `segsum` but with -inf on the diagonal as well (so exp = 0
             // there), i.e. `triu(0)` rather than `triu(1)`.
             let l_strict_base_bhntl = {
-                let x_cumsum = a_bhnl.clone().cumsum(3);
                 let row: Tensor<5> =
-                    helpers::read_positions::<4, 5>(x_cumsum.clone(), 3, read_stride).unsqueeze_dim(4); // [..., t, 1]
-                let col: Tensor<5> = x_cumsum.unsqueeze_dim(3); // [..., 1, l]
+                    helpers::read_positions::<4, 5>(a_cumsum_bhnl.clone(), 3, read_stride)
+                        .unsqueeze_dim(4); // [..., t, 1]
+                let col: Tensor<5> = a_cumsum_bhnl.clone().unsqueeze_dim(3); // [..., 1, l]
                 let diff = row - col; // [..., t, l]
                 let neg_inf_strict =
                     helpers::read_causal_mask(chunk_len, read_stride, 0, device).unsqueeze::<5>();
                 (diff + neg_inf_strict).exp()
             };
 
-            // Interleave-expand both axes (L_strict[i,j] = L_strict_base[i//m, j//m]):
-            let l_strict_bhnTMLM = l_strict_base_bhntl
-                .unsqueeze_dim::<6>(4)
-                .expand([batch, nheads, nchunks, chunk_tokens, mimo_rank, chunk_len])
-                .reshape([batch, nheads, nchunks, read, chunk_len])
-                .unsqueeze_dim::<6>(5)
-                .expand([batch, nheads, nchunks, read, chunk_len, mimo_rank])
-                .reshape([batch, nheads, nchunks, read, fused]);
-
-            // (CB ⊙ L_strict) · V    (back in MIMO-fused layout)
-            let cb_bnTMhLM = cb_bnhTMLM.swap_dims(2, 3);
-            let l_bnTMhLM = l_strict_bhnTMLM.permute([0, 2, 3, 1, 4]);
-            let masked_cb_bnhTMLM = (cb_bnTMhLM * l_bnTMhLM).swap_dims(2, 3);
-
-            let v_bnhLMp = v_bnLMhp.clone().swap_dims(2, 3);
-            let y_lower_bnhTMp = masked_cb_bnhTMLM.matmul(v_bnhLMp);
-
-            y_lower_bnhTMp.swap_dims(2, 3) // y_lower_bnTMhp
+            // C·K_scaledᵀ is a sum over state_rank. The mask then scales it, and
+            // the product with V sums over the source position and the write rank.
+            let y_lower_bntmhp: Tensor<6> = einsum!(
+                "bntmhr,bnlMhr,bhntl,bnlMhp->bntmhp",
+                input.c_bntmhr.clone(),
+                k_scaled_bnlmhr.clone(),
+                l_strict_base_bhntl,
+                input.v_bnlmhp.clone()
+            );
+            y_lower_bntmhp
         };
 
         // =============================================================
@@ -190,36 +164,31 @@ impl Mamba3SingleSsdInput {
         // The same position is the *read* position, so V and B enter at those
         // positions.
         let y_diag_bntmhp = y_diag_correction(
-            helpers::read_positions::<6, 7>(input.v_bnlmhp, 2, read_stride),
+            helpers::read_positions::<6, 7>(input.v_bnlmhp.clone(), 2, read_stride),
             helpers::read_positions::<6, 7>(input.b_bnlmhr, 2, read_stride),
-            input.c_bntmhr,
+            input.c_bntmhr.clone(),
             input.gamma_bnth,
             input.siso_specialization,
         );
-        // Reshape to fused layout for combination with y_lower / y_off.
-        let y_diag_bnTMhp =
-            y_diag_bntmhp.reshape([batch, nchunks, read, nheads, per_head_dim]);
 
         // =============================================================
         // STEP 2: Per-chunk accumulator (standard SSD with K_scaled)
         //
-        // s[n] = Σ_{t,m} exp(cumA[n,-1] - cumA[n,t]) · V[n,t*M+m] · K_scaled[n,t*M+m]^T
+        // s[n] = Σ_{l,m} exp(cumA[n,-1] - cumA[n,l]) · V[n,l,m] · K_scaled[n,l,m]ᵀ
         // =============================================================
         let state_bnhpr = {
             let a_cumsum_last_bhn1 = a_cumsum_bhnl.clone().slice(s![.., .., .., -1]);
-            let a_cumsum_bhnLM = a_cumsum_bhnl
-                .clone()
-                .unsqueeze_dim::<5>(4)
-                .expand([batch, nheads, nchunks, chunk_len, mimo_rank])
-                .reshape([batch, nheads, nchunks, chunk_len * mimo_rank]);
-            let decay_bhnLM = (a_cumsum_last_bhn1 - a_cumsum_bhnLM).exp();
+            let decay_bhnl = (a_cumsum_last_bhn1 - a_cumsum_bhnl.clone()).exp();
 
-            let decay_bnLMh1 = decay_bhnLM.permute([0, 2, 3, 1]).unsqueeze_dim(4);
-            let decayed_v_bnLMhp = decay_bnLMh1 * v_bnLMhp.clone();
-
-            let decayed_v_bnhpLM = decayed_v_bnLMhp.permute([0, 1, 3, 4, 2]);
-            let k_scaled_bnhLMr = k_scaled_bnLMhr.swap_dims(2, 3);
-            decayed_v_bnhpLM.matmul(k_scaled_bnhLMr) // state_bnhpr
+            // The decay goes first, so that no
+            // (chunk_len, mimo_rank, per_head_dim, state_rank) product forms.
+            let state_bnhpr: Tensor<5> = einsum!(
+                "bhnl,bnlmhp,bnlmhr->bnhpr",
+                decay_bhnl,
+                input.v_bnlmhp,
+                k_scaled_bnlmhr
+            );
+            state_bnhpr
         };
 
         // =============================================================
@@ -242,24 +211,16 @@ impl Mamba3SingleSsdInput {
             );
             let decay_chunk_bhNN = segsum::<3, 4>(a_chunk_pad_bhN).exp();
 
-            let flat = per_head_dim * state_rank;
-            let state_bhNPR =
-                state_bNhpr
-                    .clone()
-                    .swap_dims(1, 2)
-                    .reshape([batch, nheads, 1 + nchunks, flat]);
+            // Target chunk `K`, source chunk `N`.
+            let new_state_bNhpr: Tensor<5> =
+                einsum!("bhKN,bNhpr->bKhpr", decay_chunk_bhNN, state_bNhpr);
 
-            let new_state_bhNPR = decay_chunk_bhNN.matmul(state_bhNPR);
-            let new_state_bhNpr =
-                new_state_bhNPR.reshape([batch, nheads, 1 + nchunks, per_head_dim, state_rank]);
-
-            let new_state_bnhpr = new_state_bhNpr
+            let new_state_bnhpr = new_state_bNhpr
                 .clone()
-                .slice(s![.., .., 0..nchunks, .., ..])
-                .swap_dims(1, 2);
-            let last_state_bhpr: Tensor<4> = new_state_bhNpr
-                .slice(s![.., .., nchunks, .., ..])
-                .squeeze_dim(2);
+                .slice(s![.., 0..nchunks, .., .., ..]);
+            let last_state_bhpr: Tensor<4> = new_state_bNhpr
+                .slice(s![.., nchunks, .., .., ..])
+                .squeeze_dim(1);
 
             (new_state_bnhpr, last_state_bhpr)
         };
@@ -267,28 +228,32 @@ impl Mamba3SingleSsdInput {
         // =============================================================
         // STEP 4: State-to-output (y_off)
         //
-        // y_off[n, t*M+m] = C[t*M+m]^T · exp(cumA[t]) · h'[n-1]
+        // y_off[n, t, m] = C[n, t, m]ᵀ · exp(cumA[t]) · h'[n-1]
         // =============================================================
-        let y_off_bnTMhp = {
-            let state_decay_bhnTM = helpers::read_positions::<4, 5>(a_cumsum_bhnl, 3, read_stride)
-                .unsqueeze_dim::<5>(4)
-                .expand([batch, nheads, nchunks, chunk_tokens, mimo_rank])
-                .reshape([batch, nheads, nchunks, read])
-                .exp();
+        let y_off_bntmhp = {
+            // The decay from the start of the chunk to each read position.
+            let state_decay_bhnt =
+                helpers::read_positions::<4, 5>(a_cumsum_bhnl, 3, read_stride).exp();
 
-            let c_bnhTMr = c_bnTMhr.swap_dims(2, 3);
-            let state_bnhrp = state_bnhpr.transpose();
-            let ch_bnhTMp = c_bnhTMr.matmul(state_bnhrp);
-
-            let decay_bnhTM1 = state_decay_bhnTM.swap_dims(1, 2).unsqueeze_dim(4);
-            let y_off_bnhTMp = ch_bnhTMp * decay_bnhTM1;
-            y_off_bnhTMp.swap_dims(2, 3)
+            // C·h' is a sum over state_rank. The decay then scales it.
+            let y_off_bntmhp: Tensor<6> = einsum!(
+                "bntmhr,bnhpr,bhnt->bntmhp",
+                input.c_bntmhr,
+                state_bnhpr,
+                state_decay_bhnt
+            );
+            y_off_bntmhp
         };
 
-        // ── Combine and reshape ───────────────────────────────────────────────
-        let y_bnTMhp = y_lower_bnTMhp + y_diag_bnTMhp + y_off_bnTMhp;
-        let y_bntmhp =
-            y_bnTMhp.reshape([batch, nchunks, chunk_tokens, mimo_rank, nheads, per_head_dim]);
+        let y_bntmhp = y_lower_bntmhp + y_diag_bntmhp + y_off_bntmhp;
+        assert_eq!(
+            [batch, nchunks, chunk_tokens, mimo_rank, nheads, per_head_dim],
+            y_bntmhp.dims()
+        );
+        assert_eq!(
+            [batch, nheads, per_head_dim, state_rank],
+            final_state_bhpr.dims()
+        );
 
         (y_bntmhp, final_state_bhpr)
     }
