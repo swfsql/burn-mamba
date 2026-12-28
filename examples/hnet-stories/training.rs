@@ -59,15 +59,23 @@ pub type HNetOptions = (MambaHybridOptions, MambaHybridOptions);
 ///
 /// A network with no attention layer passes.
 pub fn check_training_capacity(net: &MambaHybridHNetVocabNet, config: &TinyStoriesConfig) {
-    let (window, run) = match &config.bucketing {
+    let samples = config.sample_chars;
+    let (window, run, what) = match &config.bucketing {
         Some(bucketing) => {
             let longest = *bucketing.buckets.iter().max().expect("a bucketed run has at least one bucket");
-            (longest, longest)
+            let what = format!("A training run (a bucket of {longest} characters, samples of {samples} characters)");
+            (longest, longest, what)
         }
-        None => (config.seq_len, config.seq_len.saturating_mul(config.run_len)),
+        None => {
+            let (seq_len, run_len) = (config.seq_len, config.run_len);
+            let what = format!(
+                "A training run (--run-len {run_len} windows of --seq-len {seq_len} characters, samples of \
+                 {samples} characters)"
+            );
+            (seq_len, seq_len.saturating_mul(run_len), what)
+        }
     };
-    let (window, run) = (window.max(config.sample_chars), run.max(config.sample_chars));
-    let what = format!("A training run (a window of {window} characters and a run of {run} characters)");
+    let (window, run) = (window.max(samples), run.max(samples));
     check_attention_capacity(net, attention_positions(net, run), attention_positions(net, window), &what);
 }
 
@@ -174,11 +182,7 @@ impl Settings {
             }
             _ => panic!("set ratio_weights_end and ratio_anneal_steps together"),
         };
-        let model = &config.model;
-        let stage_blocks = model.stage_blocks.iter().flat_map(|stage| {
-            stage.encoder.iter().chain(stage.decoder.iter().flatten())
-        });
-        let mut blocks = stage_blocks.chain(&model.main_blocks);
+        let mut blocks = config.blocks();
         let mamba3_or_attention = |block: &MambaHybridBlockConfig| match block {
             MambaHybridBlockConfig::Left(mamba) => matches!(mamba, MambaBlockConfig::Mamba3(_)),
             MambaHybridBlockConfig::Right(_) => true,

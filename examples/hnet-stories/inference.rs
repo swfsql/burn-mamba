@@ -36,13 +36,14 @@
 //! ([`Settings::fresh_options`]). The step of an attention layer reads its KV
 //! cache. Before its first call, each evaluation that knows its longest input
 //! checks the attention capacity of the network
-//! ([`check_attention_capacity`]): a sample, the chunk probe,
-//! `--context-use` and `--long-stories`. `--attn-capacity` sets the capacity.
+//! ([`check_sequence_capacity`]): a sample, the chunk probe,
+//! `--context-use` and `--long-stories`. `--attn-capacity` sets the attention
+//! capacity.
 
 use crate::AppArgs;
 use crate::common::context::{CONTINUATION, PROMPT};
 use crate::dataset::{Split, VOCAB, pair, stories};
-use crate::model::{HNetStoriesConfig, attention_positions, check_attention_capacity, has_attention};
+use crate::model::{HNetStoriesConfig, check_sequence_capacity, has_attention};
 use crate::training::Settings;
 use burn::prelude::*;
 use burn_mamba::prelude::MambaHybridHNetVocabNet;
@@ -70,8 +71,7 @@ pub fn context_use(
     let model: MambaHybridHNetVocabNet = app_args
         .load_model(&model_config, &device)
         .expect("no trained model in the artifacts directory: train first (--training)");
-    let longest = attention_positions(&model, PROMPT + CONTINUATION);
-    check_attention_capacity(&model, longest, longest, "--context-use");
+    check_sequence_capacity(&model, PROMPT + CONTINUATION, "--context-use");
     let logits_of = |x: Tensor<3, Int>| model.forward_opened(x, settings.fresh_options(), None).0;
     crate::common::context::context_use(&logits_of, &device, &app_args.artifacts_path, n_stories, batch);
 }
@@ -92,8 +92,8 @@ pub fn long_stories(
         .load_model(&model_config, &device)
         .expect("no trained model in the artifacts directory: train first (--training)");
     if has_attention(&model) {
-        let longest = attention_positions(&model, crate::common::long_stories::longest_input(valid_stories));
-        check_attention_capacity(&model, longest, longest, "--long-stories");
+        let longest = crate::common::long_stories::longest_input(valid_stories);
+        check_sequence_capacity(&model, longest, "--long-stories");
     }
     let logits_of = |x: Tensor<3, Int>| model.forward_opened(x, settings.fresh_options(), None).0;
     let artifacts = &app_args.artifacts_path;
@@ -172,9 +172,8 @@ pub fn generate(
     let prompt_tokens = prompt.map(|p| VOCAB.encode_cased(p)).unwrap_or_default();
     // The KV cache of a step holds each earlier pair, and `show_chunks` runs
     // one forward over the prompt and the sample.
-    let longest = attention_positions(model, prompt_tokens.len() + n_chars);
     let what = format!("A sample of {n_chars} characters after a prompt of {} characters", prompt_tokens.len());
-    check_attention_capacity(model, longest, longest, &what);
+    check_sequence_capacity(model, prompt_tokens.len() + n_chars, &what);
     let (logits, caches) = match prompt {
         None => model.prime(1, settings.step_mode).expect("the network has no start embeddings. Pass a prompt."),
         Some(prompt) => {
@@ -743,11 +742,10 @@ pub fn chunk_probe(
     let model: MambaHybridHNetVocabNet = app_args
         .load_model(&model_config, &device)
         .expect("no trained model in the artifacts directory: train first (--training)");
-    let built_in = CHUNK_PROBE_STORIES.iter().map(|s| s.1).chain(PHRASE_PROBE_STORIES.iter().map(|s| s.1));
-    let built_in = built_in.map(|text| VOCAB.encode_cased(text).len()).max().unwrap_or(0);
-    let valid = if valid_stories > 0 { MAX_VALID_PROBE_CHARS } else { 0 };
-    let longest = attention_positions(&model, built_in.max(valid));
-    check_attention_capacity(&model, longest, longest, "--chunk-probe");
+    let built_in_texts = CHUNK_PROBE_STORIES.iter().map(|s| s.1).chain(PHRASE_PROBE_STORIES.iter().map(|s| s.1));
+    let longest_built_in = built_in_texts.map(|text| VOCAB.encode_cased(text).len()).max().unwrap_or(0);
+    let longest_valid = if valid_stories > 0 { MAX_VALID_PROBE_CHARS } else { 0 };
+    check_sequence_capacity(&model, longest_built_in.max(longest_valid), "--chunk-probe");
     let route = |text: &str| ProbeRouting::route(&model, settings, &device, text);
 
     for &(label, text, names) in CHUNK_PROBE_STORIES {

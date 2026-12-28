@@ -227,8 +227,9 @@ A stage can keep each position, mostly early in training. So each stack takes
 the longest outer sequence: the 4 start embeddings and the characters,
 rounded up to `chunk_multiple`.
 
-The default buckets give `4160 + 4`, rounded up to 4192 for a
-`chunk_multiple` of 32. The KV cache of a story holds each of its pairs, so
+The default buckets give `4160 + 4`. The 2-stage default (`chunk_multiple`
+32) rounds it up to 4192, and the 1-stage default (`chunk_multiple` 64) to
+4224. The KV cache of a story holds each of its pairs, so
 with carried caches `c` also covers the whole run of windows.
 
 - At start, a training run checks `c` and `L` of each attention layer of each
@@ -239,7 +240,7 @@ with carried caches `c` also covers the whole run of windows.
 - A sample (`--inference`), `-- --chunk-probe`, `-- --context-use` and
   `-- --long-stories` check their longest input before their first call.
   `-- --long-stories` reads stories of more than 2048 characters, so it can
-  need a larger capacity than the training.
+  need a larger attention capacity than the training.
 - `-- --attn-capacity <n>` sets `c` and `L` of each attention layer to `n` for
   this run. `c` and `L` are fields of the config, not parameters, so a
   checkpoint loads with the new values. The saved `model_config.json` keeps its
@@ -256,5 +257,6 @@ configs (`stage_blocks` of one block config for each stage, and
 `main_block`). An old `model_config.json` does not load. An old checkpoint
 also does not load, because each block path has a `Left` segment
 (`….block.Left.Mamba3.…`). The example has no loader for the old formats. The
-old runs keep their tagged binaries (`tmp/1m-b/build.sh`), and a binary at an
-older commit loads them.
+old runs keep their tagged binaries
+(`examples/hnet-stories/tmp/1m-b/build.sh`), and a binary at an older commit
+loads them.

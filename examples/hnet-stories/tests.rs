@@ -4,7 +4,7 @@
 //! attention, the attention capacity and the learning rate of each stack.
 
 use crate::cli::ModelFlags;
-use crate::dataset::VOCAB_SIZE;
+use crate::dataset::{TinyStoriesBatch, TinyStoriesBatcher, TinyStoriesItem, VOCAB, VOCAB_SIZE};
 use crate::inference::{
     CHUNK_PROBE_STORIES, PhraseUnits, ProbeRouting, phrase_units, repeated_names, show_chunks, valid_probe_picks,
     word_occurrences,
@@ -12,14 +12,13 @@ use crate::inference::{
 use crate::model::{HNetStoriesConfig, model_config};
 use crate::training::{RatioAnneal, Settings, check_training_capacity};
 use crate::{Bucketing, TinyStoriesConfig};
-use crate::dataset::{TinyStoriesBatch, TinyStoriesBatcher, TinyStoriesItem, VOCAB};
 use burn::config::{Config, config_to_json};
 use burn::data::dataloader::batcher::Batcher;
 use burn::module::{Module, ModuleVisitor, Param, ParamId};
 use burn::prelude::*;
 use burn::train::ClassificationOutput;
 use burn_mamba::prelude::{
-    CausalSoftmaxAttentionConfig, Mamba3Config, MambaBlockConfig, MambaHNetVocabNetConfig, MambaHybridBlockConfig,
+    CausalSoftmaxAttentionConfig, Mamba3Config, Mamba3ScanOptions, MambaBlockConfig, MambaHNetVocabNetConfig, MambaHybridBlockConfig,
     MambaHybridHNetVocabNet, MambaHybridHNetVocabNetConfig, MambaScanOptions, SoftmaxAttentionOptions,
     SoftmaxAttentionSettings,
 };
@@ -371,14 +370,16 @@ fn a_hybrid_config_trains_from_fresh_caches_as_on_the_general_path() {
 #[test]
 fn the_fresh_options_take_the_fast_path_in_both_halves() {
     let mut settings = tiny_settings(2);
-    let main_scan = MambaScanOptions::Mamba3(
-        burn_mamba::prelude::Mamba3ScanOptions::new(Default::default()).with_chunk_len(Some(8)),
-    );
-    settings.hnet_options.1.0 = main_scan.clone();
-    let ((stage_scan, stage_attention), (got_main_scan, main_attention)) = settings.fresh_options();
+    let scan = |chunk_len| MambaScanOptions::Mamba3(Mamba3ScanOptions::new(Default::default()).with_chunk_len(chunk_len));
+    settings.hnet_options.0.0 = scan(Some(4));
+    settings.hnet_options.1.0 = scan(Some(8));
+    let chunk_len = |options: &MambaScanOptions| match options {
+        MambaScanOptions::Mamba3(options) => options.chunk_len,
+        _ => panic!("the scan options of this test are Mamba-3 options"),
+    };
+    let ((stage_scan, stage_attention), (main_scan, main_attention)) = settings.fresh_options();
     assert!(!stage_attention.read_kv_cache && !main_attention.read_kv_cache);
-    assert_eq!(format!("{stage_scan:?}"), format!("{:?}", MambaScanOptions::mamba3_default()));
-    assert_eq!(format!("{got_main_scan:?}"), format!("{main_scan:?}"));
+    assert_eq!((chunk_len(&stage_scan), chunk_len(&main_scan)), (Some(4), Some(8)));
     let ((_, stage_general), (_, main_general)) = &settings.hnet_options;
     assert!(stage_general.read_kv_cache && main_general.read_kv_cache, "the carried caches read the KV cache");
 }
@@ -404,7 +405,7 @@ fn a_story_in_two_windows_gives_the_logits_of_one_window() {
     assert_close(split, logits_of(&whole.output, 2), "two windows and one window");
 }
 
-/// The capacity check of a training run panics on a hybrid config whose `c`
+/// The attention capacity check of a training run panics on a hybrid config whose `c`
 /// or `L` is less than the longest training sequence. The message names the
 /// stack, the real layer, the two values and `--attn-capacity`.
 /// `set_attention_capacity` (`--attn-capacity`) lifts it.

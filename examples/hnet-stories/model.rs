@@ -121,6 +121,14 @@ impl ModelConfigExt for HNetStoriesConfig {
 impl HNetStoriesConfig {
     /// Each block config of each stack: the encoder and the decoder of each
     /// stage, outermost first, then the main stack.
+    pub fn blocks(&self) -> impl Iterator<Item = &MambaHybridBlockConfig> {
+        let model = &self.model;
+        let stages =
+            model.stage_blocks.iter().flat_map(|stage| stage.encoder.iter().chain(stage.decoder.iter().flatten()));
+        stages.chain(&model.main_blocks)
+    }
+
+    /// [`Self::blocks`], to change.
     fn blocks_mut(&mut self) -> impl Iterator<Item = &mut MambaHybridBlockConfig> {
         let model = &mut self.model;
         let stages = model.stage_blocks.iter_mut().flat_map(|stage| {
@@ -149,8 +157,7 @@ impl HNetStoriesConfig {
 /// The longest sequence that a stack of `net` can see in one forward of
 /// `chars` characters from fresh caches. It is the count of the start
 /// embeddings and the characters, rounded up to `chunk_multiple`. A stage can
-/// keep each position,
-/// so an inner stack can see the whole outer sequence.
+/// keep each position, so an inner stack can see the whole outer sequence.
 pub fn attention_positions(net: &MambaHybridHNetVocabNet, chars: usize) -> usize {
     let multiple = net.hnet.chunk_multiple.max(1);
     chars.saturating_add(net.n_start()).div_ceil(multiple).saturating_mul(multiple)
@@ -175,6 +182,15 @@ pub fn has_attention(net: &MambaHybridHNetVocabNet) -> bool {
     stacks(net)
         .iter()
         .any(|(_, layers)| layers.real_layers.iter().any(|layer| matches!(layer.block, EitherBlock::Right(_))))
+}
+
+/// Panic unless each attention layer of each stack of `net` covers `what`:
+/// one sequence of `chars` characters from fresh caches, in one forward or in
+/// steps. Both `c` and `L` must be at least
+/// [`attention_positions`]`(net, chars)` ([`check_attention_capacity`]).
+pub fn check_sequence_capacity(net: &MambaHybridHNetVocabNet, chars: usize, what: &str) {
+    let positions = attention_positions(net, chars);
+    check_attention_capacity(net, positions, positions, what);
 }
 
 /// Panic unless each attention layer of each stack of `net` has an
