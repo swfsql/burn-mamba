@@ -120,11 +120,10 @@ pub fn token_band_correction(
         .narrow(2, 0, taps);
     let weight_btJh = excess_btJh * decay_btJh;
 
-    // ── The tapped positions of each token, weighted ──────────────────────────
+    // ── The tapped positions of each token ────────────────────────────────────
     let v_btJmhp = v_bsmhp
         .reshape([batch, tokens, u, mimo_rank, nheads, per_head_dim])
         .narrow(2, 0, taps);
-    let v_weighted_btJmhp: Tensor<6> = einsum!("btJMhp,btJh->btJMhp", v_btJmhp, weight_btJh);
     let b_btJmhr = b_bsmhr
         .reshape([batch, tokens, u, mimo_rank, nheads, state_rank])
         .narrow(2, 0, taps);
@@ -132,9 +131,17 @@ pub fn token_band_correction(
     // cumulative rotation at which the readout happens. The code never builds
     // `C` at another rotation.
 
-    // ── (C · Bᵀ) · V, contracting state_rank, then the taps and the write rank
-    let corr_btmhp: Tensor<5> =
-        einsum!("btmhr,btJMhr,btJMhp->btmhp", c_btmhr, b_btJmhr, v_weighted_btJmhp);
+    // ── (C · Bᵀ) · weight · V ─────────────────────────────────────────────────
+    // C·Bᵀ is a sum over state_rank. The weight then scales this Gram matrix,
+    // which is smaller than V when `mimo_rank < per_head_dim`. The product
+    // with V sums over the taps and the write rank.
+    let corr_btmhp: Tensor<5> = einsum!(
+        "btmhr,btJMhr,btJh,btJMhp->btmhp",
+        c_btmhr,
+        b_btJmhr,
+        weight_btJh,
+        v_btJmhp
+    );
     Some(corr_btmhp)
 }
 

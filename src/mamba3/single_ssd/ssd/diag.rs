@@ -78,7 +78,8 @@ pub(crate) fn y_diag_correction_siso(
     gamma_bnlh: Tensor<4>,
 ) -> Tensor<6> {
     let qk_dot_bnlmh: Tensor<5> = (c_bnlmhr * b_bnlmhr).sum_dim(5).squeeze_dim(5);
-    einsum!("bnlmhp,bnlmh,bnlh->bnlmhp", v_bnlmhp, qk_dot_bnlmh, gamma_bnlh)
+    // γ scales the small `qk_dot` first, so that only one full-size product forms.
+    einsum!("bnlmh,bnlh,bnlmhp->bnlmhp", qk_dot_bnlmh, gamma_bnlh, v_bnlmhp)
 }
 
 /// General MIMO `y_diag`: the `m_out × m_in` Gram matrix `C · Bᵀ` (contracted
@@ -92,12 +93,13 @@ pub(crate) fn y_diag_correction_mimo(
     c_bnlmhr: Tensor<6>,
     gamma_bnlh: Tensor<4>,
 ) -> Tensor<6> {
+    // γ scales the `m × M` Gram matrix before the product with V.
     einsum!(
-        "bnlmhr,bnlMhr,bnlMhp,bnlh->bnlmhp",
+        "bnlmhr,bnlMhr,bnlh,bnlMhp->bnlmhp",
         c_bnlmhr,
         b_bnlmhr,
-        v_bnlmhp,
-        gamma_bnlh
+        gamma_bnlh,
+        v_bnlmhp
     )
 }
 

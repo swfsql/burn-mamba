@@ -146,7 +146,7 @@ impl Mamba3SingleSsdInput {
 ///   `exp(cumA[t]) · C[t] · h'[n-1]`
 ///
 /// `cb_bnhTMLM` is the unscaled `C · Bᵀ` matrix from K2. `b_bnlmhr` is the
-/// unscaled K/B tensor (the γ-correction matmul uses it). The strict-lower
+/// unscaled K/B tensor (the γ-correction uses it). The strict-lower
 /// MIMO mask excludes the same-position `R × R` block, leaving only `t1 > t2`
 /// contributions in the masked CB.
 ///
@@ -197,7 +197,7 @@ pub fn k5_single_ssd_chunk_scan(
     // ── Y_lower: strict lower-tri intra-chunk with scale and decay ────────
     //
     // Mask `cb` to keep only `t1 > t2`, multiply by `exp(cumA[t1] - cumA[t2])`
-    // and by `scale[t2]` along the source axis, then matmul with V. The decay
+    // and by `scale[t2]` along the source axis, then contract with V. The decay
     // of the positions is the same for each pair of ranks.
     //
     // Strict-upper -inf mask over (read position, write source): `triu(0)`
