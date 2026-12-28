@@ -44,6 +44,7 @@ use crate::mamba3::rotation::{RotationState, rotate_bc_forward};
 use crate::row_end::RowEnd;
 use crate::standard_ssd;
 use burn::prelude::*;
+use burn::tensor::einsum;
 use burn_stack::modules::{Silu, sanity as san};
 
 /// The channel groups of the in-projection, in the order that
@@ -375,7 +376,6 @@ impl Mamba3 {
             new_tap_fifo,
         } = tail;
         let [batch, tokens, mimo_rank, nheads, per_head_dim] = y_btmhp.dims();
-        let btmhp = [batch, tokens, mimo_rank, nheads, per_head_dim];
         let d_inner = self.d_inner();
 
         let (y_btmhp, log_precision_bh, tropical_bh) = self.positive_tail(
@@ -394,8 +394,7 @@ impl Mamba3 {
         let x_bthp = last_micro4(x_bshp, self.spec.micro_steps);
         let mimo_x_hmp = self.mimo_x_hmp.as_ref().map(|p| p.val());
         let v_raw_btmhp = helpers::build_v_with_mimo::<4, 5>(x_bthp, mimo_x_hmp.as_ref());
-        let d_111h1 = self.d_h.val().unsqueeze_dims::<5>(&[0, 1, 2, 4]);
-        let y_btmhp = y_btmhp + d_111h1 * v_raw_btmhp;
+        let y_btmhp = y_btmhp + einsum!("btmhp,h->btmhp", v_raw_btmhp, self.d_h.val());
         san(&y_btmhp);
 
         // ── Gate (or gated norm) and rank aggregation ─────────────────────────
@@ -409,14 +408,7 @@ impl Mamba3 {
             let mimo_o_hmp = self.mimo_o_hmp.as_ref().map(|p| p.val()).unwrap();
 
             // zₘ = z ⊙ mimo_z[m]
-            let z_btmhp = z_bthp
-                .unsqueeze_dim::<5>(2) // z_bt1hp
-                .expand(btmhp);
-            let mimo_z_btmhp = mimo_z_hmp
-                .swap_dims(0, 1) // mimo_z_mhp
-                .unsqueeze_dims::<5>(&[0, 1]) // mimo_z_11mhp
-                .expand(btmhp);
-            let z_btmhp = z_btmhp * mimo_z_btmhp;
+            let z_btmhp: Tensor<5> = einsum!("bthp,hmp->btmhp", z_bthp, mimo_z_hmp);
             san(&z_btmhp);
 
             let combined_btmhp = match &self.out_norm {
@@ -426,13 +418,7 @@ impl Mamba3 {
             san(&combined_btmhp);
 
             // out = sumₘ mimo_o[m] ⊙ combined[m]
-            let mimo_o_btmhp = mimo_o_hmp
-                .swap_dims(0, 1) // mimo_o_mhp
-                .unsqueeze_dims::<5>(&[0, 1]) // mimo_o_11mhp
-                .expand(btmhp);
-            let y_bthp: Tensor<4> = (combined_btmhp * mimo_o_btmhp)
-                .sum_dim(2) // y_bt1hp
-                .squeeze_dim(2);
+            let y_bthp: Tensor<4> = einsum!("btmhp,hmp->bthp", combined_btmhp, mimo_o_hmp);
             y_bthp.reshape([batch, tokens, d_inner])
         } else {
             // SISO: one rank, so the gate alone.
