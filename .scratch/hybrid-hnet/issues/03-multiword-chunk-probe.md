@@ -2,7 +2,7 @@
 
 Repo: burn-mamba
 
-Status: ready-for-agent
+Status: needs-info
 
 Spec: `../spec.md`
 
@@ -113,3 +113,130 @@ the first mention).
 - `examples/hnet-stories/tmp/1m-b/cprobe.sh`, `bclass.py` (the output format).
 
 ## Comments
+
+### Open: the probe of the champion
+
+The probe did not run. The champion run directory
+`examples/hnet-stories/tmp/1m-b/runs/s2-n32-a003-mlp-s1enc2-dec2-9600-d/`
+holds `model_config.json`, `training_config.json` and `cprobe.txt`, but no
+`model.bpk`. No `*.bpk` file is under `tmp/1m-b/runs/`. The repo and `/tmp`
+hold no checkpoint of a `hnet-stories` run. The run directories have a
+modification time of 2026-12-28 07:40, the day of this ticket.
+
+So the
+`s0_splits` and `s1_splits` of the mentions are not known. The goal "each
+entity spans at least 3 Stage-1 chunks at mention 1" is not checked.
+
+To close this ticket:
+
+1. Put the `model.bpk` of the champion back in its run directory.
+2. Build a binary at `6d60e5c9f` (`tmp/1m-b/build.sh`), or run
+   `cargo run --release --example hnet-stories --` at that commit. Ticket 04
+   changes the record paths, so a binary after ticket 04 cannot load the
+   checkpoint.
+3. Copy the 3 files into a new directory under `tmp/hybrid-hnet/`, and run
+   `BURN_DEVICE=flex … -a <dir> -- --chunk-probe --chunk-probe-valid 0`.
+   Write the output to `tmp/hybrid-hnet/cprobe-champion-9600.txt`, with a
+   sibling `.discard` tag.
+4. Read the `per occurrence:` line of each `ts_multiword_*` story. If an
+   entity has `s1_splits` below 2 at mention 1, change it and probe again.
+
+### Test result
+
+- `cargo test --example hnet-stories`: 17 passed (14 before, plus 3 new
+  tests).
+- `cargo test --lib -- --test-threads=1`: 410 passed, 0 failed, 3 ignored.
+- `cargo test --examples -j 1 -- --test-threads=1`: 73 passed, 0 failed, 2
+  ignored. Exit 0. The ignored tests are in `tiny-stories` and
+  `reset/quintic`.
+- `./scripts/check.sh`: exit 0, before and after the review fixes.
+
+The new tests:
+
+- `word_occurrences_match_whole_word_keys_of_several_words` failed first
+  and passed after the change of `word_occurrences`.
+- `multiword_probe_stories_repeat_their_key_inside_sentences` failed first
+  (no `ts_multiword_*` story) and passed after the 3 stories.
+- `probe_routing_spans_of_a_key_of_several_words_count_the_inner_cuts`
+  passed at its first run, because `name_spans` calls `word_occurrences`.
+  The mutation runs below check it.
+
+### Mutation result
+
+Each break was undone after its run.
+
+- **M1. `word_occurrences` does not compare the characters between the
+  words.** `word_occurrences_match_whole_word_keys_of_several_words` fails
+  (`[0, 65, 88, 114]` against `[0, 114]`: the matches across
+  `Borvexila. Bay` and across two spaces).
+- **M2. `name_spans` takes the length of the first word of the key.**
+  `probe_routing_spans_of_a_key_of_several_words_count_the_inner_cuts` fails
+  (`[1..4, 23..26]`).
+- **M3. `word_occurrences` gets its one-word body back.** All 3 new tests
+  fail.
+- **M4. `splits_in` counts the last character in `End` mode.** The new spans
+  test fails (`[4, 3]` against `[3, 2]`), and so does
+  `probe_routing_spans_are_positions_and_short_ranges_have_no_splits`.
+
+### Decisions
+
+- One function. `word_occurrences(text, key)` takes a key of one word or of
+  several words. An occurrence is a run of whole words of the text that
+  equal the words of the key, with the same characters between them as in
+  the key. So a key with one space between its words matches only one space.
+  A one-word key gives the results of the old function. The parameter is
+  `key`, and the name of each function stays.
+- `word_occurrences` panics on a key that does not start and end with a
+  letter. The span of `name_spans` is `start..start + key.len()`, so such a
+  key would give a wrong span. Each caller gives a key of letters.
+- The thing key is `the Glimmerfen Moon Lantern` (4 words, with `the`), as
+  in the ticket. Each of its 6 mentions is inside a sentence. Stage 1 can
+  merge `the` into the entity too.
+- The 3 stories come after the 6 current stories. The output of the current
+  stories keeps its order, and each output line keeps its format.
+  `bclass.py` reads 16 texts now, so its shares are not comparable with the
+  shares of the 13 texts of the research notes.
+- `CHUNK_PROBE_STORIES` is `pub`, so the stories test can read it.
+- The test of the stories uses the rule of the ticket ("not after `.`, `!`
+  or `?`"). It does not call the rule of `repeated_names`.
+- The new words (`Borvexila`, `Zorbly`, `Vantrell`, `Glimmerfen`) are made
+  up. No check against the corpus ran: the corpus cache
+  (`~/.cache/burn-dataset/`) is outside the access allowlist.
+- The README of the example names the multi-word entities. Its result
+  claims (97.1% eager Stage-1 cuts, "No in-context merging") stay, because
+  they describe the probe of the research at 9600 steps.
+
+### Review result
+
+`/mattpocock-skills:code-review` of the commits since `0d313d0b2`. The two
+agents ran one after the other. Neither found a hard violation, and the spec
+agent found no wrong implementation.
+
+Standards, fixed:
+
+- The README said "an entity of 3 words". The thing key has 4 words. The
+  README says "3 words or more".
+- The test of the stories states why its sentence rule differs from the
+  rule of `repeated_names`.
+
+Standards, not changed:
+
+- "Key", "entity" and "name". The ticket uses "key" for the matching and
+  "entity" for the stories. `name_spans`, `print_name_mentions` and `names`
+  keep their names, and their docs say that a name can have several words.
+- The tuple of `CHUNK_PROBE_STORIES` and the `(start, word)` tuples of
+  `letter_words` stay. They are the current shapes, and the ticket does not
+  ask for a new type.
+
+Spec, fixed:
+
+- The doc of `word_occurrences` states the panic on a key that does not
+  start and end with a letter.
+
+Spec, not changed:
+
+- The rule of the characters between the words is wider than "one space":
+  it compares them with the key. The doc says so. Each key of the probe has
+  one space between its words.
+- The probe of the champion is open (see **Open** above). So the status is
+  `needs-info`, not `resolved`.
