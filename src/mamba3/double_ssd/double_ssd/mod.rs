@@ -32,6 +32,7 @@ use crate::mamba3::prelude::*;
 use crate::standard_ssd;
 use burn_stack::modules::sanity as san;
 use burn::prelude::*;
+use burn::tensor::einsum;
 
 // ---------------------------------------------------------------------------
 // Mamba3::forward  (chunkwise double-SSD — training / prefill)
@@ -168,9 +169,9 @@ impl Mamba3 {
                 Some(gap_bsh) => beta_bsh * gap_bsh,
                 None => beta_bsh,
             };
-            // β is a per-head scalar, broadcast over mimo_rank and per_head_dim.
-            let beta_bsh1 = beta_bsh.unsqueeze_dim::<4>(3);
-            (x_prev_bshp * beta_bsh1, b_prev_bsmhr) // βₚ · xₚ₋ₗₐ₉
+            // β is a per-head scalar, broadcast over per_head_dim.
+            let x_beta_bshp: Tensor<4> = einsum!("bshp,bsh->bshp", x_prev_bshp, beta_bsh);
+            (x_beta_bshp, b_prev_bsmhr) // βₚ · xₚ₋ₗₐ₉
         };
         let beta_sides: Vec<(Tensor<4>, Tensor<5>)> = nu_bsh
             .map(|nu_bsh| beta_side(nu_bsh, lag))
@@ -179,8 +180,7 @@ impl Mamba3 {
             .collect();
 
         // ── Scale the current-token input by γ ────────────────────────────────
-        let gamma_bsh1 = gamma_bsh.unsqueeze_dim::<4>(3);
-        let x_gamma_bshp = x_bshp.clone() * gamma_bsh1; // γₜ · xₜ
+        let x_gamma_bshp: Tensor<4> = einsum!("bshp,bsh->bshp", x_bshp.clone(), gamma_bsh); // γₜ · xₜ
 
         // ── Pad sequence to multiple of chunk_len ─────────────────────────────
         let sequence_padded = sequence.next_multiple_of(chunk_len);
