@@ -21,6 +21,7 @@
 use crate::mamba2::prelude::*;
 use burn_stack::modules::{sanity as san, segsum};
 use burn::prelude::*;
+use burn::tensor::einsum;
 
 impl Mamba2SsdInput {
     // -----------------------------------------------------------------------
@@ -106,31 +107,21 @@ impl Mamba2SsdInput {
         // B̄ = Δ · B        (Euler approximation)
 
         // B/C are already GQA-expanded to per-head.
-        let b_bnlhr = input.b_bnlhr.clone();
         let c_bnlhr = input.c_bnlhr.clone();
 
         // B̄ₜ = Δₜ · Bₜ
-        let delta_b_bnlhr = input.dt_bnlh.clone().unsqueeze_dim(4) * b_bnlhr.clone();
+        let delta_b_bnlhr: Tensor<5> =
+            einsum!("bnlh,bnlhr->bnlhr", input.dt_bnlh.clone(), input.b_bnlhr.clone());
         assert_eq!(
             [batch, nchunks, chunk_len, nheads, state_rank],
             delta_b_bnlhr.dims()
         );
         san(&delta_b_bnlhr);
 
-        // Ā in log-space: a_bnlh = Δₜ · A
-        let a_bnlh = input.dt_bnlh.clone()
-            * input
-                .a_decay_h
-                .clone()
-                .unsqueeze_dims::<4>(&[0, 1, 2]) // a_head_decay_111h
-                .expand([batch, nchunks, chunk_len, nheads]) // a_decay_bnlh
-            ;
-        san(&a_bnlh);
-
-        // ── Reshape ───────────────────────────────────────────────────────────
-        // a (log-decay)
-        let a_bhnl = a_bnlh.permute([0, 3, 1, 2]);
+        // Ā in log-space: a = Δₜ · A, in the (batch, nheads, nchunks, chunk_len) layout.
+        let a_bhnl: Tensor<4> = einsum!("bnlh,h->bhnl", input.dt_bnlh.clone(), input.a_decay_h.clone());
         assert_eq!([batch, nheads, nchunks, chunk_len], a_bhnl.dims());
+        san(&a_bhnl);
 
         // Cumulative sum of log-decays within each chunk.
         // a_cumsum_bhnl[b, h, n, t] = Σ_{k=0..t} Δ_{n,k} · A
@@ -150,34 +141,19 @@ impl Mamba2SsdInput {
         // L[n]_{i,j} = exp(Σ_{k=j+1..i} a_{n,k})  for i ≥ j
         //            = exp(a_cumsum[n,i] - a_cumsum[n,j])   (using segsum trick)
         //
-        // Three batched operations:
-        //   (a) C[n] · B[n]ᵀ  (contract over state_rank)  → temp1
-        //   (b) temp1 ∘ L[n]                              → temp2
-        //   (c) temp2 · X[n]  (contract over chunk_len)   → Y_diag
+        // Two contractions (target position `t`, source position `l`):
+        //   (a) C[n] · B[n]ᵀ, a sum over state_rank                 → CB
+        //   (b) (L[n] ∘ CB) · X[n], a sum over the source position  → Y_diag
         let y_diag_bnlhp = {
-            // Permute for the matmul along chunk_len and state_rank.
-            let b_bnhlr = delta_b_bnlhr.clone().swap_dims(2, 3);
-            let c_bnhlr = c_bnlhr.clone().swap_dims(2, 3);
-            assert_eq!(
-                [batch, nchunks, nheads, chunk_len, state_rank],
-                b_bnhlr.dims()
-            );
-            assert_eq!(
-                [batch, nchunks, nheads, chunk_len, state_rank],
-                c_bnhlr.dims()
-            );
-
             // (a) C[n] · B[n]ᵀ
-            //     Contracts over state_rank.
-            let b_bnhrl = b_bnhlr.transpose();
-            let cb_bnhll = c_bnhlr.matmul(b_bnhrl);
+            let cb_bnhll: Tensor<5> = einsum!("bnthr,bnlhr->bnhtl", c_bnlhr.clone(), delta_b_bnlhr.clone());
             assert_eq!(
                 [batch, nchunks, nheads, chunk_len, chunk_len],
                 cb_bnhll.dims()
             );
             san(&cb_bnhll);
 
-            // (b) Element-wise multiply with the 1-SS mask L.
+            // (b) The 1-SS mask L, then the masked CB times X.
             //     L = exp(segsum(a_bhnl))
             //     Lᵢⱼ = exp(a_cumsum[n,i] - a_cumsum[n,j])  (Eq. 4–5)
             let l_bhnll = segsum(a_bhnl.clone()).exp();
@@ -187,44 +163,10 @@ impl Mamba2SsdInput {
             );
             san(&l_bhnll);
 
-            // Permute both for the broadcast multiply.
-            let cb_bnlhl = cb_bnhll.swap_dims(2, 3);
-            assert_eq!(
-                [batch, nchunks, chunk_len, nheads, chunk_len],
-                cb_bnlhl.dims()
-            );
-            let l_bnlhl = l_bhnll.permute([0, 2, 3, 1, 4]);
-            assert_eq!(
-                [batch, nchunks, chunk_len, nheads, chunk_len],
-                l_bnlhl.dims()
-            );
-            san(&cb_bnlhl);
-            san(&l_bnlhl);
-            let masked_cb_bnlhl = cb_bnlhl * l_bnlhl;
-            san(&masked_cb_bnlhl);
-
-            // (c) masked_CB · X → Y_diag.
-            //     Contract over the last chunk_len dimension.
-            let masked_cb_bnhll = masked_cb_bnlhl.swap_dims(2, 3);
-            assert_eq!(
-                [batch, nchunks, nheads, chunk_len, chunk_len],
-                masked_cb_bnhll.dims()
-            );
-
-            let x_bnhlp = input.x_bnlhp.clone().swap_dims(2, 3);
-            assert_eq!(
-                [batch, nchunks, nheads, chunk_len, per_head_dim],
-                x_bnhlp.dims()
-            );
-
-            let y_diag_bnhlp = masked_cb_bnhll.matmul(x_bnhlp);
-            assert_eq!(
-                [batch, nchunks, nheads, chunk_len, per_head_dim],
-                y_diag_bnhlp.dims()
-            );
-            san(&y_diag_bnhlp);
-
-            y_diag_bnhlp.swap_dims(2, 3) // y_diag_bnlhp
+            let y_diag_bnlhp: Tensor<5> =
+                einsum!("bnhtl,bhntl,bnlhp->bnthp", cb_bnhll, l_bhnll, input.x_bnlhp.clone());
+            san(&y_diag_bnlhp);
+            y_diag_bnlhp
         };
         assert_eq!(
             [batch, nchunks, chunk_len, nheads, per_head_dim],
@@ -255,32 +197,10 @@ impl Mamba2SsdInput {
             assert_eq!([batch, nheads, nchunks, chunk_len], decay_state_bhnl.dims());
             san(&decay_state_bhnl);
 
-            // Multiply decay into x: decay[n, t] · x[n, t]
-            let decay_state_bnlh1 = decay_state_bhnl.permute([0, 2, 3, 1]).unsqueeze_dim(4);
-            assert_eq!(
-                [batch, nchunks, chunk_len, nheads, 1],
-                decay_state_bnlh1.dims()
-            );
-            let decayed_x_bnlhp = decay_state_bnlh1 * input.x_bnlhp.clone();
-            assert_eq!(
-                [batch, nchunks, chunk_len, nheads, per_head_dim],
-                decayed_x_bnlhp.dims()
-            );
-            san(&decayed_x_bnlhp);
-
-            // Contract over chunk_len: (decayed_x[n, :, h, :])ᵀ · B̄[n, :, h, :]
-            let decayed_x_bnhpl = decayed_x_bnlhp.permute([0, 1, 3, 4, 2]);
-            assert_eq!(
-                [batch, nchunks, nheads, per_head_dim, chunk_len],
-                decayed_x_bnhpl.dims()
-            );
-            let b_bnhlr = delta_b_bnlhr.clone().swap_dims(2, 3);
-            assert_eq!(
-                [batch, nchunks, nheads, chunk_len, state_rank],
-                b_bnhlr.dims()
-            );
-
-            decayed_x_bnhpl.matmul(b_bnhlr)
+            // decay[n, t] · x[n, t], then the sum over chunk_len of its outer
+            // product with B̄[n, t]. The decay goes first, so that no
+            // (chunk_len, per_head_dim, state_rank) product forms.
+            einsum!("bhnl,bnlhp,bnlhr->bnhpr", decay_state_bhnl, input.x_bnlhp.clone(), delta_b_bnlhr)
         };
         assert_eq!(
             [batch, nchunks, nheads, per_head_dim, state_rank],
@@ -348,26 +268,13 @@ impl Mamba2SsdInput {
             );
             san(&decay_chunk_bhNN);
 
-            // Flatten the state's (per_head_dim, state_rank) dimensions for the matmul.
-            let flat_state_dim = per_head_dim * state_rank; // f = per_head_dim·state_rank
-            let state_bhNf = state_bNhpr
-                .clone()
-                .swap_dims(1, 2) // state_bhNpr
-                .reshape([batch, nheads, 1 + nchunks, flat_state_dim]); // state_bhNf
+            // Target chunk `K`, source chunk `N`.
+            let new_state_bNhpr: Tensor<5> = einsum!("bhKN,bNhpr->bKhpr", decay_chunk_bhNN, state_bNhpr);
             assert_eq!(
-                [batch, nheads, 1 + nchunks, flat_state_dim],
-                state_bhNf.dims()
+                [batch, 1 + nchunks, nheads, per_head_dim, state_rank],
+                new_state_bNhpr.dims()
             );
-
-            let new_state_bhNf = decay_chunk_bhNN.matmul(state_bhNf);
-            assert_eq!(
-                [batch, nheads, 1 + nchunks, flat_state_dim],
-                new_state_bhNf.dims()
-            );
-            san(&new_state_bhNf);
-
-            let new_state_bhNpr =
-                new_state_bhNf.reshape([batch, nheads, 1 + nchunks, per_head_dim, state_rank]);
+            san(&new_state_bNhpr);
 
             // Slice to get:
             //   state[0..nchunks]  — the initial state entering each chunk
@@ -376,17 +283,14 @@ impl Mamba2SsdInput {
             // In a padded sequence, the padded positions are identity updates
             // (Δ=0 ⇒ Ā=1, B̄=0). The state goes through the pad unchanged, so
             // `state[nchunks]` is the correct final state.
-            let state_bhnpr = new_state_bhNpr
+            let state_bnhpr = new_state_bNhpr
                 .clone()
-                .slice(s![.., .., 0..nchunks, .., ..]);
-            let final_state_bhpr = new_state_bhNpr
-                .slice(s![.., .., nchunks, .., ..])
-                .squeeze_dim(2);
+                .slice(s![.., 0..nchunks, .., .., ..]);
+            let final_state_bhpr = new_state_bNhpr
+                .slice(s![.., nchunks, .., .., ..])
+                .squeeze_dim(1);
 
-            (
-                state_bhnpr.swap_dims(1, 2), // state_bnhpr
-                final_state_bhpr,
-            )
+            (state_bnhpr, final_state_bhpr)
         };
         assert_eq!(
             [batch, nchunks, nheads, per_head_dim, state_rank],
@@ -410,9 +314,7 @@ impl Mamba2SsdInput {
         // where the scalar `exp(a_cum[n,t])` is the cumulative decay from the
         // start of the chunk to position t.
         //
-        // Implementation:
-        //   (a) C[n] · h[n-1]ᵀ  (contract over state_rank)
-        //   (b) element-wise multiply with exp(a_cum)
+        // C[n] · h[n-1]ᵀ is a sum over state_rank. The decay then scales it.
         let y_off_bnlhp = {
             // exp(a_cumsum[n, t]): decay from start of chunk to position t.
             let state_decay_out_bhnl = a_cumsum_bhnl.exp();
@@ -422,41 +324,10 @@ impl Mamba2SsdInput {
             );
             san(&state_decay_out_bhnl);
 
-            // (a) C[n] · h[n-1]ᵀ
-            let c_bnhlr = c_bnlhr.swap_dims(2, 3);
-            assert_eq!(
-                [batch, nchunks, nheads, chunk_len, state_rank],
-                c_bnhlr.dims()
-            );
-
-            let state_bnhrp = state_bnhpr.transpose();
-            assert_eq!(
-                [batch, nchunks, nheads, state_rank, per_head_dim],
-                state_bnhrp.dims()
-            );
-
-            let ch_bnhlp = c_bnhlr.matmul(state_bnhrp);
-            assert_eq!(
-                [batch, nchunks, nheads, chunk_len, per_head_dim],
-                ch_bnhlp.dims()
-            );
-            san(&ch_bnhlp);
-
-            // (b) Multiply by the intra-chunk cumulative decay.
-            let state_decay_out_bnhl1 = state_decay_out_bhnl.swap_dims(1, 2).unsqueeze_dim(4);
-            assert_eq!(
-                [batch, nchunks, nheads, chunk_len, 1],
-                state_decay_out_bnhl1.dims()
-            );
-
-            let y_off_bnhlp = ch_bnhlp * state_decay_out_bnhl1;
-            assert_eq!(
-                [batch, nchunks, nheads, chunk_len, per_head_dim],
-                y_off_bnhlp.dims()
-            );
-            san(&y_off_bnhlp);
-
-            y_off_bnhlp.swap_dims(2, 3) // y_off_bnlhp
+            let y_off_bnlhp: Tensor<5> =
+                einsum!("bnlhr,bnhpr,bhnl->bnlhp", c_bnlhr, state_bnhpr, state_decay_out_bhnl);
+            san(&y_off_bnlhp);
+            y_off_bnlhp
         };
         assert_eq!(
             [batch, nchunks, chunk_len, nheads, per_head_dim],
@@ -470,11 +341,8 @@ impl Mamba2SsdInput {
         // ── D skip connection ─────────────────────────────────────────────────
         // yₜ += D · xₜ
         // D is a per-head scalar, broadcast over batch, sequence, and per_head_dim.
-        let d_bnlhp = input
-            .d_h
-            .unsqueeze_dims::<5>(&[0, 1, 2, 4]) // d_111h1
-            .expand([batch, nchunks, chunk_len, nheads, per_head_dim]);
-        let y_bnlhp = y_bnlhp + d_bnlhp * input.x_bnlhp;
+        let skip_bnlhp: Tensor<5> = einsum!("h,bnlhp->bnlhp", input.d_h, input.x_bnlhp);
+        let y_bnlhp = y_bnlhp + skip_bnlhp;
         san(&y_bnlhp);
 
         (y_bnlhp, final_state_bhpr)
