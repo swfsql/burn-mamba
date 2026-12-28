@@ -1747,171 +1747,168 @@
 <a href=#1747 id=1747 data-nosnippet>1747</a>
 <a href=#1748 id=1748 data-nosnippet>1748</a>    <span class="kw">let </span>state = RotationState::new(new_quats, new_angles);
 <a href=#1749 id=1749 data-nosnippet>1749</a>
-<a href=#1750 id=1750 data-nosnippet>1750</a>    <span class="comment">// ── Pure Complex2D (+ optional Real1D): keep reference MIMO half-and-half ─
-<a href=#1751 id=1751 data-nosnippet>1751</a>    </span><span class="kw">if </span>!spec.has_quats() {
-<a href=#1752 id=1752 data-nosnippet>1752</a>        <span class="kw">let </span>cum_angles_bsha = cum_angles_bsha.expect(<span class="string">"Complex2D is active"</span>);
-<a href=#1753 id=1753 data-nosnippet>1753</a>        <span class="kw">let </span>cum_angles_bsmha = cum_angles_bsha.clone().unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">2</span>).expand([
-<a href=#1754 id=1754 data-nosnippet>1754</a>            batch,
-<a href=#1755 id=1755 data-nosnippet>1755</a>            sequence,
-<a href=#1756 id=1756 data-nosnippet>1756</a>            mimo_rank,
-<a href=#1757 id=1757 data-nosnippet>1757</a>            nheads,
-<a href=#1758 id=1758 data-nosnippet>1758</a>            spec.complex_blocks,
-<a href=#1759 id=1759 data-nosnippet>1759</a>        ]);
-<a href=#1760 id=1760 data-nosnippet>1760</a>        <span class="kw">let </span>b = apply_rope_trick_partial::&lt;<span class="number">5</span>&gt;(
-<a href=#1761 id=1761 data-nosnippet>1761</a>            b_bsmhr,
-<a href=#1762 id=1762 data-nosnippet>1762</a>            cum_angles_bsmha.clone(),
-<a href=#1763 id=1763 data-nosnippet>1763</a>            spec.complex_dims(),
-<a href=#1764 id=1764 data-nosnippet>1764</a>            rotate_pairwise,
-<a href=#1765 id=1765 data-nosnippet>1765</a>        );
-<a href=#1766 id=1766 data-nosnippet>1766</a>        <span class="kw">let </span>cum_angles_btmha =
-<a href=#1767 id=1767 data-nosnippet>1767</a>            helpers::read_positions::&lt;<span class="number">5</span>, <span class="number">6</span>&gt;(cum_angles_bsmha, <span class="number">1</span>, read_stride);
-<a href=#1768 id=1768 data-nosnippet>1768</a>        <span class="kw">let </span>c = apply_rope_trick_partial::&lt;<span class="number">5</span>&gt;(
-<a href=#1769 id=1769 data-nosnippet>1769</a>            c_btmhr,
-<a href=#1770 id=1770 data-nosnippet>1770</a>            cum_angles_btmha,
-<a href=#1771 id=1771 data-nosnippet>1771</a>            spec.complex_dims(),
-<a href=#1772 id=1772 data-nosnippet>1772</a>            rotate_pairwise,
-<a href=#1773 id=1773 data-nosnippet>1773</a>        );
-<a href=#1774 id=1774 data-nosnippet>1774</a>        <span class="kw">return </span>(b, c, state);
-<a href=#1775 id=1775 data-nosnippet>1775</a>    }
-<a href=#1776 id=1776 data-nosnippet>1776</a>
-<a href=#1777 id=1777 data-nosnippet>1777</a>    <span class="comment">// ── Apply active slices in canonical order [Rotor4D | Quat4D | Complex2D | Real1D]
-<a href=#1778 id=1778 data-nosnippet>1778</a>    </span><span class="kw">let </span>over_mimo_q = |q_bshj4: Tensor&lt;<span class="number">5</span>&gt;, blocks: usize| {
-<a href=#1779 id=1779 data-nosnippet>1779</a>        q_bshj4
-<a href=#1780 id=1780 data-nosnippet>1780</a>            .unsqueeze_dim::&lt;<span class="number">6</span>&gt;(<span class="number">2</span>)
-<a href=#1781 id=1781 data-nosnippet>1781</a>            .expand([batch, sequence, mimo_rank, nheads, blocks, <span class="number">4</span>])
-<a href=#1782 id=1782 data-nosnippet>1782</a>    };
-<a href=#1783 id=1783 data-nosnippet>1783</a>    <span class="kw">let </span>over_mimo_q_read = |q_bshj4: Tensor&lt;<span class="number">5</span>&gt;, blocks: usize| {
-<a href=#1784 id=1784 data-nosnippet>1784</a>        helpers::read_positions::&lt;<span class="number">5</span>, <span class="number">6</span>&gt;(q_bshj4, <span class="number">1</span>, read_stride)
-<a href=#1785 id=1785 data-nosnippet>1785</a>            .unsqueeze_dim::&lt;<span class="number">6</span>&gt;(<span class="number">2</span>)
-<a href=#1786 id=1786 data-nosnippet>1786</a>            .expand([batch, tokens, mimo_rank, nheads, blocks, <span class="number">4</span>])
-<a href=#1787 id=1787 data-nosnippet>1787</a>    };
-<a href=#1788 id=1788 data-nosnippet>1788</a>
-<a href=#1789 id=1789 data-nosnippet>1789</a>    <span class="kw">let </span>(rotor_b, rotor_c) = <span class="kw">match </span>rotor_factors {
-<a href=#1790 id=1790 data-nosnippet>1790</a>        <span class="prelude-val">Some</span>((left, right)) =&gt; {
-<a href=#1791 id=1791 data-nosnippet>1791</a>            <span class="kw">let </span>r = spec.rotor_blocks;
-<a href=#1792 id=1792 data-nosnippet>1792</a>            <span class="kw">let </span>c_pair = (
-<a href=#1793 id=1793 data-nosnippet>1793</a>                over_mimo_q_read(left.clone(), r),
-<a href=#1794 id=1794 data-nosnippet>1794</a>                over_mimo_q_read(right.clone(), r),
-<a href=#1795 id=1795 data-nosnippet>1795</a>            );
-<a href=#1796 id=1796 data-nosnippet>1796</a>            <span class="kw">let </span>b_pair = (over_mimo_q(left, r), over_mimo_q(right, r));
-<a href=#1797 id=1797 data-nosnippet>1797</a>            (<span class="prelude-val">Some</span>(b_pair), <span class="prelude-val">Some</span>(c_pair))
-<a href=#1798 id=1798 data-nosnippet>1798</a>        }
-<a href=#1799 id=1799 data-nosnippet>1799</a>        <span class="prelude-val">None </span>=&gt; (<span class="prelude-val">None</span>, <span class="prelude-val">None</span>),
-<a href=#1800 id=1800 data-nosnippet>1800</a>    };
-<a href=#1801 id=1801 data-nosnippet>1801</a>    <span class="kw">let </span>(quat_b, quat_c) = <span class="kw">match </span>quat_conj_bshq4 {
-<a href=#1802 id=1802 data-nosnippet>1802</a>        <span class="prelude-val">Some</span>(conj) =&gt; {
-<a href=#1803 id=1803 data-nosnippet>1803</a>            <span class="kw">let </span>q = spec.quat_blocks;
-<a href=#1804 id=1804 data-nosnippet>1804</a>            <span class="kw">let </span>c_q = over_mimo_q_read(conj.clone(), q);
-<a href=#1805 id=1805 data-nosnippet>1805</a>            <span class="kw">let </span>b_q = over_mimo_q(conj, q);
-<a href=#1806 id=1806 data-nosnippet>1806</a>            (<span class="prelude-val">Some</span>(b_q), <span class="prelude-val">Some</span>(c_q))
-<a href=#1807 id=1807 data-nosnippet>1807</a>        }
-<a href=#1808 id=1808 data-nosnippet>1808</a>        <span class="prelude-val">None </span>=&gt; (<span class="prelude-val">None</span>, <span class="prelude-val">None</span>),
-<a href=#1809 id=1809 data-nosnippet>1809</a>    };
-<a href=#1810 id=1810 data-nosnippet>1810</a>    <span class="kw">let </span>(angles_b, angles_c) = <span class="kw">match </span>cum_angles_bsha {
-<a href=#1811 id=1811 data-nosnippet>1811</a>        <span class="prelude-val">Some</span>(ang) =&gt; {
-<a href=#1812 id=1812 data-nosnippet>1812</a>            <span class="kw">let </span>b_a = ang
-<a href=#1813 id=1813 data-nosnippet>1813</a>                .clone()
-<a href=#1814 id=1814 data-nosnippet>1814</a>                .unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">2</span>)
-<a href=#1815 id=1815 data-nosnippet>1815</a>                .expand([batch, sequence, mimo_rank, nheads, spec.complex_blocks]);
-<a href=#1816 id=1816 data-nosnippet>1816</a>            <span class="kw">let </span>c_a = helpers::read_positions::&lt;<span class="number">4</span>, <span class="number">5</span>&gt;(ang, <span class="number">1</span>, read_stride)
-<a href=#1817 id=1817 data-nosnippet>1817</a>                .unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">2</span>)
-<a href=#1818 id=1818 data-nosnippet>1818</a>                .expand([batch, tokens, mimo_rank, nheads, spec.complex_blocks]);
-<a href=#1819 id=1819 data-nosnippet>1819</a>            (<span class="prelude-val">Some</span>(b_a), <span class="prelude-val">Some</span>(c_a))
-<a href=#1820 id=1820 data-nosnippet>1820</a>        }
-<a href=#1821 id=1821 data-nosnippet>1821</a>        <span class="prelude-val">None </span>=&gt; (<span class="prelude-val">None</span>, <span class="prelude-val">None</span>),
-<a href=#1822 id=1822 data-nosnippet>1822</a>    };
-<a href=#1823 id=1823 data-nosnippet>1823</a>
-<a href=#1824 id=1824 data-nosnippet>1824</a>    <span class="kw">let </span>b = apply_mixed_slices(b_bsmhr, rotor_b, quat_b, angles_b, spec, rotate_pairwise);
-<a href=#1825 id=1825 data-nosnippet>1825</a>    <span class="kw">let </span>c = apply_mixed_slices(c_btmhr, rotor_c, quat_c, angles_c, spec, rotate_pairwise);
-<a href=#1826 id=1826 data-nosnippet>1826</a>    (b, c, state)
-<a href=#1827 id=1827 data-nosnippet>1827</a>}
-<a href=#1828 id=1828 data-nosnippet>1828</a>
-<a href=#1829 id=1829 data-nosnippet>1829</a><span class="doccomment">/// Apply all active rotation algebras to contiguous slices of the `state_rank`
-<a href=#1830 id=1830 data-nosnippet>1830</a>/// axis (axis 4) in canonical order `[Rotor4D | Quaternion4D | Complex2D | Real1D]`.
-<a href=#1831 id=1831 data-nosnippet>1831</a>/// Skips every zero-width slice and avoids `narrow`/`cat` when a single kind
-<a href=#1832 id=1832 data-nosnippet>1832</a>/// fills the whole axis.
-<a href=#1833 id=1833 data-nosnippet>1833</a></span><span class="kw">fn </span>apply_mixed_slices(
-<a href=#1834 id=1834 data-nosnippet>1834</a>    v: Tensor&lt;<span class="number">5</span>&gt;,
-<a href=#1835 id=1835 data-nosnippet>1835</a>    rotor_lr: <span class="prelude-ty">Option</span>&lt;(Tensor&lt;<span class="number">6</span>&gt;, Tensor&lt;<span class="number">6</span>&gt;)&gt;,
-<a href=#1836 id=1836 data-nosnippet>1836</a>    quat_conj: <span class="prelude-ty">Option</span>&lt;Tensor&lt;<span class="number">6</span>&gt;&gt;,
-<a href=#1837 id=1837 data-nosnippet>1837</a>    angles: <span class="prelude-ty">Option</span>&lt;Tensor&lt;<span class="number">5</span>&gt;&gt;,
-<a href=#1838 id=1838 data-nosnippet>1838</a>    spec: RotationSpec,
-<a href=#1839 id=1839 data-nosnippet>1839</a>    rotate_pairwise: bool,
-<a href=#1840 id=1840 data-nosnippet>1840</a>) -&gt; Tensor&lt;<span class="number">5</span>&gt; {
-<a href=#1841 id=1841 data-nosnippet>1841</a>    <span class="kw">let </span>state_rank = v.dims()[<span class="number">4</span>];
-<a href=#1842 id=1842 data-nosnippet>1842</a>    <span class="kw">let </span><span class="kw-2">mut </span>parts: Vec&lt;Tensor&lt;<span class="number">5</span>&gt;&gt; = Vec::with_capacity(<span class="number">4</span>);
-<a href=#1843 id=1843 data-nosnippet>1843</a>    <span class="kw">let </span><span class="kw-2">mut </span>offset = <span class="number">0usize</span>;
-<a href=#1844 id=1844 data-nosnippet>1844</a>
-<a href=#1845 id=1845 data-nosnippet>1845</a>    <span class="kw">let </span>take_slice = |v: <span class="kw-2">&amp;</span>Tensor&lt;<span class="number">5</span>&gt;, offset: usize, width: usize| {
-<a href=#1846 id=1846 data-nosnippet>1846</a>        <span class="kw">if </span>offset == <span class="number">0 </span>&amp;&amp; width == state_rank {
-<a href=#1847 id=1847 data-nosnippet>1847</a>            v.clone()
-<a href=#1848 id=1848 data-nosnippet>1848</a>        } <span class="kw">else </span>{
-<a href=#1849 id=1849 data-nosnippet>1849</a>            v.clone().narrow(<span class="number">4</span>, offset, width)
-<a href=#1850 id=1850 data-nosnippet>1850</a>        }
-<a href=#1851 id=1851 data-nosnippet>1851</a>    };
-<a href=#1852 id=1852 data-nosnippet>1852</a>
-<a href=#1853 id=1853 data-nosnippet>1853</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>((ql, qr)) = rotor_lr {
-<a href=#1854 id=1854 data-nosnippet>1854</a>        <span class="kw">let </span>w = spec.rotor_dims();
-<a href=#1855 id=1855 data-nosnippet>1855</a>        <span class="kw">let </span>slice = take_slice(<span class="kw-2">&amp;</span>v, offset, w);
-<a href=#1856 id=1856 data-nosnippet>1856</a>        parts.push(rotate_state_rank_blocks_two_sided::&lt;<span class="number">5</span>, <span class="number">6</span>&gt;(slice, ql, qr));
-<a href=#1857 id=1857 data-nosnippet>1857</a>        offset += w;
-<a href=#1858 id=1858 data-nosnippet>1858</a>    }
-<a href=#1859 id=1859 data-nosnippet>1859</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(q) = quat_conj {
-<a href=#1860 id=1860 data-nosnippet>1860</a>        <span class="kw">let </span>w = spec.quat_dims();
-<a href=#1861 id=1861 data-nosnippet>1861</a>        <span class="kw">let </span>slice = take_slice(<span class="kw-2">&amp;</span>v, offset, w);
-<a href=#1862 id=1862 data-nosnippet>1862</a>        parts.push(rotate_state_rank_blocks::&lt;<span class="number">5</span>, <span class="number">6</span>&gt;(slice, q));
-<a href=#1863 id=1863 data-nosnippet>1863</a>        offset += w;
-<a href=#1864 id=1864 data-nosnippet>1864</a>    }
-<a href=#1865 id=1865 data-nosnippet>1865</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(ang) = angles {
-<a href=#1866 id=1866 data-nosnippet>1866</a>        <span class="kw">let </span>w = spec.complex_dims();
-<a href=#1867 id=1867 data-nosnippet>1867</a>        <span class="kw">let </span>slice = take_slice(<span class="kw-2">&amp;</span>v, offset, w);
-<a href=#1868 id=1868 data-nosnippet>1868</a>        parts.push(apply_rope_trick::&lt;<span class="number">5</span>&gt;(slice, ang, rotate_pairwise));
-<a href=#1869 id=1869 data-nosnippet>1869</a>        offset += w;
+<a href=#1750 id=1750 data-nosnippet>1750</a>    <span class="comment">// B and C each take their own broadcast of the cumulative angles, and both
+<a href=#1751 id=1751 data-nosnippet>1751</a>    // branches below use these two tensors. So the backward adds the angle
+<a href=#1752 id=1752 data-nosnippet>1752</a>    // cotangents of B, C and the final state in one order for every spec. A
+<a href=#1753 id=1753 data-nosnippet>1753</a>    // mixed spec then gives the same gradients as its single-kind slices, to
+<a href=#1754 id=1754 data-nosnippet>1754</a>    // the last bit. A shared broadcast for B and C changes the order of the
+<a href=#1755 id=1755 data-nosnippet>1755</a>    // sum, and in f16 the result can change by one ulp.
+<a href=#1756 id=1756 data-nosnippet>1756</a>    </span><span class="kw">let </span>(angles_b, angles_c) = <span class="kw">match </span>cum_angles_bsha {
+<a href=#1757 id=1757 data-nosnippet>1757</a>        <span class="prelude-val">Some</span>(ang) =&gt; {
+<a href=#1758 id=1758 data-nosnippet>1758</a>            <span class="kw">let </span>b_a = ang
+<a href=#1759 id=1759 data-nosnippet>1759</a>                .clone()
+<a href=#1760 id=1760 data-nosnippet>1760</a>                .unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">2</span>)
+<a href=#1761 id=1761 data-nosnippet>1761</a>                .expand([batch, sequence, mimo_rank, nheads, spec.complex_blocks]);
+<a href=#1762 id=1762 data-nosnippet>1762</a>            <span class="kw">let </span>c_a = helpers::read_positions::&lt;<span class="number">4</span>, <span class="number">5</span>&gt;(ang, <span class="number">1</span>, read_stride)
+<a href=#1763 id=1763 data-nosnippet>1763</a>                .unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">2</span>)
+<a href=#1764 id=1764 data-nosnippet>1764</a>                .expand([batch, tokens, mimo_rank, nheads, spec.complex_blocks]);
+<a href=#1765 id=1765 data-nosnippet>1765</a>            (<span class="prelude-val">Some</span>(b_a), <span class="prelude-val">Some</span>(c_a))
+<a href=#1766 id=1766 data-nosnippet>1766</a>        }
+<a href=#1767 id=1767 data-nosnippet>1767</a>        <span class="prelude-val">None </span>=&gt; (<span class="prelude-val">None</span>, <span class="prelude-val">None</span>),
+<a href=#1768 id=1768 data-nosnippet>1768</a>    };
+<a href=#1769 id=1769 data-nosnippet>1769</a>
+<a href=#1770 id=1770 data-nosnippet>1770</a>    <span class="comment">// ── Pure Complex2D (+ optional Real1D): keep reference MIMO half-and-half ─
+<a href=#1771 id=1771 data-nosnippet>1771</a>    </span><span class="kw">if </span>!spec.has_quats() {
+<a href=#1772 id=1772 data-nosnippet>1772</a>        <span class="kw">let </span>b = apply_rope_trick_partial::&lt;<span class="number">5</span>&gt;(
+<a href=#1773 id=1773 data-nosnippet>1773</a>            b_bsmhr,
+<a href=#1774 id=1774 data-nosnippet>1774</a>            angles_b.expect(<span class="string">"Complex2D is active"</span>),
+<a href=#1775 id=1775 data-nosnippet>1775</a>            spec.complex_dims(),
+<a href=#1776 id=1776 data-nosnippet>1776</a>            rotate_pairwise,
+<a href=#1777 id=1777 data-nosnippet>1777</a>        );
+<a href=#1778 id=1778 data-nosnippet>1778</a>        <span class="kw">let </span>c = apply_rope_trick_partial::&lt;<span class="number">5</span>&gt;(
+<a href=#1779 id=1779 data-nosnippet>1779</a>            c_btmhr,
+<a href=#1780 id=1780 data-nosnippet>1780</a>            angles_c.expect(<span class="string">"Complex2D is active"</span>),
+<a href=#1781 id=1781 data-nosnippet>1781</a>            spec.complex_dims(),
+<a href=#1782 id=1782 data-nosnippet>1782</a>            rotate_pairwise,
+<a href=#1783 id=1783 data-nosnippet>1783</a>        );
+<a href=#1784 id=1784 data-nosnippet>1784</a>        <span class="kw">return </span>(b, c, state);
+<a href=#1785 id=1785 data-nosnippet>1785</a>    }
+<a href=#1786 id=1786 data-nosnippet>1786</a>
+<a href=#1787 id=1787 data-nosnippet>1787</a>    <span class="comment">// ── Apply active slices in canonical order [Rotor4D | Quat4D | Complex2D | Real1D]
+<a href=#1788 id=1788 data-nosnippet>1788</a>    </span><span class="kw">let </span>over_mimo_q = |q_bshj4: Tensor&lt;<span class="number">5</span>&gt;, blocks: usize| {
+<a href=#1789 id=1789 data-nosnippet>1789</a>        q_bshj4
+<a href=#1790 id=1790 data-nosnippet>1790</a>            .unsqueeze_dim::&lt;<span class="number">6</span>&gt;(<span class="number">2</span>)
+<a href=#1791 id=1791 data-nosnippet>1791</a>            .expand([batch, sequence, mimo_rank, nheads, blocks, <span class="number">4</span>])
+<a href=#1792 id=1792 data-nosnippet>1792</a>    };
+<a href=#1793 id=1793 data-nosnippet>1793</a>    <span class="kw">let </span>over_mimo_q_read = |q_bshj4: Tensor&lt;<span class="number">5</span>&gt;, blocks: usize| {
+<a href=#1794 id=1794 data-nosnippet>1794</a>        helpers::read_positions::&lt;<span class="number">5</span>, <span class="number">6</span>&gt;(q_bshj4, <span class="number">1</span>, read_stride)
+<a href=#1795 id=1795 data-nosnippet>1795</a>            .unsqueeze_dim::&lt;<span class="number">6</span>&gt;(<span class="number">2</span>)
+<a href=#1796 id=1796 data-nosnippet>1796</a>            .expand([batch, tokens, mimo_rank, nheads, blocks, <span class="number">4</span>])
+<a href=#1797 id=1797 data-nosnippet>1797</a>    };
+<a href=#1798 id=1798 data-nosnippet>1798</a>
+<a href=#1799 id=1799 data-nosnippet>1799</a>    <span class="kw">let </span>(rotor_b, rotor_c) = <span class="kw">match </span>rotor_factors {
+<a href=#1800 id=1800 data-nosnippet>1800</a>        <span class="prelude-val">Some</span>((left, right)) =&gt; {
+<a href=#1801 id=1801 data-nosnippet>1801</a>            <span class="kw">let </span>r = spec.rotor_blocks;
+<a href=#1802 id=1802 data-nosnippet>1802</a>            <span class="kw">let </span>c_pair = (
+<a href=#1803 id=1803 data-nosnippet>1803</a>                over_mimo_q_read(left.clone(), r),
+<a href=#1804 id=1804 data-nosnippet>1804</a>                over_mimo_q_read(right.clone(), r),
+<a href=#1805 id=1805 data-nosnippet>1805</a>            );
+<a href=#1806 id=1806 data-nosnippet>1806</a>            <span class="kw">let </span>b_pair = (over_mimo_q(left, r), over_mimo_q(right, r));
+<a href=#1807 id=1807 data-nosnippet>1807</a>            (<span class="prelude-val">Some</span>(b_pair), <span class="prelude-val">Some</span>(c_pair))
+<a href=#1808 id=1808 data-nosnippet>1808</a>        }
+<a href=#1809 id=1809 data-nosnippet>1809</a>        <span class="prelude-val">None </span>=&gt; (<span class="prelude-val">None</span>, <span class="prelude-val">None</span>),
+<a href=#1810 id=1810 data-nosnippet>1810</a>    };
+<a href=#1811 id=1811 data-nosnippet>1811</a>    <span class="kw">let </span>(quat_b, quat_c) = <span class="kw">match </span>quat_conj_bshq4 {
+<a href=#1812 id=1812 data-nosnippet>1812</a>        <span class="prelude-val">Some</span>(conj) =&gt; {
+<a href=#1813 id=1813 data-nosnippet>1813</a>            <span class="kw">let </span>q = spec.quat_blocks;
+<a href=#1814 id=1814 data-nosnippet>1814</a>            <span class="kw">let </span>c_q = over_mimo_q_read(conj.clone(), q);
+<a href=#1815 id=1815 data-nosnippet>1815</a>            <span class="kw">let </span>b_q = over_mimo_q(conj, q);
+<a href=#1816 id=1816 data-nosnippet>1816</a>            (<span class="prelude-val">Some</span>(b_q), <span class="prelude-val">Some</span>(c_q))
+<a href=#1817 id=1817 data-nosnippet>1817</a>        }
+<a href=#1818 id=1818 data-nosnippet>1818</a>        <span class="prelude-val">None </span>=&gt; (<span class="prelude-val">None</span>, <span class="prelude-val">None</span>),
+<a href=#1819 id=1819 data-nosnippet>1819</a>    };
+<a href=#1820 id=1820 data-nosnippet>1820</a>
+<a href=#1821 id=1821 data-nosnippet>1821</a>    <span class="kw">let </span>b = apply_mixed_slices(b_bsmhr, rotor_b, quat_b, angles_b, spec, rotate_pairwise);
+<a href=#1822 id=1822 data-nosnippet>1822</a>    <span class="kw">let </span>c = apply_mixed_slices(c_btmhr, rotor_c, quat_c, angles_c, spec, rotate_pairwise);
+<a href=#1823 id=1823 data-nosnippet>1823</a>    (b, c, state)
+<a href=#1824 id=1824 data-nosnippet>1824</a>}
+<a href=#1825 id=1825 data-nosnippet>1825</a>
+<a href=#1826 id=1826 data-nosnippet>1826</a><span class="doccomment">/// Apply all active rotation algebras to contiguous slices of the `state_rank`
+<a href=#1827 id=1827 data-nosnippet>1827</a>/// axis (axis 4) in canonical order `[Rotor4D | Quaternion4D | Complex2D | Real1D]`.
+<a href=#1828 id=1828 data-nosnippet>1828</a>/// Skips every zero-width slice and avoids `narrow`/`cat` when a single kind
+<a href=#1829 id=1829 data-nosnippet>1829</a>/// fills the whole axis.
+<a href=#1830 id=1830 data-nosnippet>1830</a></span><span class="kw">fn </span>apply_mixed_slices(
+<a href=#1831 id=1831 data-nosnippet>1831</a>    v: Tensor&lt;<span class="number">5</span>&gt;,
+<a href=#1832 id=1832 data-nosnippet>1832</a>    rotor_lr: <span class="prelude-ty">Option</span>&lt;(Tensor&lt;<span class="number">6</span>&gt;, Tensor&lt;<span class="number">6</span>&gt;)&gt;,
+<a href=#1833 id=1833 data-nosnippet>1833</a>    quat_conj: <span class="prelude-ty">Option</span>&lt;Tensor&lt;<span class="number">6</span>&gt;&gt;,
+<a href=#1834 id=1834 data-nosnippet>1834</a>    angles: <span class="prelude-ty">Option</span>&lt;Tensor&lt;<span class="number">5</span>&gt;&gt;,
+<a href=#1835 id=1835 data-nosnippet>1835</a>    spec: RotationSpec,
+<a href=#1836 id=1836 data-nosnippet>1836</a>    rotate_pairwise: bool,
+<a href=#1837 id=1837 data-nosnippet>1837</a>) -&gt; Tensor&lt;<span class="number">5</span>&gt; {
+<a href=#1838 id=1838 data-nosnippet>1838</a>    <span class="kw">let </span>state_rank = v.dims()[<span class="number">4</span>];
+<a href=#1839 id=1839 data-nosnippet>1839</a>    <span class="kw">let </span><span class="kw-2">mut </span>parts: Vec&lt;Tensor&lt;<span class="number">5</span>&gt;&gt; = Vec::with_capacity(<span class="number">4</span>);
+<a href=#1840 id=1840 data-nosnippet>1840</a>    <span class="kw">let </span><span class="kw-2">mut </span>offset = <span class="number">0usize</span>;
+<a href=#1841 id=1841 data-nosnippet>1841</a>
+<a href=#1842 id=1842 data-nosnippet>1842</a>    <span class="kw">let </span>take_slice = |v: <span class="kw-2">&amp;</span>Tensor&lt;<span class="number">5</span>&gt;, offset: usize, width: usize| {
+<a href=#1843 id=1843 data-nosnippet>1843</a>        <span class="kw">if </span>offset == <span class="number">0 </span>&amp;&amp; width == state_rank {
+<a href=#1844 id=1844 data-nosnippet>1844</a>            v.clone()
+<a href=#1845 id=1845 data-nosnippet>1845</a>        } <span class="kw">else </span>{
+<a href=#1846 id=1846 data-nosnippet>1846</a>            v.clone().narrow(<span class="number">4</span>, offset, width)
+<a href=#1847 id=1847 data-nosnippet>1847</a>        }
+<a href=#1848 id=1848 data-nosnippet>1848</a>    };
+<a href=#1849 id=1849 data-nosnippet>1849</a>
+<a href=#1850 id=1850 data-nosnippet>1850</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>((ql, qr)) = rotor_lr {
+<a href=#1851 id=1851 data-nosnippet>1851</a>        <span class="kw">let </span>w = spec.rotor_dims();
+<a href=#1852 id=1852 data-nosnippet>1852</a>        <span class="kw">let </span>slice = take_slice(<span class="kw-2">&amp;</span>v, offset, w);
+<a href=#1853 id=1853 data-nosnippet>1853</a>        parts.push(rotate_state_rank_blocks_two_sided::&lt;<span class="number">5</span>, <span class="number">6</span>&gt;(slice, ql, qr));
+<a href=#1854 id=1854 data-nosnippet>1854</a>        offset += w;
+<a href=#1855 id=1855 data-nosnippet>1855</a>    }
+<a href=#1856 id=1856 data-nosnippet>1856</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(q) = quat_conj {
+<a href=#1857 id=1857 data-nosnippet>1857</a>        <span class="kw">let </span>w = spec.quat_dims();
+<a href=#1858 id=1858 data-nosnippet>1858</a>        <span class="kw">let </span>slice = take_slice(<span class="kw-2">&amp;</span>v, offset, w);
+<a href=#1859 id=1859 data-nosnippet>1859</a>        parts.push(rotate_state_rank_blocks::&lt;<span class="number">5</span>, <span class="number">6</span>&gt;(slice, q));
+<a href=#1860 id=1860 data-nosnippet>1860</a>        offset += w;
+<a href=#1861 id=1861 data-nosnippet>1861</a>    }
+<a href=#1862 id=1862 data-nosnippet>1862</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(ang) = angles {
+<a href=#1863 id=1863 data-nosnippet>1863</a>        <span class="kw">let </span>w = spec.complex_dims();
+<a href=#1864 id=1864 data-nosnippet>1864</a>        <span class="kw">let </span>slice = take_slice(<span class="kw-2">&amp;</span>v, offset, w);
+<a href=#1865 id=1865 data-nosnippet>1865</a>        parts.push(apply_rope_trick::&lt;<span class="number">5</span>&gt;(slice, ang, rotate_pairwise));
+<a href=#1866 id=1866 data-nosnippet>1866</a>        offset += w;
+<a href=#1867 id=1867 data-nosnippet>1867</a>    }
+<a href=#1868 id=1868 data-nosnippet>1868</a>    <span class="kw">if </span>spec.real_dims &gt; <span class="number">0 </span>{
+<a href=#1869 id=1869 data-nosnippet>1869</a>        parts.push(take_slice(<span class="kw-2">&amp;</span>v, offset, spec.real_dims));
 <a href=#1870 id=1870 data-nosnippet>1870</a>    }
-<a href=#1871 id=1871 data-nosnippet>1871</a>    <span class="kw">if </span>spec.real_dims &gt; <span class="number">0 </span>{
-<a href=#1872 id=1872 data-nosnippet>1872</a>        parts.push(take_slice(<span class="kw-2">&amp;</span>v, offset, spec.real_dims));
-<a href=#1873 id=1873 data-nosnippet>1873</a>    }
-<a href=#1874 id=1874 data-nosnippet>1874</a>
-<a href=#1875 id=1875 data-nosnippet>1875</a>    <span class="kw">if </span>parts.len() == <span class="number">1 </span>{
-<a href=#1876 id=1876 data-nosnippet>1876</a>        parts.pop().unwrap()
-<a href=#1877 id=1877 data-nosnippet>1877</a>    } <span class="kw">else </span>{
-<a href=#1878 id=1878 data-nosnippet>1878</a>        Tensor::cat(parts, <span class="number">4</span>)
-<a href=#1879 id=1879 data-nosnippet>1879</a>    }
-<a href=#1880 id=1880 data-nosnippet>1880</a>}
-<a href=#1881 id=1881 data-nosnippet>1881</a>
-<a href=#1882 id=1882 data-nosnippet>1882</a><span class="doccomment">/// The entry of `before` at the start of the segment of each position.
-<a href=#1883 id=1883 data-nosnippet>1883</a>/// `before` is `[batch, 1 + sequence, …]`: the carried value, then the value
-<a href=#1884 id=1884 data-nosnippet>1884</a>/// at each position. So index `s` holds the value just before position `s`.
-<a href=#1885 id=1885 data-nosnippet>1885</a>///
-<a href=#1886 id=1886 data-nosnippet>1886</a>/// `start_bs` is `-1` before the first reset of the row. Those positions read
-<a href=#1887 id=1887 data-nosnippet>1887</a>/// index 0 (the carried value), and the caller replaces them (see
-<a href=#1888 id=1888 data-nosnippet>1888</a>/// [`before_first_reset`]).
-<a href=#1889 id=1889 data-nosnippet>1889</a></span><span class="kw">fn </span>at_segment_start&lt;<span class="kw">const </span>D: usize&gt;(before: Tensor&lt;D&gt;, start_bs: <span class="kw-2">&amp;</span>Tensor&lt;<span class="number">2</span>, Int&gt;) -&gt; Tensor&lt;D&gt; {
-<a href=#1890 id=1890 data-nosnippet>1890</a>    <span class="kw">let </span><span class="kw-2">mut </span>dims = before.dims();
-<a href=#1891 id=1891 data-nosnippet>1891</a>    dims[<span class="number">1</span>] -= <span class="number">1</span>;
-<a href=#1892 id=1892 data-nosnippet>1892</a>    <span class="kw">let </span>idx = start_bs.clone().clamp_min(<span class="number">0</span>);
-<a href=#1893 id=1893 data-nosnippet>1893</a>    before.gather(<span class="number">1</span>, broadcast_rows(idx, dims))
-<a href=#1894 id=1894 data-nosnippet>1894</a>}
-<a href=#1895 id=1895 data-nosnippet>1895</a>
-<a href=#1896 id=1896 data-nosnippet>1896</a><span class="doccomment">/// `true` at the positions before the first reset of their row, broadcast to
-<a href=#1897 id=1897 data-nosnippet>1897</a>/// `dims` (`[batch, sequence, …]`).
-<a href=#1898 id=1898 data-nosnippet>1898</a></span><span class="kw">fn </span>before_first_reset&lt;<span class="kw">const </span>D: usize&gt;(start_bs: <span class="kw-2">&amp;</span>Tensor&lt;<span class="number">2</span>, Int&gt;, dims: [usize; D]) -&gt; Tensor&lt;D, Bool&gt; {
-<a href=#1899 id=1899 data-nosnippet>1899</a>    <span class="kw">let </span>[batch, sequence] = start_bs.dims();
-<a href=#1900 id=1900 data-nosnippet>1900</a>    <span class="kw">let </span><span class="kw-2">mut </span>shape = [<span class="number">1usize</span>; D];
-<a href=#1901 id=1901 data-nosnippet>1901</a>    shape[<span class="number">0</span>] = batch;
-<a href=#1902 id=1902 data-nosnippet>1902</a>    shape[<span class="number">1</span>] = sequence;
-<a href=#1903 id=1903 data-nosnippet>1903</a>    start_bs.clone().lower_elem(<span class="number">0</span>).reshape(shape).expand(dims)
-<a href=#1904 id=1904 data-nosnippet>1904</a>}
-<a href=#1905 id=1905 data-nosnippet>1905</a>
-<a href=#1906 id=1906 data-nosnippet>1906</a><span class="doccomment">/// A `[batch, sequence]` tensor broadcast to `dims` (`[batch, sequence, …]`).
-<a href=#1907 id=1907 data-nosnippet>1907</a></span><span class="kw">fn </span>broadcast_rows&lt;<span class="kw">const </span>D: usize&gt;(t_bs: Tensor&lt;<span class="number">2</span>, Int&gt;, dims: [usize; D]) -&gt; Tensor&lt;D, Int&gt; {
-<a href=#1908 id=1908 data-nosnippet>1908</a>    <span class="kw">let </span>[batch, sequence] = t_bs.dims();
-<a href=#1909 id=1909 data-nosnippet>1909</a>    <span class="kw">let </span><span class="kw-2">mut </span>shape = [<span class="number">1usize</span>; D];
-<a href=#1910 id=1910 data-nosnippet>1910</a>    shape[<span class="number">0</span>] = batch;
-<a href=#1911 id=1911 data-nosnippet>1911</a>    shape[<span class="number">1</span>] = sequence;
-<a href=#1912 id=1912 data-nosnippet>1912</a>    t_bs.reshape(shape).expand(dims)
-<a href=#1913 id=1913 data-nosnippet>1913</a>}
-<a href=#1914 id=1914 data-nosnippet>1914</a>
-<a href=#1915 id=1915 data-nosnippet>1915</a><span class="attr">#[cfg(all(test, feature = <span class="string">"_dev-test"</span>))]
-<a href=#1916 id=1916 data-nosnippet>1916</a></span><span class="kw">mod </span>tests;
+<a href=#1871 id=1871 data-nosnippet>1871</a>
+<a href=#1872 id=1872 data-nosnippet>1872</a>    <span class="kw">if </span>parts.len() == <span class="number">1 </span>{
+<a href=#1873 id=1873 data-nosnippet>1873</a>        parts.pop().unwrap()
+<a href=#1874 id=1874 data-nosnippet>1874</a>    } <span class="kw">else </span>{
+<a href=#1875 id=1875 data-nosnippet>1875</a>        Tensor::cat(parts, <span class="number">4</span>)
+<a href=#1876 id=1876 data-nosnippet>1876</a>    }
+<a href=#1877 id=1877 data-nosnippet>1877</a>}
+<a href=#1878 id=1878 data-nosnippet>1878</a>
+<a href=#1879 id=1879 data-nosnippet>1879</a><span class="doccomment">/// The entry of `before` at the start of the segment of each position.
+<a href=#1880 id=1880 data-nosnippet>1880</a>/// `before` is `[batch, 1 + sequence, …]`: the carried value, then the value
+<a href=#1881 id=1881 data-nosnippet>1881</a>/// at each position. So index `s` holds the value just before position `s`.
+<a href=#1882 id=1882 data-nosnippet>1882</a>///
+<a href=#1883 id=1883 data-nosnippet>1883</a>/// `start_bs` is `-1` before the first reset of the row. Those positions read
+<a href=#1884 id=1884 data-nosnippet>1884</a>/// index 0 (the carried value), and the caller replaces them (see
+<a href=#1885 id=1885 data-nosnippet>1885</a>/// [`before_first_reset`]).
+<a href=#1886 id=1886 data-nosnippet>1886</a></span><span class="kw">fn </span>at_segment_start&lt;<span class="kw">const </span>D: usize&gt;(before: Tensor&lt;D&gt;, start_bs: <span class="kw-2">&amp;</span>Tensor&lt;<span class="number">2</span>, Int&gt;) -&gt; Tensor&lt;D&gt; {
+<a href=#1887 id=1887 data-nosnippet>1887</a>    <span class="kw">let </span><span class="kw-2">mut </span>dims = before.dims();
+<a href=#1888 id=1888 data-nosnippet>1888</a>    dims[<span class="number">1</span>] -= <span class="number">1</span>;
+<a href=#1889 id=1889 data-nosnippet>1889</a>    <span class="kw">let </span>idx = start_bs.clone().clamp_min(<span class="number">0</span>);
+<a href=#1890 id=1890 data-nosnippet>1890</a>    before.gather(<span class="number">1</span>, broadcast_rows(idx, dims))
+<a href=#1891 id=1891 data-nosnippet>1891</a>}
+<a href=#1892 id=1892 data-nosnippet>1892</a>
+<a href=#1893 id=1893 data-nosnippet>1893</a><span class="doccomment">/// `true` at the positions before the first reset of their row, broadcast to
+<a href=#1894 id=1894 data-nosnippet>1894</a>/// `dims` (`[batch, sequence, …]`).
+<a href=#1895 id=1895 data-nosnippet>1895</a></span><span class="kw">fn </span>before_first_reset&lt;<span class="kw">const </span>D: usize&gt;(start_bs: <span class="kw-2">&amp;</span>Tensor&lt;<span class="number">2</span>, Int&gt;, dims: [usize; D]) -&gt; Tensor&lt;D, Bool&gt; {
+<a href=#1896 id=1896 data-nosnippet>1896</a>    <span class="kw">let </span>[batch, sequence] = start_bs.dims();
+<a href=#1897 id=1897 data-nosnippet>1897</a>    <span class="kw">let </span><span class="kw-2">mut </span>shape = [<span class="number">1usize</span>; D];
+<a href=#1898 id=1898 data-nosnippet>1898</a>    shape[<span class="number">0</span>] = batch;
+<a href=#1899 id=1899 data-nosnippet>1899</a>    shape[<span class="number">1</span>] = sequence;
+<a href=#1900 id=1900 data-nosnippet>1900</a>    start_bs.clone().lower_elem(<span class="number">0</span>).reshape(shape).expand(dims)
+<a href=#1901 id=1901 data-nosnippet>1901</a>}
+<a href=#1902 id=1902 data-nosnippet>1902</a>
+<a href=#1903 id=1903 data-nosnippet>1903</a><span class="doccomment">/// A `[batch, sequence]` tensor broadcast to `dims` (`[batch, sequence, …]`).
+<a href=#1904 id=1904 data-nosnippet>1904</a></span><span class="kw">fn </span>broadcast_rows&lt;<span class="kw">const </span>D: usize&gt;(t_bs: Tensor&lt;<span class="number">2</span>, Int&gt;, dims: [usize; D]) -&gt; Tensor&lt;D, Int&gt; {
+<a href=#1905 id=1905 data-nosnippet>1905</a>    <span class="kw">let </span>[batch, sequence] = t_bs.dims();
+<a href=#1906 id=1906 data-nosnippet>1906</a>    <span class="kw">let </span><span class="kw-2">mut </span>shape = [<span class="number">1usize</span>; D];
+<a href=#1907 id=1907 data-nosnippet>1907</a>    shape[<span class="number">0</span>] = batch;
+<a href=#1908 id=1908 data-nosnippet>1908</a>    shape[<span class="number">1</span>] = sequence;
+<a href=#1909 id=1909 data-nosnippet>1909</a>    t_bs.reshape(shape).expand(dims)
+<a href=#1910 id=1910 data-nosnippet>1910</a>}
+<a href=#1911 id=1911 data-nosnippet>1911</a>
+<a href=#1912 id=1912 data-nosnippet>1912</a><span class="attr">#[cfg(all(test, feature = <span class="string">"_dev-test"</span>))]
+<a href=#1913 id=1913 data-nosnippet>1913</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
