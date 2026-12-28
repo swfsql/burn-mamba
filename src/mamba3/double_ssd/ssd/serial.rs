@@ -296,15 +296,15 @@ pub fn k4_ssd_state_passing(
             .slice(s![.., i_chunk, .., .., ..]) // intra_chunk_state_b1hpr
             .squeeze_dim(1); // intra_state_bhpr
 
-        let decay_bhpr = da_chunk_end_bhn
+        let decay_bh = da_chunk_end_bhn
             .clone()
             .slice(s![.., .., i_chunk]) // da_chunk_end_bh1
-            .unsqueeze_dim::<4>(3) // da_chunk_end_bh
-            .exp()
-            .expand([batch, nheads, per_head_dim, state_rank]); // decay_bhpr
+            .squeeze_dim::<2>(2) // da_chunk_end_bh
+            .exp();
 
         // Recurrence of the plant: h[n] = decay * h[n-1] + s[n]
-        running_state_bhpr = decay_bhpr * running_state_bhpr + intra_state_bhpr;
+        let decayed_state_bhpr: Tensor<4> = einsum!("bh,bhpr->bhpr", decay_bh, running_state_bhpr);
+        running_state_bhpr = decayed_state_bhpr + intra_state_bhpr;
         chunk_input_state_vec_bhpr.push(running_state_bhpr.clone());
     }
 
