@@ -344,8 +344,7 @@ mod step {
 
     impl Mamba3 {
         /// State→output contraction:
-        /// `out[b, m, h, p] = Σᵣ C[b, m, h, r] · state[b, h, p, r]`
-        /// (`einsum('bhpr,bmhr->bmhp', state, C)`).
+        /// `out[b, m, h, p] = Σᵣ C[b, m, h, r] · state[b, h, p, r]`.
         ///
         /// At `mimo_rank == 1` the output axis of the GEMM is 1, so the matmul
         /// is a matrix–vector product. [`step_readout_siso`](Mamba3::step_readout_siso)
@@ -368,6 +367,10 @@ mod step {
 
         /// SISO (`mimo_rank == 1`) state→output contraction: broadcast `C` over
         /// `per_head_dim` and reduce `state_rank`.
+        ///
+        /// Do not write this as `einsum!`: it changes the contraction into a
+        /// `matmul` with an output axis of size 1, and this twin exists to
+        /// prevent that `matmul`.
         pub(crate) fn step_readout_siso(state_bhpr: Tensor<4>, c_bmhr: Tensor<4>) -> Tensor<4> {
             let c_bh1r: Tensor<4> = c_bmhr.squeeze_dim::<3>(1).unsqueeze_dim(2);
             let out_bhp1: Tensor<4> = (state_bhpr * c_bh1r).sum_dim(3);
@@ -376,9 +379,7 @@ mod step {
 
         /// General MIMO state→output contraction: one matmul over `state_rank`.
         pub(crate) fn step_readout_mimo(state_bhpr: Tensor<4>, c_bmhr: Tensor<4>) -> Tensor<4> {
-            let c_bhrm = c_bmhr.permute([0, 2, 3, 1]);
-            let out_bhpm = state_bhpr.matmul(c_bhrm);
-            out_bhpm.permute([0, 3, 1, 2])
+            einsum!("bhpr,bmhr->bmhp", state_bhpr, c_bmhr)
         }
 
         /// Process a **single token** with the pure recurrent form (the
@@ -470,26 +471,26 @@ mod step {
             // where that product is empty). `α_total` is the whole transition
             // of the token, the one factor on the carried state.
             let w_buh = helpers::tail_decay(da_buh.clone(), u);
-            let alpha_total_bh11 = da_buh
-                .clone()
-                .sum_dim(1)
-                .squeeze_dim::<2>(1)
-                .exp()
-                .unsqueeze_dims::<4>(&[2, 3]);
+            let alpha_total_bh: Tensor<2> = da_buh.clone().sum_dim(1).squeeze_dim(1).exp();
 
             // One side of the recurrence, transported and fused:
             //
             //   write[b, h, p, r] = Σ_{j,m} massⱼ·wⱼ · v[j, m, h, p] · K[j, m, h, r]
             //
-            // that is `einsum('bfhp,bfhr->bhpr', mass·w·v, K)` over the fused
-            // `f = u · mimo_rank` axis: one matmul, for any `u`.
+            // The sum is one [`helpers::mimo_outer_sum`] over the fused
+            // `u · mimo_rank` axis: one matmul, for any `u`. A direct
+            // `einsum!` would skip the SISO twin of the helper at
+            // `u · mimo_rank = 1`.
             let write = |mass_buh: Tensor<3>, x_buhp: Tensor<4>, k_bumhr: Tensor<5>| {
                 let mass_buh = match &w_buh {
                     Some(w_buh) => mass_buh * w_buh.clone(),
                     None => mass_buh,
                 };
-                let v_bumhp = helpers::build_v_with_mimo::<4, 5>(x_buhp, mimo_x_hmp.as_ref())
-                    * mass_buh.unsqueeze_dims::<5>(&[2, 4]);
+                let v_bumhp: Tensor<5> = einsum!(
+                    "bumhp,buh->bumhp",
+                    helpers::build_v_with_mimo::<4, 5>(x_buhp, mimo_x_hmp.as_ref()),
+                    mass_buh
+                );
                 san(&v_bumhp);
                 let write_bhpr = helpers::mimo_outer_sum(
                     v_bumhp.reshape([batch, u * mimo_rank, nheads, per_head_dim]),
@@ -525,7 +526,7 @@ mod step {
             };
 
             // ── State update ──────────────────────────────────────────────────
-            let state_bhpr = alpha_total_bh11 * cache.ssm_bhpr.clone()
+            let state_bhpr = einsum!("bh,bhpr->bhpr", alpha_total_bh, cache.ssm_bhpr.clone())
                 + write(gamma_buh, x_buhp.clone(), b_bumhr.clone());
             let state_bhpr = [
                 nu_buh.map(|nu_buh| tap_write(nu_buh, lag)),
