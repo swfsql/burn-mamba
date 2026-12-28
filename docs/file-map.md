@@ -55,10 +55,10 @@ src/
    ├─ block.rs           `MambaBlock`, `MambaCache`, the network aliases
    ├─ adapters.rs        `impl Block`/`CausalBlock`/`BlockConfig` of each family
    ├─ config.rs          `MambaBlockConfig`, the `{ shape, block }` configs
-   ├─ hybrid.rs          the hybrid stack aliases (`MambaHybridBlock`, …) and the `{ shape, blocks }` configs
+   ├─ hybrid.rs          the hybrid stack aliases (`MambaHybridBlock`, …), the `{ shape, blocks }` configs and the hybrid H-Net config
    ├─ cache_traversal.rs  the cache traversal (`CacheTensors`) of each family: the one list of the tensors (backend hop, captured steps)
    └─ tests/             the block contracts on each block setting, bidirectional setting and hybrid setting (`block_contract.rs`), the tests that only Mamba needs
-      ├─ hybrid.rs       a whole hybrid network: the caches, forward/step parity, the config, the paths, the Muon plan, the refusals
+      ├─ hybrid.rs       a whole hybrid network and a whole hybrid H-Net: the caches, forward/step parity, the config, the paths, the Muon plan, the refusals
       └─ spec.rs         the block spec of each family: a read on a stored tiled block, the full check of `in_proj`
 build.rs                 the `cube_backend` cfg (the cubecl `backend-*` features)
 benches/layer.rs         single-block benches, run by `bench.sh`/`kernels.sh`

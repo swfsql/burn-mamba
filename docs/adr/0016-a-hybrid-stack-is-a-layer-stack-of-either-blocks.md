@@ -47,5 +47,10 @@ reads the half of its variant.
   the default rescale does not reach the output projection of softmax
   attention, but the rescale depth counts its branch. A stack of softmax
   attention alone has the same gap. A later ticket decides the fix.
-- The H-Net takes one block config for each stage. A hybrid stage is later
-  work.
+- An H-Net can also hold hybrid stacks. `MambaHybridHNetVocabNetConfig` holds
+  one list of block configs for each stack: the encoder and the decoder of
+  each stage (an `HNetStageBlocks` of burn-stack), and the main stack. Each
+  list follows the rule of `blocks`. The options of the hybrid H-Net are the
+  pair `(MambaHybridOptions, MambaHybridOptions)`: the stacks of the stages,
+  then the main stack. `MambaHNetVocabNetConfig` keeps one block config for
+  each stage.

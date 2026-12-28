@@ -22,7 +22,9 @@
 //! an [`EitherBlock`](burn_stack::modules::EitherBlock) over a [`MambaBlock`]
 //! and a causal softmax attention block. The `hybrid` module holds its type
 //! aliases and its `{ shape, blocks }` configs
-//! (`docs/adr/0016-a-hybrid-stack-is-a-layer-stack-of-either-blocks.md`).
+//! (`docs/adr/0016-a-hybrid-stack-is-a-layer-stack-of-either-blocks.md`). It
+//! also holds the hybrid H-Net `MambaHybridHNetVocabNet`, whose config has
+//! one list of block configs for each stack.
 //!
 //! This is also where the three families meet the generic stack: the
 //! `impl Block for Mamba{1,2,3}`, `impl CausalBlock for Mamba{1,2,3}` and
@@ -79,7 +81,7 @@ pub mod cache_traversal;
 #[cfg(any(feature = "mamba1", feature = "mamba2", feature = "mamba3"))]
 pub mod config;
 /// The hybrid stacks of Mamba layers and softmax attention layers: the type
-/// aliases and the `{ shape, blocks }` configs.
+/// aliases, the `{ shape, blocks }` configs and the hybrid H-Net.
 #[cfg(all(feature = "softmax-attention", any(feature = "mamba1", feature = "mamba2", feature = "mamba3")))]
 pub mod hybrid;
 
@@ -94,8 +96,9 @@ pub use config::{
 };
 #[cfg(all(feature = "softmax-attention", any(feature = "mamba1", feature = "mamba2", feature = "mamba3")))]
 pub use hybrid::{
-    MambaHybridBlock, MambaHybridBlockConfig, MambaHybridCache, MambaHybridLatentNet,
-    MambaHybridLatentNetConfig, MambaHybridOptions, MambaHybridVocabNet, MambaHybridVocabNetConfig,
+    MambaHybridBlock, MambaHybridBlockConfig, MambaHybridCache, MambaHybridHNetVocabNet,
+    MambaHybridHNetVocabNetConfig, MambaHybridLatentNet, MambaHybridLatentNetConfig, MambaHybridOptions,
+    MambaHybridVocabNet, MambaHybridVocabNetConfig,
 };
 
 #[cfg(all(test, feature = "_dev-test"))]

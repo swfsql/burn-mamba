@@ -9,7 +9,8 @@
 //! - `block.rs`: the family enum [`MambaBlock`](crate::family::MambaBlock),
 //! - `config.rs`: the `{ shape, block }` configs,
 //! - `hybrid.rs`: a whole hybrid network of Mamba-3 layers and causal softmax
-//!   attention layers, and its `{ shape, blocks }` config,
+//!   attention layers, and its `{ shape, blocks }` config. Also a whole hybrid
+//!   H-Net and its config,
 //! - `initial_state.rs`: a learnable initial state in the cache or in the
 //!   origin of a call, on each SSD path,
 //! - `reset_align.rs`: the reset alignment of each family,
@@ -66,10 +67,18 @@ fn m2() -> Mamba2Config {
     m2_of_width(D_MODEL)
 }
 
-/// The base setting of Mamba-3, without its scan options.
+/// The base setting of Mamba-3, at the width [`D_MODEL`], without its scan
+/// options.
 #[cfg(feature = "mamba3")]
 fn m3() -> Mamba3Config {
-    Mamba3Config::new(D_MODEL)
+    m3_of_width(D_MODEL)
+}
+
+/// The base setting of Mamba-3, at the width `d_model`, without its scan
+/// options.
+#[cfg(feature = "mamba3")]
+fn m3_of_width(d_model: usize) -> Mamba3Config {
+    Mamba3Config::new(d_model)
         .with_expand(2)
         .with_per_head_dim(4)
         .with_state_rank(8)
