@@ -2,7 +2,7 @@
 
 Repo: burn-mamba
 
-Status: needs-info
+Status: resolved
 
 Spec: `../spec.md`
 
@@ -114,32 +114,40 @@ the first mention).
 
 ## Comments
 
-### Open: the probe of the champion
+### Probe result: the champion
 
-The probe did not run. The champion run directory
-`examples/hnet-stories/tmp/1m-b/runs/s2-n32-a003-mlp-s1enc2-dec2-9600-d/`
-holds `model_config.json`, `training_config.json` and `cprobe.txt`, but no
-`model.bpk`. No `*.bpk` file is under `tmp/1m-b/runs/`. The repo and `/tmp`
-hold no checkpoint of a `hnet-stories` run. The run directories have a
-modification time of 2026-12-28 07:40, the day of this ticket.
+The champion is `s2-n32-a003-mlp-s1enc2-dec2-9600-d`. Every new entity spans
+3 Stage-1 chunks at mention 1, so no story needs a change.
 
-So the
-`s0_splits` and `s1_splits` of the mentions are not known. The goal "each
-entity spans at least 3 Stage-1 chunks at mention 1" is not checked.
+| story | entity | `s0_splits` | `s1_splits` |
+|---|---|---|---|
+| `ts_multiword_place` | `New Borvexila Bay` | 5 at each of 6 mentions | 2 at each of 6 mentions |
+| `ts_multiword_title` | `Captain Zorbly Vantrell` | 5 at each of 6 mentions | 2 at each of 6 mentions |
+| `ts_multiword_thing` | `the Glimmerfen Moon Lantern` | 7 at each of 6 mentions | 2 at each of 6 mentions |
 
-To close this ticket:
+- **Stage 1 cuts at each word start.** The entity keeps 3 Stage-1 chunks
+  (one for each capitalized word) at every mention, so the champion does not
+  merge a repeated multi-word entity at Stage 1. In `thing`, the article
+  `the` shares the chunk of the word before it.
+- **The single-word baseline is unchanged.** The 7 `per occurrence:` lines
+  of the old stories are the same as the first 7 lines of the old
+  `cprobe.txt` of the run. The other 5 lines of that file come from the
+  validation stories, which `--chunk-probe-valid 0` skips.
 
-1. Put the `model.bpk` of the champion back in its run directory.
-2. Build a binary at `6d60e5c9f` (`tmp/1m-b/build.sh`), or run
-   `cargo run --release --example hnet-stories --` at that commit. Ticket 04
-   changes the record paths, so a binary after ticket 04 cannot load the
-   checkpoint.
-3. Copy the 3 files into a new directory under `tmp/hybrid-hnet/`, and run
-   `BURN_DEVICE=flex … -a <dir> -- --chunk-probe --chunk-probe-valid 0`.
-   Write the output to `tmp/hybrid-hnet/cprobe-champion-9600.txt`, with a
-   sibling `.discard` tag.
-4. Read the `per occurrence:` line of each `ts_multiword_*` story. If an
-   entity has `s1_splits` below 2 at mention 1, change it and probe again.
+How the probe ran:
+
+1. The `.bpk` files of the run had been deleted to free disk space.
+   `kaggle/kpull.sh` downloaded them again from the last output of
+   `hnet-1m-b-runner` (8 runs of the 2026-12-18 batch). Their
+   `model_config.json` and `progress.json` are the same as the local copies.
+2. A binary at `6d60e5c9f` cannot load the champion. Its `model_config.json`
+   holds `"rotation": "Quaternion4D"`, and the Mamba-3 rotation config now
+   takes `Proportions` or `Blocks`. So the probe ran on the build commit of
+   the champion (`c083c3501`, v0.94.0) with the `inference.rs` of
+   `6d60e5c9f`. That file does not change between `c083c3501` and the base
+   of this ticket, so the probe code is the code of this ticket.
+3. `BURN_DEVICE=flex … -a <dir> -- --chunk-probe --chunk-probe-valid 0`. The
+   output is in `tmp/hybrid-hnet/cprobe-champion-9600.txt`.
 
 ### Test result
 
