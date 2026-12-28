@@ -2,7 +2,7 @@
 
 Repo: burn-mamba
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: 02-mamba-hybrid-hnet-config.md, 03-multiword-chunk-probe.md
 
@@ -174,3 +174,137 @@ These rules come from `../burn-stack/docs/burn/config-semantics.md`.
   VRAM, CUDA features, the flex device for accounting).
 
 ## Comments
+
+### Commits
+
+- `7e02bf642` "hnet-stories: train, sample and probe the hybrid H-Net".
+- `a0bdb6686` "hnet-stories: apply the code-review fixes of the hybrid H-Net".
+
+### Test result
+
+- `cargo test --example hnet-stories -j 1 -- --test-threads=1`: 23 passed (17
+  before the ticket). The 6 new tests:
+  - `a_hybrid_config_trains_from_fresh_caches_as_on_the_general_path`,
+  - `a_story_in_two_windows_gives_the_logits_of_one_window`,
+  - `the_training_capacity_check_names_the_layer_and_attn_capacity_lifts_it`,
+  - `attn_capacity_reaches_the_fresh_caches_after_a_load`,
+  - `each_attention_layer_takes_the_learning_rate_of_its_stack`,
+  - `the_fresh_options_take_the_fast_path_in_both_halves`.
+- The two default tests pass with the new type: 984,479 and 998,776
+  parameters, the same layer counts, and each block a Mamba-3 block in the
+  `Left` variant.
+- `./scripts/check.sh`: exit 0, at each commit. It runs the two full suites:
+  - `cargo test --lib -- --test-threads=1`: 410 passed, 0 failed, 3 ignored.
+  - `cargo test --examples -j 1 -- --test-threads=1`: 79 passed, 0 failed, 2
+    ignored (73 and 2 before the ticket).
+- Each comparison passes at `dtype_tol(1e-4)`.
+- No flex smoke run. The user runs each training, smoke and screen on Colab,
+  so this host ran none.
+- No champion checkpoint loads here: the `.bpk` files of `tmp/1m-b/` are gone
+  (see ticket 03). `attn_capacity_reaches_the_fresh_caches_after_a_load` loads
+  the record of a small hybrid network in memory, with the same `load_record`
+  call as `load_model`. A load of a real run under the new binary is still
+  open.
+
+Each new test passed at its first run. The mutation runs below check each of
+them.
+
+### Mutation result
+
+Each break was undone after its run.
+
+- **M1. `check_attention_capacity` never panics.**
+  `the_training_capacity_check_names_the_layer_and_attn_capacity_lifts_it`
+  fails.
+- **M2. `set_attention_capacity` sets `c` and not `L`.**
+  `attn_capacity_reaches_the_fresh_caches_after_a_load` and the capacity test
+  fail.
+- **M3. `set_attention_capacity` skips the main stack.** The same two tests
+  fail.
+- **M4. The carried-caches arm takes the fast path.**
+  `a_story_in_two_windows_gives_the_logits_of_one_window` fails (a relative
+  difference of 0.46).
+- **M5. The fresh arm calls `forward` with no start embeddings.**
+  `a_hybrid_config_trains_from_fresh_caches_as_on_the_general_path` fails.
+- **M6. The fresh arm takes the general path (`hnet_options`).** No test
+  fails. From fresh caches, the two paths give the same values, so no test of
+  the outputs can find this break. M10 tests `fresh_options` itself.
+- **M7. The training check ignores `run_len`.** The capacity test fails.
+- **M8. `attention_positions` does not round up to `chunk_multiple`.** The
+  capacity test fails.
+- **M9. The scope of stage 1 in `learning_rates` holds only the encoder.**
+  `each_attention_layer_takes_the_learning_rate_of_its_stack` fails.
+- **M10. `fresh_options` takes the fast path in the stage half only.**
+  `the_fresh_options_take_the_fast_path_in_both_halves` fails.
+
+### Decisions
+
+- **The check reads the network, not the config.** `check_attention_capacity`
+  reads `c` and `L` from the spec of each attention block, after the build and
+  the load. So it checks the values that the run uses, and it names the real
+  layer of each stack.
+- **Carried caches.** With no bucketing and `run_len > 1`, the KV cache holds
+  the pairs of each window of a story. So the training check asks
+  `c ≥ n_start + run_len · seq_len` (rounded up), and `L` covers one window.
+  The ticket asked for one window only. The default `run_len` is `usize::MAX`,
+  so a run with no bucketing and attention must set `--run-len`. The message
+  names `--run-len` and `--seq-len`.
+- **Training samples.** The training check also covers `sample_chars`. A
+  sample steps each character, and the KV cache holds each pair.
+- **`--attn-capacity` acts on one run.** `main.rs` applies it after the save of
+  `model_config.json`, and before each build and load. So an evaluation with a
+  large value does not change the config of a later training resume. The cost:
+  a training run that needs the flag needs it again at each resume.
+- **The chunk probe also checks** its longest input (the built-in texts, and
+  `MAX_VALID_PROBE_CHARS` when it reads validation stories).
+- `--long-stories` reads the validation split once more for its check
+  (`common::long_stories::longest_input`). A config with no attention layer
+  skips that read.
+- `Settings::hnet_options` holds the options of a forward from carried caches
+  (the general path). `Settings::fresh_options` gives the fast path. The name
+  is the one of the ticket.
+- The LR groups match a path that contains the prefix of a stack. An attention
+  path is `hnet.stages.{s}.….block.Right.…`, so it takes the rate of its
+  stack. The LR test checks each parameter.
+- The README section names the JSON of a block (`{"Left": {"Mamba3": …}}`,
+  `{"Right": {"attention": …, "sliding_window": null}}`) and of a custom
+  schedule (`[7, {"Custom": [..]}]`). `tmp/hybrid-hnet/t04-hybrid-json.txt`
+  holds the JSON of the small hybrid config of the tests.
+
+### Review result
+
+`/mattpocock-skills:code-review` of the commits since `4793d0e34`. The two
+agents ran one after the other. The Spec agent found no missing requirement in
+the code.
+
+Standards, fixed:
+
+- `GLOSSARY.md` avoids "capacity" alone. Three docs say "attention capacity".
+- The README gives the rounded length of both defaults (4192 for the 2-stage
+  config, 4224 for the 1-stage config), and the repo path of `build.sh`.
+- `check_sequence_capacity` holds the length check of one sequence. The four
+  evaluations call it.
+- `HNetStoriesConfig::blocks` walks the block configs, and `Settings::new`
+  uses it.
+- `the_fresh_options_take_the_fast_path_in_both_halves` compares the chunk
+  lengths, not `Debug` strings.
+- `chunk_probe` names its lengths (`longest_built_in`, `longest_valid`), and
+  `tests.rs` has one `use` line for `crate::dataset`.
+
+Standards, not changed:
+
+- The README paragraph on the format change stays. The ticket asks the README
+  to state it, with the reason.
+- `hnet_options` keeps the name of the ticket.
+- The tests count the attention layers and the Left blocks with their own
+  code. A test does not use the walk that it checks.
+
+Spec, fixed:
+
+- The training message names `--run-len` and `--seq-len`. With the default
+  `run_len = usize::MAX`, the needed value is too large to give.
+- The Comments of this file.
+
+Spec, not changed:
+
+- The chunk-probe check and `longest_input` stay (see **Decisions**).
