@@ -16,6 +16,8 @@
 //!    - It is stock at `κ = 0` / `e = 0`, with live gradients into the join
 //!      (the out-norm on or off). Its gradients are finite when the `Δ` of a
 //!      head vanishes.
+//!    - The `D` port of the register adds `c·e` to each mimo rank, against a
+//!      host reference.
 //!    - `forward` ≡ `step` ≡ the other pathway ≡ a split prefill ≡ the other
 //!      SSD path, on outputs, every cache field and gradients. This holds
 //!      across the lattice that the two systems have to commute with (tap
@@ -786,6 +788,65 @@ fn zero_kappa_and_zero_readout_are_the_stock_block() {
         let (b, _) = stock.step(x0, None);
         assert!(max_abs_diff(a, b) <= tol, "{label}: step output");
     }
+}
+
+/// The `D` port of the tropical register adds `c[b, t, h] · e[h, p]` to each
+/// mimo rank of the readout. The values are set by hand, and a host loop gives
+/// the reference.
+#[test]
+fn tropical_readout_adds_c_times_e_to_each_rank() {
+    let device = test_device();
+    let case = Case {
+        gain: Gain::Projected,
+        tropical: Tropical::MaxPlus,
+        tap_pattern: TapPattern::None,
+        u: 1,
+        rotation: RotationKind::Real1D,
+        mimo: 2,
+        norm: false,
+    };
+    let mut model = case.config().init(&device);
+    let (nheads, per_head_dim) = (model.nheads(), model.per_head_dim());
+    let (batch, tokens, mimo_rank) = (2, 3, 2);
+    let index_btmhp = |b: usize, t: usize, m: usize, h: usize, p: usize| {
+        (((b * tokens + t) * mimo_rank + m) * nheads + h) * per_head_dim + p
+    };
+
+    // Each value is a multiple of 1/8, so f16 stores it exactly.
+    let y_host: Vec<f32> = (0..batch * tokens * mimo_rank * nheads * per_head_dim)
+        .map(|i| (i % 9) as f32 * 0.25 - 1.0)
+        .collect();
+    let c_host: Vec<f32> = (0..batch * tokens * nheads).map(|i| (i % 5) as f32 * 0.5 - 1.0).collect();
+    let e_host: Vec<f32> = (0..nheads * per_head_dim).map(|i| (i % 7) as f32 * 0.125 - 0.375).collect();
+    let y_btmhp = Tensor::<1>::from_floats(y_host.as_slice(), &device).reshape([
+        batch,
+        tokens,
+        mimo_rank,
+        nheads,
+        per_head_dim,
+    ]);
+    let c_bth = Tensor::<1>::from_floats(c_host.as_slice(), &device).reshape([batch, tokens, nheads]);
+    let e_hp = Tensor::<1>::from_floats(e_host.as_slice(), &device).reshape([nheads, per_head_dim]);
+    model.tropical_readout_hp = Some(Param::from_tensor(e_hp));
+
+    let got = floats(model.positive_read(y_btmhp, None, Some(c_bth)));
+    let mut worst = 0.0f64;
+    for b in 0..batch {
+        for t in 0..tokens {
+            for m in 0..mimo_rank {
+                for h in 0..nheads {
+                    for p in 0..per_head_dim {
+                        let i = index_btmhp(b, t, m, h, p);
+                        let c = f64::from(c_host[(b * tokens + t) * nheads + h]);
+                        let e = f64::from(e_host[h * per_head_dim + p]);
+                        let want = f64::from(y_host[i]) + c * e;
+                        worst = worst.max((f64::from(got[i]) - want).abs());
+                    }
+                }
+            }
+        }
+    }
+    assert!(worst <= f64::from(dtype_tol(1e-5)), "y + c·e differs by {worst}");
 }
 
 /// The join is learnable from stock's side: at the init (`κ` small, `ω = 0`,
