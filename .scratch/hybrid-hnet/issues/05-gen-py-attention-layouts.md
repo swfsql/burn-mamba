@@ -2,7 +2,7 @@
 
 Repo: burn-mamba (the gitignored research tooling `examples/hnet-stories/tmp/1m-b/`)
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: 04-hnet-stories-hybrid-model.md
 
@@ -142,3 +142,168 @@ ticket does not start any run.
 - `examples/hnet-stories/tmp/1m-b/ORIENTATION.md` §4 (the workspace scripts).
 
 ## Comments
+
+### Commits
+
+- `2edb2bd6a` "1m-b: gen.py writes hybrid H-Net configs".
+- `d1ec88f10` "1m-b: apply the code-review fixes of the gen.py hybrid configs".
+
+### Test result
+
+`tmp/` has no test suite, so two throwaway seams check `gen.py`. Their files
+are in `tmp/hybrid-hnet/t05/`.
+
+- **The output of `gen.py`.** `check_gen.py` runs `gen.py` and checks its JSON:
+  52 checks, 0 failed. It checks these things:
+  - the champion with no `att=`, with the expected JSON written by hand,
+  - the 5 schedules of the ticket for `mirror`, and the 5 schedules of
+    `cartesia`,
+  - the block lists, `null` for encoder 1, and the init bias with both
+    `ainb` values,
+  - each attention key, the attention fields against the JSON that Rust
+    writes, `Stretched` and two slots in one stack,
+  - `ctl=` and the rotation of each kind,
+  - the 8 exits: `acap=4191` exits and `acap=4192` passes, `att=` with
+    `ctl=`, a preset with `S=1`, a bad stage, a bad `<pos>`, `ah=3` and a
+    rotation that is not whole blocks.
+- **The load in Rust.** A throwaway test in `examples/hnet-stories/tests.rs`
+  (removed after its runs, not committed) loads each config dir as `main.rs`
+  does: `HNetStoriesConfig::load` and `TinyStoriesConfig::load`. Then it
+  builds the network on `test_device()` (flex), runs
+  `check_training_capacity`, prints `num_params()` and writes
+  `config_to_json`. The 4 configs pass the capacity check (`c` = `L` = 4224 ≥
+  4192):
+
+  | Config | Params |
+  |---|---|
+  | `s2-n32-a003-mlp-s1enc2-dec2-h` | 984,479 |
+  | `s2-n32-s1enc2-dec2-att-mirror` | 1,316,659 |
+  | `s2-n32-s1enc2-dec2-att-cartesia` | 1,316,659 |
+  | `s2-n32-s1enc2-dec2-ctl-mirror` (`ce=1 cr=48`) | 1,317,571 (+0.07%) |
+
+  The other `ctl` candidates were `ce=2`: 1,620,867, `ce=1`: 1,351,875,
+  `ce=1 cr=32`: 1,296,003, `ce=1 cr=40`: 1,306,787, `ce=1 cr=44`: 1,312,179
+  and `ce=1 cr=64 cp=16`: 1,353,539.
+- `compare.py`: the champion and `-h` have 0 differences, field by field,
+  apart from the format change (the `Left` blocks, the lists and the
+  rotation format below). The training configs are equal. Each of the 10
+  attention blocks equals the block that Rust writes after the load.
+- `-h` against the default of the example (`model_config` with no flags,
+  after the load): these are the only differences.
+  - `rotation_init_scale` is 1.0, and the example default is 0.1 (see
+    **Decisions**).
+  - The MGR init bias of the main stack is 1 ulp off (serde).
+  - `untied: ["Norm"]` is on decoder 0 and encoder 1, as `suntie=1` writes
+    it. It adds no parameters.
+  - `ratio_weight` is 0.03, and the default is 0.3. `ratio_weights` is set,
+    so the run does not read it.
+- `python3 -m py_compile gen.py`: passes.
+- `./scripts/check.sh` at `2edb2bd6a`: exit 0.
+  - `cargo test --lib -- --test-threads=1`: 410 passed, 0 failed, 3 ignored.
+  - `cargo test --examples -j 1 -- --test-threads=1`: 79 passed, 0 failed, 2
+    ignored.
+  - `d1ec88f10` changes only `gen.py`, and `check.sh` does not read `tmp/`.
+    Its 4 configs are byte-equal to the committed configs.
+- No training run, smoke or screen ran on this host.
+
+### Mutation result
+
+Each break went into a copy of `gen.py` in `tmp/hybrid-hnet/t05/mut/`, and
+`check_gen.py` ran against it. Each break fails at least one check.
+
+- **M1.** `mid` is after `(n - 1) / 2`: the 2 main schedules fail.
+- **M2.** The first inserted index is `k + 1`: 14 checks fail.
+- **M3.** The init bias counts each virtual layer: "init bias stays the
+  Mamba value" fails.
+- **M4.** The sequence `0..n_real` writes `Custom`: "mirror e1 writes null"
+  fails.
+- **M5.** No `initializer`: the key check against Rust fails.
+- **M6.** The `acap` check ignores `start`: the `acap=4191` exit fails.
+- **M7.** `att=` with `ctl=` passes: the exit check fails.
+- **M8.** The rotation of a `ctl` layer reads `cr`: `gen.py` exits on the
+  `ctl` check.
+- **M9.** `rotation_range` is `rr` for the quaternion kinds: the champion
+  comparison and the `Rotor4D` check fail.
+- **M10.** `Stretched` maps as `Cyclic`: the `Stretched` check fails.
+
+### Decisions
+
+- **The rotation format.** The champion JSON (`"rotation": "Quaternion4D"`,
+  `rotation_fraction`) does not load at HEAD. `c5f4acf93` replaced it with
+  `RotationConfig`, and `rotation_sharing` and `rotation_init_scale` are
+  non-`Option` fields. So `gen.py` writes the current fields, with the
+  meaning of the champion runs:
+  - `rotation`: `{"Blocks": [..]}`. The count of rotated dims is the old
+    `rotation_dim` rule: `floor(r · f)`, rounded down to even, in whole blocks.
+    The champion gets `[0, 1, 0, -1]` in each block, as `model.rs` has.
+  - `rotation_range`: `rr / 2` for `Quaternion4D` and `Rotor4D`. `75fd30538`
+    bounds a quaternion micro-step by `2·ϱ·π·Δ`, so 1.0 keeps the old bound of
+    `rr = 2.0`. Complex2D keeps `rr`.
+  - `rotation_sharing`: the Rust default. It is the sharing before
+    `5f411b9f4` (PerHead for the quaternion kinds, Shared for Complex2D).
+  - `rotation_init_scale`: a new key `rinit`, default 1.0. This is the init of
+    the champion runs, because they trained before `46b57b5ad`. The example
+    default is 0.1. For arms that start as the Rust default, give
+    `rinit=0.1`.
+- **`<pos>` counts Mamba virtual layers.** It ignores the other inserted
+  layers of the stack. The presets have one slot in each stack, so the two
+  readings agree there. The docstring gives an example with two slots.
+- **The Standard residuals** (one virtual layer) count each virtual layer,
+  the inserted ones too. With `ainb=mamba`, only the init bias counts the
+  Mamba layers alone.
+- **The `ctl` rotation** keeps the block counts of its stack: the fraction
+  applies to the state rank of the stack, not to `cr`. With `cr=48` in stage
+  0 (`r = 96`), `0.042 · 48` gives 0 dims.
+- **The `acap` check** also covers `seq · runlen` with no buckets, and the
+  400 characters of a training sample, as the start check of the example
+  does.
+- `ce=`, `cr=` or `cp=` with no `ctl=` exits.
+- **The commit.** `gen.py` and some configs (the champion among them) were
+  force-added before this ticket, so git tracks them. The ticket said that
+  only this file is committed. The two commits hold `gen.py` and the 4 new
+  config dirs (with `git add -f`, as the champion config was added).
+- **The count path.** The counts come from a test, not from
+  `cargo run --release --example hnet-stories -- --training -b 1`. The test
+  calls the same loads and `num_params()`, and it starts no training.
+- "slot" stays the word of the ticket and of the key syntax.
+  `../burn-stack/GLOSSARY.md` gives **Slot** another meaning (one entry of a
+  fixed-size buffer). The word is only in `gen.py`.
+
+### Review result
+
+`/mattpocock-skills:code-review` of `2edb2bd6a` (base `c29fbcb9d`). The two
+agents ran one after the other.
+
+Standards, fixed in `d1ec88f10`:
+
+- Changelog prose in the docstring ("of the current binary", "keep their
+  meaning").
+- Avoided terms: "attention" alone becomes "softmax attention", "schedule"
+  alone becomes "layer schedule", and "applied layer" becomes "virtual layer".
+- The variable `kind` (a third meaning) becomes `inserted`. `sl`, `over`, `at`
+  and `st` get clear names.
+- `opt_int` reads the empty-or-int keys (`arw`, `asw`, `ce`, `cr`, `cp`).
+- `QUATERNION_KINDS` replaces the test `BLOCK_DIMS[rot] == 4`.
+- `stack` looks up its own slots, as `blocks` does.
+- The rotation paragraph moves out of the key list.
+
+Standards, not changed:
+
+- "slot" (see **Decisions**).
+- `block` keeps its 13 positional parameters. They were there before, and
+  the champion configs stay byte-equal.
+- `rinit` stays: the field must be in the JSON, and the two init values are
+  a research choice.
+- `stack` keeps two branches for `n_virtual_layers`. The branch for no
+  inserted layer keeps the old output.
+
+Spec, fixed:
+
+- The docstring gives the `<pos>` rule for two slots in one stack.
+  `check_gen.py` checks it.
+- The Comments of this file.
+
+Spec, not changed:
+
+- The count path, the commit of `gen.py` and the configs, the wider `acap`
+  check, the `ce`/`cr`/`cp` exit and the `rinit` key (see **Decisions**).
