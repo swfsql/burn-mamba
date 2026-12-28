@@ -64,9 +64,13 @@ against the minimal form) and for Mamba-3 (the D-paths and S-paths tests), and
   only by tolerance, record the test, the old and new differences and the
   reason under `## Comments`, and ask the user before loosening it.
 - [ ] `cargo test --lib -- --test-threads=1`, `./scripts/check.sh` and
-  `cargo test --examples -j 1 -- --test-threads=1` pass. `./scripts/check.sh`
-  includes the per-family builds and the `cubecl`/`fusion` builds that compile
-  the custom backward.
+  `cargo test --examples -j 1 -- --test-threads=1` pass.
+- [ ] `./scripts/check.sh` builds only `backend-flex`, so it does not compile
+  the custom backward of the `cubecl` and `fusion` paths. Run these too, with
+  no warnings: `cargo check --tests --features "backend-cpu,fusion"` and
+  `cargo check --tests --features "backend-wgpu,fusion"`. First run them at the
+  base commit: if one fails there, report it and do not count it against
+  this ticket.
 
 ## References
 

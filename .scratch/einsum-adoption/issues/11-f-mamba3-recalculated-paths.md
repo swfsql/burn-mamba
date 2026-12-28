@@ -46,12 +46,20 @@ Seams (`docs/agents/testing.md`): "Form agreement" (S-paths:
   "Tests", for a failure by tolerance).
 - [ ] `cargo test --lib -- --test-threads=1`, `./scripts/check.sh` and
   `cargo test --examples -j 1 -- --test-threads=1` pass.
+- [ ] The `cubecl` and `fusion` builds of ticket 10, "Tests", pass with no
+  warnings.
 
 ## After this ticket
 
 - [ ] Under `## Comments`, list for the user the sites of the spec section
   "Out of Scope" (the changed lowerings) that the tickets touched, so that the
-  example re-runs know where to look for a slowdown.
+  example re-runs know where to look for a slowdown. Add these two items:
+  - `normed_score` (burn-stack) makes a `[1]` tensor for `scale` at each call.
+    Watch it on the GPU and fusion backends, inside `MultiGateResidual`.
+  - The unfused Mamba-3 `einsum!` calls make intermediates of rank 8 or 9
+    (minimal and serial K5, `diag`, `token_band`). `check.sh` runs only
+    `backend-flex`. Check their behavior and cost on CubeCL, CUDA and
+    LibTorch in the benchmark runs.
 
 ## References
 
