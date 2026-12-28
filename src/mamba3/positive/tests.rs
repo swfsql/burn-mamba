@@ -807,7 +807,7 @@ fn tropical_readout_adds_c_times_e_to_each_rank() {
     };
     let mut model = case.config().init(&device);
     let (nheads, per_head_dim) = (model.nheads(), model.per_head_dim());
-    let (batch, tokens, mimo_rank) = (2, 3, 2);
+    let (batch, tokens, mimo_rank) = (2, 3, case.mimo);
     let index_btmhp = |b: usize, t: usize, m: usize, h: usize, p: usize| {
         (((b * tokens + t) * mimo_rank + m) * nheads + h) * per_head_dim + p
     };

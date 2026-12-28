@@ -468,7 +468,8 @@ fn rot4_is_orthogonal() {
         &device,
     ));
     let r = quat_to_rot4::<2, 3>(q); // [16, 4, 4]
-    // L·Lᵀ is the identity per sample `n`. `i`, `j`, `k` are the 4×4 axes.
+    // `r·rᵀ` (that is, `L_q·L_qᵀ`) is the identity per sample `n`. `i`, `j`, `k`
+    // are the 4×4 axes.
     let prod: Tensor<3> = einsum!("nik,njk->nij", r.clone(), r);
     let eye = Tensor::<2>::eye(4, &device)
         .unsqueeze_dim::<3>(0)

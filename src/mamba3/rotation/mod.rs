@@ -1396,7 +1396,7 @@ pub fn generator_increment<const D: usize, const DP1: usize, const DP2: usize>(
     let bounded =
         bound_rotation_vector::<DP2>(rot.reshape(split), 2.0 * range * std::f64::consts::PI);
     // Δ is per head: broadcast it over (J, 3). In the subscripts, `j` is the
-    // quaternion block and `k` is the generator component.
+    // quaternion block (`J`) and `k` is the generator component (`3`).
     einsum!("...hjk,...h->...hjk", bounded, dt)
 }
 
@@ -1461,7 +1461,7 @@ pub fn generator_increment_grouped<
         flat[DP2 - 1] = 3;
         bounded.unsqueeze_dim::<DP3>(D).expand(exp).reshape(flat)
     };
-    // `j` is the quaternion block and `k` is the generator component.
+    // `j` is the quaternion block (`J`) and `k` is the generator component (`3`).
     einsum!("...hjk,...h->...hjk", per_head, dt)
 }
 
