@@ -779,7 +779,7 @@ impl Mamba2 {
         //
         // The right-most `conv_kernel` columns of the padded input become the
         // new convolution cache for the next call.
-        let xbc_bvs = xbc_bsv.transpose();
+        let xbc_bvs: Tensor<3> = einsum!("bsv->bvs", xbc_bsv);
         assert_eq!([batch, conv_dim, sequence], xbc_bvs.dims());
 
         // The conv window for the next call: the last `conv_kernel` columns of
@@ -828,7 +828,7 @@ impl Mamba2 {
         assert_eq!([batch, conv_dim, sequence], xbc_bvs.dims());
         san(&xbc_bvs);
 
-        let xbc_bsv = xbc_bvs.transpose();
+        let xbc_bsv: Tensor<3> = einsum!("bvs->bsv", xbc_bvs);
         assert_eq!([batch, sequence, conv_dim], xbc_bsv.dims());
 
         // SiLU activation (element-wise).
@@ -1026,12 +1026,9 @@ impl Mamba2 {
                 let head_bvk = origin_bvk.clone().narrow(2, i + 1, back);
                 crate::packing::origin_heads(tap_bvs, 2, head_bvk, reset_bn, chunk_len)
             };
-            let w_bvs = weight_vk
-                .clone()
-                .narrow(1, i, 1)
-                .reshape([1, conv_dim, 1])
-                .expand([batch, conv_dim, sequence]);
-            out_bvs = out_bvs + tap_bvs * w_bvs;
+            let w_v = weight_vk.clone().narrow(1, i, 1).reshape([conv_dim]);
+            let tap_product_bvs: Tensor<3> = einsum!("bvs,v->bvs", tap_bvs, w_v);
+            out_bvs = out_bvs + tap_product_bvs;
         }
         out_bvs
     }
