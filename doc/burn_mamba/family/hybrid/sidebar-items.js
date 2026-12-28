@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["MambaHybridLatentNetConfig","MambaHybridVocabNetConfig"],"type":["MambaHybridBlock","MambaHybridBlockConfig","MambaHybridCache","MambaHybridLatentNet","MambaHybridOptions","MambaHybridVocabNet"]};
+window.SIDEBAR_ITEMS = {"struct":["MambaHybridHNetVocabNetConfig","MambaHybridLatentNetConfig","MambaHybridVocabNetConfig"],"type":["MambaHybridBlock","MambaHybridBlockConfig","MambaHybridCache","MambaHybridHNetVocabNet","MambaHybridLatentNet","MambaHybridOptions","MambaHybridVocabNet"]};
