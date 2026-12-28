@@ -60,8 +60,8 @@ implementer checks each equation.
    contraction. Then the test and the code do not share one executor.
 9. As a maintainer, I want the SISO specializations to stay hand-written, so
    that the per-backend speed choice of the decode step survives.
-10. As a user of the crates, I want no public signature to change, so that no
-    version bump follows.
+10. As a user of the crates, I want each change of a public signature or
+    contract to come with a minor version bump, so that no change is silent.
 11. As the user who runs the benches, I want a list of the sites whose lowering
     changes (broadcast `mul` + `sum` to `matmul`, extra permutes), so that I
     know where to look if the example runs show a slowdown.
@@ -122,9 +122,12 @@ implementer checks each equation.
   In a call with three or more operands, order the operands so that no
   intermediate is larger than the one in the current code. The inventory gives
   such an order for each site.
-- **No public signature changes.** `pub fn` signatures stay, for example
-  `Mamba1::selective_scan` (M4-01): only the body changes. So neither crate
-  changes its version.
+- **Public API.** By default, `pub fn` signatures and contracts stay, for
+  example `Mamba1::selective_scan` (M4-01): only the body changes. The user
+  allows a version bump. So a ticket can change a public signature or contract
+  when the new one is clearly better. That ticket bumps the minor version, as
+  `AGENTS.md` says, and states the change under `## Comments`. A silent
+  narrowing of a contract is a bug.
 - **`f_einsum!` (burn-stack).** A `macro_rules!` macro beside `F<B, D>` in
   `utils/fprim`:
   - `f_einsum!("<equation>", a, b, ...)` returns `F<B, D>`, with `D` from the
