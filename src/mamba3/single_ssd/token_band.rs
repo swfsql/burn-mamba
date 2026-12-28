@@ -84,6 +84,9 @@ use burn::tensor::einsum;
 /// - out                   : `[batch, tokens, mimo_rank, nheads, per_head_dim]`
 ///
 /// where `sequence = tokens · micro_steps` is the write axis.
+///
+/// In the `einsum!` subscripts, `t` is the token (the read axis), `J` is the
+/// tap, `m` is the read rank of `C` and `M` is the write rank of `B` and `V`.
 #[allow(non_snake_case)]
 pub fn token_band_correction(
     v_bsmhp: Tensor<5>,
@@ -118,9 +121,6 @@ pub fn token_band_correction(
     let weight_btJh = excess_btJh * decay_btJh;
 
     // ── The tapped positions of each token, weighted ──────────────────────────
-    // In the subscripts below, `t` is the token (the read axis), `M` is the
-    // write rank of the source (`m_in`) and `m` is the read rank of `C`
-    // (`m_out`).
     let v_btJmhp = v_bsmhp
         .reshape([batch, tokens, u, mimo_rank, nheads, per_head_dim])
         .narrow(2, 0, taps);
