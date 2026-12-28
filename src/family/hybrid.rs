@@ -196,7 +196,7 @@ impl MambaHybridHNetVocabNetConfig {
     }
 
     /// The [`MuonPlan`] of this network: the specs of each real layer of each
-    /// stack, scoped to that layer. See `HNetShape::muon_plan_of` of
+    /// stack, scoped to that layer. See `HNetVocabShape::muon_plan_of` of
     /// `burn-stack`.
     #[cfg(feature = "optim")]
     pub fn muon_plan(&self) -> MuonPlan {

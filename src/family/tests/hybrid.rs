@@ -80,7 +80,8 @@ fn attention() -> MambaHybridBlockConfig {
 }
 
 /// An attention real layer of width `d_model`: 2 heads, a rotary table of 16
-/// rows and an attention capacity of 32. Both cover [`SEQ`].
+/// rows and an attention capacity of 32. Both cover the longest sequence of
+/// the tests: a warm window of 4 positions and then [`SEQ`] positions.
 fn attention_of_width(d_model: usize) -> MambaHybridBlockConfig {
     MambaHybridBlockConfig::Right(CausalSoftmaxAttentionConfig::new(SoftmaxAttentionSettings::new(d_model, 2, 16, 32)))
 }
@@ -580,6 +581,9 @@ fn a_hybrid_hnet_fast_path_from_fresh_caches_equals_the_general_path() {
 /// stack reads the second half. From a warm cache, the fast path of attention
 /// reads no pair of the earlier window. So the fast path in either half gives
 /// other logits than the general path.
+///
+/// Each stack holds attention, so this test does not find a swap of the two
+/// halves. It finds a half that no stack reads.
 ///
 /// The routing is `Start` mode with the cosine router. In that mode, the
 /// output of the main stack at a kept position reaches the logits of that

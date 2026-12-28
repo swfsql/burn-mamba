@@ -9,7 +9,7 @@
 //! - `block.rs`: the family enum [`MambaBlock`](crate::family::MambaBlock),
 //! - `config.rs`: the `{ shape, block }` configs,
 //! - `hybrid.rs`: a whole hybrid network of Mamba-3 layers and causal softmax
-//!   attention layers, and its `{ shape, blocks }` config. Also a whole hybrid
+//!   attention layers and its `{ shape, blocks }` config, and a whole hybrid
 //!   H-Net and its config,
 //! - `initial_state.rs`: a learnable initial state in the cache or in the
 //!   origin of a call, on each SSD path,
