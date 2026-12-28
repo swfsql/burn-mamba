@@ -29,7 +29,7 @@ From `inventory/M4.md` (nothing was compiled, so check each equation):
 - [ ] Step: M4-05 (step conv, partial), M4-06 (discretisation), M4-07 (readout
   and `D·u`).
 - [ ] Reorders: M4-08 (`Mamba1::forward`), M4-09 (softmax-attention head split
-  and merge in `core.rs`; the two test copies in `softmax_attention/tests.rs`
+  and merge in `core.rs`. The two test copies in `softmax_attention/tests.rs`
   are oracles of `core.rs` and stay).
 - [ ] M4-04 `rotary_rows` (partial: the outer product only).
 

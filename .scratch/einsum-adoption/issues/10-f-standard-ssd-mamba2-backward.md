@@ -9,8 +9,8 @@ Blocked by: ../burn-stack/.scratch/einsum-adoption/issues/03-f-einsum.md, 04-mam
 Spec: `../spec.md`
 
 **What to build:** the `F<B, D>` code of the standard SSD kernels (the K2-K5
-forwards and their analytic backwards) and of the Mamba-2 combined backward
-writes each contraction, multi-axis reduction and reorder as one
+forwards and their analytic backwards) and of the Mamba-2 combined backward.
+It writes each contraction, multi-axis reduction and reorder as one
 `burn_stack::f_einsum!` call, with the subscripts of `docs/notation.md`. The
 kernels keep their fused operands. Outputs and gradients do not change.
 
@@ -34,7 +34,7 @@ ticket too. Ticket 11 converts the Mamba-3 `F` code.
 ## Sites
 
 From `inventory/M1.md` (each entry gives the equation with fused subscripts
-`T`, `L`; nothing was compiled, so check each one):
+`T`, `L`. Nothing was compiled, so check each one):
 
 - [ ] K2: M1-14 (forward), M1-15 (backward).
 - [ ] K3: M1-16 (forward, and the extended form), M1-17 (backward matmuls),

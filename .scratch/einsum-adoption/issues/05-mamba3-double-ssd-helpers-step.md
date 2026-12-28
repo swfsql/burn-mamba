@@ -10,7 +10,7 @@ Spec: `../spec.md`
 
 **What to build:** the `Tensor` code of the Mamba-3 double SSD (minimal and
 serial forms), the MIMO helpers and the double-SSD decode step writes each
-contraction, broadcast scale and reorder as one `einsum!` call, with the
+contraction, broadcast scale and reorder as one `einsum!` call. It uses the
 subscripts of `docs/notation.md` "Einsum subscripts" (ticket 04). Outputs,
 final caches and gradients do not change.
 

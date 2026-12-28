@@ -57,7 +57,7 @@ implementer checks each equation.
    is visible.
 8. As a reviewer, I want each test oracle that computes the direct form to stay
    hand-written when the code under test uses `einsum!` for the same
-   contraction, so that the test and the code do not share one executor.
+   contraction. Then the test and the code do not share one executor.
 9. As a maintainer, I want the SISO specializations to stay hand-written, so
    that the per-backend speed choice of the decode step survives.
 10. As a user of the crates, I want no public signature to change, so that no
@@ -104,7 +104,7 @@ implementer checks each equation.
     become an `Int` matmul, which `backend-tch-gpu` may not support.
   - The SISO twins: `mimo_outer_sum_siso` (M2-13), `step_readout_siso` (M2-16),
     and the `qk` dot of `y_diag_correction_siso` and its `F` twin (M2-08,
-    M2-20; their scale parts are in scope). `einsum!` lowers a contracted
+    M2-20, whose scale parts are in scope). `einsum!` lowers a contracted
     singleton axis to `matmul`, which removes the point of the twin.
   - Test oracles that compute the direct form of a contraction which the code
     under test computes with `einsum!` (S1-15, M1-28, M2-25, M2-26, M3-05,
@@ -148,14 +148,14 @@ implementer checks each equation.
   exceptions. burn-mamba's rule points at the repeated-letter rules in
   `docs/notation.md`.
 - **Comments.** A comment that cites an einsum string for code that is now that
-  einsum is deleted or shortened. The doc comment keeps the math formula.
+  einsum is removed or shortened. The doc comment keeps the math formula.
 
 ## Testing Decisions
 
 - These are refactors: each ticket keeps the outputs, the final caches and the
   gradients of its code. The existing tests at the seams below are the checks.
   A ticket adds a test only where a site has no test (M3-03 has no direct
-  numeric test of the tropical `c·e` readout; S1-04 has no direct test of
+  numeric test of the tropical `c·e` readout, and S1-04 has no direct test of
   `cos_distance`).
 - Existing tolerances stay. If a test fails only by tolerance after a change of
   summation order, the ticket records the test, the old and new differences,

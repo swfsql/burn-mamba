@@ -10,7 +10,7 @@ Spec: `../spec.md`
 
 **What to build:** the MIMO merge and the `z` scale of the plant tail, the
 tropical `c·e` term of the positive read, the angle increment of the rotation
-and the broadcast scales of these modules read as one `einsum!` call each.
+and the broadcast scales of these modules. Each reads as one `einsum!` call.
 The tropical `c·e` term gets its first direct numeric test. Outputs, caches
 and gradients do not change.
 
@@ -34,7 +34,7 @@ From `inventory/M3.md` (nothing was compiled, so check each equation):
   `plant_frame.rs`, the Kalman gain and the tap tail decay of `mamba3.rs`.
 
 Keep as they are (spec, "Excluded sites"): the oracles M3-05, M3-06, M3-08,
-M3-09; the quaternion and rotation sign patterns; the norms with a kept axis.
+M3-09, the quaternion and rotation sign patterns, and the norms with a kept axis.
 M3-10 is ticket 09.
 
 ## Tests

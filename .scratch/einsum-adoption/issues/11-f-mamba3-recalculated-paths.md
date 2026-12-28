@@ -55,7 +55,7 @@ Seams (`docs/agents/testing.md`): "Form agreement" (S-paths:
 
 ## References
 
-- `src/mamba3/single_ssd/ssd/serial_recalculated/` headers; math reference:
+- `src/mamba3/single_ssd/ssd/serial_recalculated/` headers. Math reference:
   the header of `src/mamba3/mamba3.rs`.
 - `../burn-stack/src/utils/fprim.rs` (`F`, `f_einsum!`).
 - Burn autodiff rules: `../burn-stack/docs/burn/autodiff-semantics.md` §6, §7

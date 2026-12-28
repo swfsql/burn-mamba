@@ -10,14 +10,14 @@ Spec: `../spec.md`
 
 **What to build:** the `Tensor` code of the Mamba-3 single SSD (minimal and
 serial forms, the diagonal correction, the token band, the packed per-chunk
-seeds) writes each contraction and broadcast scale as one `einsum!` call, with
-the subscripts of `docs/notation.md` "Einsum subscripts". Outputs, final
+seeds) writes each contraction and broadcast scale as one `einsum!` call. It
+uses the subscripts of `docs/notation.md` "Einsum subscripts". Outputs, final
 caches and gradients do not change.
 
 ## Context
 
 Ticket 04 added the notation rules and the coding standard. Ticket 05
-converted the double SSD and the helpers; if it has landed, reuse its choices
+converted the double SSD and the helpers. If it has landed, reuse its choices
 for the shared contractions (M2-04 at the single-SSD locations). Ticket 11
 converts the `F` code of the recalculated paths. The pin does not move.
 

@@ -25,7 +25,7 @@ re-read the file before the edit. The pin does not move.
 - [ ] Test loss seeds: M1-29 (`inventory/M1.md`), M2-27 (`M2.md`), M3-10
   (`M3.md`), M4-10 (partial) and M4-11 (`M4.md`). The subscripts follow the
   rank of the operands. Do this after tickets 05-08 if they have landed, so the
-  edits do not conflict; if a seed file changed meanwhile, rebase on it.
+  edits do not conflict. If a seed file changed meanwhile, rebase on it.
 - [ ] Examples, M4-13 (`M4.md`): `common/context.rs` (the masked NLL),
   `tiny-stories/contrast.rs` (`entropy`, and the `delta_km` matmul),
   `mnist-ae/model.rs` (the two reorders), `hnet-stories/training.rs` (one loss

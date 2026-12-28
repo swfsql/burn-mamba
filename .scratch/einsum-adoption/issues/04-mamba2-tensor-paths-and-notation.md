@@ -29,10 +29,10 @@ so the pin does not move.
   subscripts". A subscript is the suffix of the operand name. A repeated label
   inside one operand is a diagonal in einsum, so a suffix that repeats a letter
   for two axes uses these subscripts (spec, "Repeated letters"):
-  - intra-chunk target `t`, source `l`; where a shared kernel keeps
-    `chunk_len·mimo_rank` fused, target `T` = `t·m`, source `L` = `l·m`;
-  - Mamba-3 MIMO read rank `m`, write rank `M`;
-  - the chunk-to-chunk state scan `K`, `N` (each `nchunks + 1`);
+  - intra-chunk target `t`, source `l`. Where a shared kernel keeps
+    `chunk_len·mimo_rank` fused, target `T` = `t·m`, source `L` = `l·m`.
+  - Mamba-3 MIMO read rank `m`, write rank `M`.
+  - the chunk-to-chunk state scan `K`, `N` (each `nchunks + 1`).
   - token-band taps `J`.
   Names keep their suffixes. Only the subscripts differ.
 - [ ] `CODING_STANDARDS.md`, `## Code`: the einsum rule, as in burn-stack's
@@ -43,7 +43,7 @@ so the pin does not move.
 ## Sites
 
 From `inventory/M1.md` (each entry gives the equation, the lowering and the
-oracle; nothing was compiled, so check each equation):
+oracle. Nothing was compiled, so check each equation):
 
 - [ ] Serial form: M1-01 (K2 `CB`), M1-02 (K3 chunk state), M1-03 (K5 BLUE),
   M1-04 (K5 ORANGE).
@@ -51,7 +51,7 @@ oracle; nothing was compiled, so check each equation):
   (state scan, `K`/`N`), M1-08 (`Y_off`).
 - [ ] Decode step: M1-09 (conv dot), M1-10 (`dtbx_bhpr`), M1-11 (`ch_bhp`).
 - [ ] Reorders: M1-12 (packed forward), M1-13 (`Δ` layout permutes, at their
-  `Tensor` locations only; the `F` ones are ticket 10).
+  `Tensor` locations only. The `F` ones are ticket 10).
 - [ ] The broadcast scales with no sum in Mamba-2 `Tensor` code (M1, "Not
   candidates worth noting", the "Broadcast scales" bullet): the `D` skip, the
   `Δ·A` and `Δ·B` scales, the K1 `a_decay`, the step `dta_bhpr`, e.g.
@@ -85,7 +85,7 @@ serial and serial-recalculated forms, including gradients) and
 
 - Math reference: the header of `src/mamba2/mamba2.rs`. Shape letters:
   `docs/notation.md`.
-- `einsum!`: `../burn/crates/burn-tensor/src/einsum_macros.rs`; lowering:
+- `einsum!`: `../burn/crates/burn-tensor/src/einsum_macros.rs`. Lowering:
   `../burn/crates/burn-tensor/src/tensor/api/einsum/execution.rs`.
 - Burn autodiff rules: `../burn-stack/docs/burn/autodiff-semantics.md` §1 and
   §11 (form agreement checks gradients).
