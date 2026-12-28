@@ -21,7 +21,7 @@
 <a href=#21 id=21 data-nosnippet>21</a><span class="kw">use </span>burn_stack::utils::fprim::{F, san};
 <a href=#22 id=22 data-nosnippet>22</a><span class="kw">use </span>burn::backend::tensor::FloatTensor;
 <a href=#23 id=23 data-nosnippet>23</a><span class="kw">use </span>burn::backend::{Backend, Dispatch, backend_extension};
-<a href=#24 id=24 data-nosnippet>24</a><span class="kw">use </span>burn::tensor::Tensor;
+<a href=#24 id=24 data-nosnippet>24</a><span class="kw">use </span>burn::tensor::{Tensor, einsum};
 <a href=#25 id=25 data-nosnippet>25</a>
 <a href=#26 id=26 data-nosnippet>26</a><span class="kw">impl </span>Mamba2SsdInput {
 <a href=#27 id=27 data-nosnippet>27</a>    <span class="doccomment">/// Forward pass for the Mamba-2 SSD module (recompute-backward path).
@@ -42,7 +42,7 @@
 <a href=#42 id=42 data-nosnippet>42</a>        <span class="comment">// ── Permutes ──────────────────────────────────────────────────────────────────
 <a href=#43 id=43 data-nosnippet>43</a>        // The reference computes Δ in Kernel 1. Here `Mamba2::forward` computes
 <a href=#44 id=44 data-nosnippet>44</a>        // it (step 4), before the chunk padding.
-<a href=#45 id=45 data-nosnippet>45</a>        </span><span class="kw">let </span>dt_discretized_bhnl = input.dt_bnlh.permute([<span class="number">0</span>, <span class="number">3</span>, <span class="number">1</span>, <span class="number">2</span>]);
+<a href=#45 id=45 data-nosnippet>45</a>        </span><span class="kw">let </span>dt_discretized_bhnl: Tensor&lt;<span class="number">4</span>&gt; = <span class="macro">einsum!</span>(<span class="string">"bnlh-&gt;bhnl"</span>, input.dt_bnlh);
 <a href=#46 id=46 data-nosnippet>46</a>        <span class="macro">assert_eq!</span>(
 <a href=#47 id=47 data-nosnippet>47</a>            [batch, nheads, nchunks, chunk_len],
 <a href=#48 id=48 data-nosnippet>48</a>            dt_discretized_bhnl.dims()
