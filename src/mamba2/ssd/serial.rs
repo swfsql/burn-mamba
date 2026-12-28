@@ -283,7 +283,7 @@ pub fn k4_ssd_state_passing(
 
         let intra_state_bhpr = intra_chunk_state_bnhpr
             .clone()
-            //   - 3.1/3.9: slice: (intra_chunk_state_bnhpr [in][!]) -> (intra_chunk_state_b1hpr)
+            //   - 3.1/3.8: slice: (intra_chunk_state_bnhpr [in][!]) -> (intra_chunk_state_b1hpr)
             .slice(s![.., i_chunk, .., .., ..]) // intra_chunk_state_b1hpr
             //   - 3.2: squeeze: (intra_chunk_state_b1hpr) -> (intra_state_bhpr)
             .squeeze_dim::<4>(1);
@@ -292,24 +292,21 @@ pub fn k4_ssd_state_passing(
             intra_state_bhpr.dims()
         );
 
-        let decay_bhpr = da_chunk_end_bhn
+        let decay_bh = da_chunk_end_bhn
             .clone()
             //   - 3.3: slice: (da_chunk_end_bhn [in][*]) -> (da_chunk_end_bh1)
             .slice(s![.., .., i_chunk]) // da_chunk_end_bh1
-            //   - 3.4: exp: (da_chunk_end_bh1) -> (exp_da_chunk_end_bh1)
-            .exp() // exp_da_chunk_end_bh1
-            //   - 3.5: unsqueeze: (exp_da_chunk_end_bh1) -> (exp_da_chunk_end_bh11)
-            .unsqueeze_dim::<4>(3) // exp_da_chunk_end_bh11
-            //   - 3.6: expand: (exp_da_chunk_end_bh11) -> (decay_bhpr)
-            .expand([batch, nheads, per_head_dim, state_rank]);
+            //   - 3.4: squeeze: (da_chunk_end_bh1) -> (da_chunk_end_bh)
+            .squeeze_dim::<2>(2) // da_chunk_end_bh
+            //   - 3.5: exp: (da_chunk_end_bh) -> (decay_bh)
+            .exp();
 
         // Recurrence of the plant: running_state = decay * running_state + intra_state
-        running_state_bhpr =
-        //   - 3.7: mul: (decay_bhpr, running_state_bhpr) -> (running_state_bhpr)
-            (decay_bhpr * running_state_bhpr) // running_state_bhpr
-        //   - 3.8: add: (running_state_bhpr, intra_state_bhpr) -> (running_state_bhpr)
-            + intra_state_bhpr;
-        //   - 3.9/3.9: vec-push: (running_state_bhpr [elem]) -> (chunk_input_state_vec_bhpr [vec][!])
+        //   - 3.6: einsum: (decay_bh, running_state_bhpr) -> (decayed_state_bhpr)
+        let decayed_state_bhpr: Tensor<4> = einsum!("bh,bhpr->bhpr", decay_bh, running_state_bhpr);
+        //   - 3.7: add: (decayed_state_bhpr, intra_state_bhpr) -> (running_state_bhpr)
+        running_state_bhpr = decayed_state_bhpr + intra_state_bhpr;
+        //   - 3.8/3.8: vec-push: (running_state_bhpr [elem]) -> (chunk_input_state_vec_bhpr [vec][!])
         chunk_input_state_vec_bhpr.push(running_state_bhpr.clone());
     }
 
