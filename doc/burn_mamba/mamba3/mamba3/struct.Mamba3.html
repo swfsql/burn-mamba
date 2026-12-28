@@ -103,29 +103,29 @@ its parameters (<a href="struct.Mamba3Config.html#method.spec" title="method bur
 each setting from it. A non-parameter constant: the <code>skip</code> attribute of
 the <code>Module</code> derive excludes it from the record and keeps it unchanged
 through <code>load_record</code>/<code>to_device</code>/….</p>
-</div><h2 id="implementations" class="section-header">Implementations<a href="#implementations" class="anchor">§</a></h2><div id="implementations-list"><details class="toggle implementors-toggle" open><summary><section id="impl-Mamba3" class="impl"><a class="src rightside" href="../../../src/burn_mamba/mamba3/double_ssd/double_ssd/mod.rs.html#345-566">Source</a><a href="#impl-Mamba3" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.Mamba3.html" title="struct burn_mamba::mamba3::mamba3::Mamba3">Mamba3</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.step_readout" class="method"><a class="src rightside" href="../../../src/burn_mamba/mamba3/double_ssd/double_ssd/mod.rs.html#356-367">Source</a><h4 class="code-header">pub(crate) fn <a href="#method.step_readout" class="fn">step_readout</a>(
+</div><h2 id="implementations" class="section-header">Implementations<a href="#implementations" class="anchor">§</a></h2><div id="implementations-list"><details class="toggle implementors-toggle" open><summary><section id="impl-Mamba3" class="impl"><a class="src rightside" href="../../../src/burn_mamba/mamba3/double_ssd/double_ssd/mod.rs.html#345-565">Source</a><a href="#impl-Mamba3" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.Mamba3.html" title="struct burn_mamba::mamba3::mamba3::Mamba3">Mamba3</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.step_readout" class="method"><a class="src rightside" href="../../../src/burn_mamba/mamba3/double_ssd/double_ssd/mod.rs.html#355-366">Source</a><h4 class="code-header">pub(crate) fn <a href="#method.step_readout" class="fn">step_readout</a>(
     state_bhpr: Tensor&lt;4&gt;,
     c_bmhr: Tensor&lt;4&gt;,
     siso_specialization: <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.bool.html">bool</a>,
 ) -&gt; Tensor&lt;4&gt;</h4></section></summary><div class="docblock"><p>State→output contraction:
-<code>out[b, m, h, p] = Σᵣ C[b, m, h, r] · state[b, h, p, r]</code>
-(<code>einsum('bhpr,bmhr-&gt;bmhp', state, C)</code>).</p>
+<code>out[b, m, h, p] = Σᵣ C[b, m, h, r] · state[b, h, p, r]</code>.</p>
 <p>At <code>mimo_rank == 1</code> the output axis of the GEMM is 1, so the matmul
 is a matrix–vector product. <a href="struct.Mamba3.html#method.step_readout_siso" title="associated function burn_mamba::mamba3::mamba3::Mamba3::step_readout_siso"><code>step_readout_siso</code></a>
 writes it as a broadcast multiply plus a <code>state_rank</code> reduction.
 <a href="struct.Mamba3Config.html#structfield.siso_specialization_decode" title="field burn_mamba::mamba3::mamba3::Mamba3Config::siso_specialization_decode"><code>Mamba3Config::siso_specialization_decode</code></a>
 selects the branch. Both branches compute the same values and
 gradients.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.step_readout_siso" class="method"><a class="src rightside" href="../../../src/burn_mamba/mamba3/double_ssd/double_ssd/mod.rs.html#371-375">Source</a><h4 class="code-header">pub(crate) fn <a href="#method.step_readout_siso" class="fn">step_readout_siso</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.step_readout_siso" class="method"><a class="src rightside" href="../../../src/burn_mamba/mamba3/double_ssd/double_ssd/mod.rs.html#372-376">Source</a><h4 class="code-header">pub(crate) fn <a href="#method.step_readout_siso" class="fn">step_readout_siso</a>(
     state_bhpr: Tensor&lt;4&gt;,
     c_bmhr: Tensor&lt;4&gt;,
 ) -&gt; Tensor&lt;4&gt;</h4></section></summary><div class="docblock"><p>SISO (<code>mimo_rank == 1</code>) state→output contraction: broadcast <code>C</code> over
 <code>per_head_dim</code> and reduce <code>state_rank</code>.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.step_readout_mimo" class="method"><a class="src rightside" href="../../../src/burn_mamba/mamba3/double_ssd/double_ssd/mod.rs.html#378-382">Source</a><h4 class="code-header">pub(crate) fn <a href="#method.step_readout_mimo" class="fn">step_readout_mimo</a>(
+<p>Not <code>einsum!</code>: it lowers to the <code>matmul</code> that this twin exists to prevent.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.step_readout_mimo" class="method"><a class="src rightside" href="../../../src/burn_mamba/mamba3/double_ssd/double_ssd/mod.rs.html#379-381">Source</a><h4 class="code-header">pub(crate) fn <a href="#method.step_readout_mimo" class="fn">step_readout_mimo</a>(
     state_bhpr: Tensor&lt;4&gt;,
     c_bmhr: Tensor&lt;4&gt;,
 ) -&gt; Tensor&lt;4&gt;</h4></section></summary><div class="docblock"><p>General MIMO state→output contraction: one matmul over <code>state_rank</code>.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.step_double_ssd" class="method"><a class="src rightside" href="../../../src/burn_mamba/mamba3/double_ssd/double_ssd/mod.rs.html#395-565">Source</a><h4 class="code-header">pub(crate) fn <a href="#method.step_double_ssd" class="fn">step_double_ssd</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.step_double_ssd" class="method"><a class="src rightside" href="../../../src/burn_mamba/mamba3/double_ssd/double_ssd/mod.rs.html#394-564">Source</a><h4 class="code-header">pub(crate) fn <a href="#method.step_double_ssd" class="fn">step_double_ssd</a>(
     &amp;self,
     input_bd: Tensor&lt;2&gt;,
     cache: <a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="../cache/struct.Mamba3Cache.html" title="struct burn_mamba::mamba3::cache::Mamba3Cache">Mamba3Cache</a>&gt;,
@@ -140,7 +140,7 @@ calls this function.</p>
 <li><code>input_bd</code> : <code>[batch, d_model]</code></li>
 <li>output     : <code>[batch, d_model]</code></li>
 </ul>
-</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-Mamba3-1" class="impl"><a class="src rightside" href="../../../src/burn_mamba/mamba3/double_ssd/double_ssd/mod.rs.html#40-336">Source</a><a href="#impl-Mamba3-1" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.Mamba3.html" title="struct burn_mamba::mamba3::mamba3::Mamba3">Mamba3</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.forward_double_ssd_packed" class="method"><a class="src rightside" href="../../../src/burn_mamba/mamba3/double_ssd/double_ssd/mod.rs.html#70-335">Source</a><h4 class="code-header">pub(crate) fn <a href="#method.forward_double_ssd_packed" class="fn">forward_double_ssd_packed</a>(
+</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-Mamba3-1" class="impl"><a class="src rightside" href="../../../src/burn_mamba/mamba3/double_ssd/double_ssd/mod.rs.html#41-336">Source</a><a href="#impl-Mamba3-1" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.Mamba3.html" title="struct burn_mamba::mamba3::mamba3::Mamba3">Mamba3</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.forward_double_ssd_packed" class="method"><a class="src rightside" href="../../../src/burn_mamba/mamba3/double_ssd/double_ssd/mod.rs.html#71-335">Source</a><h4 class="code-header">pub(crate) fn <a href="#method.forward_double_ssd_packed" class="fn">forward_double_ssd_packed</a>(
     &amp;self,
     input_bsm: Tensor&lt;3&gt;,
     cache: <a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="../cache/struct.Mamba3Cache.html" title="struct burn_mamba::mamba3::cache::Mamba3Cache">Mamba3Cache</a>&gt;,

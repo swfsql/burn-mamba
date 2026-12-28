@@ -253,7 +253,7 @@
 <a href=#253 id=253 data-nosnippet>253</a>        </span><span class="kw">let </span>prev_fifo = |fifo: <span class="kw-2">&amp;</span><span class="prelude-ty">Option</span>&lt;TapFifo&gt;| {
 <a href=#254 id=254 data-nosnippet>254</a>            <span class="kw">let </span>TapFifo { b_bumhr, x_buhp } = fifo.clone().expect(<span class="string">"a β tap keeps its tap FIFO"</span>);
 <a href=#255 id=255 data-nosnippet>255</a>            <span class="kw">let </span>v_prev_mimo_bumhp =
-<a href=#256 id=256 data-nosnippet>256</a>                helpers::build_v_with_mimo::&lt;<span class="number">4</span>, <span class="number">5</span>&gt;(x_buhp, mimo_x_hmp.as_ref(), <span class="number">2</span>);
+<a href=#256 id=256 data-nosnippet>256</a>                helpers::build_v_with_mimo::&lt;<span class="number">4</span>, <span class="number">5</span>&gt;(x_buhp, mimo_x_hmp.as_ref());
 <a href=#257 id=257 data-nosnippet>257</a>            (v_prev_mimo_bumhp, b_bumhr)
 <a href=#258 id=258 data-nosnippet>258</a>        };
 <a href=#259 id=259 data-nosnippet>259</a>        <span class="comment">// The seed of the call, from the tap FIFO of the cache and the masses
@@ -295,8 +295,8 @@
 <a href=#295 id=295 data-nosnippet>295</a>        <span class="kw">let </span>pad = sequence_padded - sequence;
 <a href=#296 id=296 data-nosnippet>296</a>
 <a href=#297 id=297 data-nosnippet>297</a>        <span class="comment">// V passed to SSD is raw x with MIMO_V applied (not γ-scaled).
-<a href=#298 id=298 data-nosnippet>298</a>        </span><span class="kw">let </span>v_bshmp = helpers::build_v_with_mimo::&lt;<span class="number">4</span>, <span class="number">5</span>&gt;(x_bshp.clone(), mimo_x_hmp.as_ref(), <span class="number">2</span>);
-<a href=#299 id=299 data-nosnippet>299</a>        <span class="comment">// v_bshmp has axis order [b, s, m, h, p] (insert_dim=2 onto [b,s,h,p]).
+<a href=#298 id=298 data-nosnippet>298</a>        </span><span class="kw">let </span>v_bshmp = helpers::build_v_with_mimo::&lt;<span class="number">4</span>, <span class="number">5</span>&gt;(x_bshp.clone(), mimo_x_hmp.as_ref());
+<a href=#299 id=299 data-nosnippet>299</a>        <span class="comment">// v_bshmp has axis order [b, s, m, h, p] (the rank axis goes before `h`).
 <a href=#300 id=300 data-nosnippet>300</a>
 <a href=#301 id=301 data-nosnippet>301</a>        // ── The lag-`u` correction band ───────────────────────────────────────
 <a href=#302 id=302 data-nosnippet>302</a>        // At lag 1 the key scale is wrong only on the diagonal, and
