@@ -35,6 +35,7 @@
 #![allow(non_snake_case)]
 
 use burn::prelude::*;
+use burn::tensor::einsum;
 
 /// The γ-weighted diagonal correction `y_diag`, dispatching to the SISO fast
 /// path (`y_diag_correction_siso`) or the general MIMO path
@@ -66,39 +67,38 @@ pub fn y_diag_correction(
 
 /// SISO (`mimo_rank == 1`) `y_diag`: `qk_dot` is the scalar `Σ_r Cₜ·Bₜ` per
 /// `(b, n, l, h)`, so both MIMO matmuls become a reduction plus broadcasts.
+///
+/// The `qk_dot` stays `mul` + `sum_dim`, not `einsum!`: `einsum!` changes the
+/// contraction over `state_rank` into `1×r×1` matmuls, which this branch
+/// exists to prevent. Only the two scales are an `einsum!`.
 pub(crate) fn y_diag_correction_siso(
     v_bnlmhp: Tensor<6>,
     b_bnlmhr: Tensor<6>,
     c_bnlmhr: Tensor<6>,
     gamma_bnlh: Tensor<4>,
 ) -> Tensor<6> {
-    let qk_dot_bnlmh1: Tensor<6> = (c_bnlmhr * b_bnlmhr).sum_dim(5);
-    let gamma_bnl1h1 = gamma_bnlh.unsqueeze_dims::<6>(&[3, 5]);
-    v_bnlmhp * qk_dot_bnlmh1 * gamma_bnl1h1
+    let qk_dot_bnlmh: Tensor<5> = (c_bnlmhr * b_bnlmhr).sum_dim(5).squeeze_dim(5);
+    einsum!("bnlmhp,bnlmh,bnlh->bnlmhp", v_bnlmhp, qk_dot_bnlmh, gamma_bnlh)
 }
 
 /// General MIMO `y_diag`: the `m_out × m_in` Gram matrix `C · Bᵀ` (contracted
 /// over `state_rank`) applied to `V`, then scaled by `γₜ`.
+///
+/// The subscript `m` is the read rank (`m_out`) and `M` is the write rank
+/// (`m_in`).
 pub(crate) fn y_diag_correction_mimo(
     v_bnlmhp: Tensor<6>,
     b_bnlmhr: Tensor<6>,
     c_bnlmhr: Tensor<6>,
     gamma_bnlh: Tensor<4>,
 ) -> Tensor<6> {
-    // c_bnlmhr [b, n, l, m, h, r] -> c_bnlhmr [b, n, l, h, m, r]
-    // b_bnlmhr [b, n, l, m, h, r] -> b_bnlhrm [b, n, l, h, r, m]
-    let c_bnlhmr = c_bnlmhr.swap_dims(3, 4);
-    let b_bnlhrm = b_bnlmhr.permute([0, 1, 2, 4, 5, 3]);
-    // qk_dot_bnlhmM [b, n, l, h, m_out, m_in]
-    let qk_dot_bnlhmM = c_bnlhmr.matmul(b_bnlhrm);
-
-    // V in [b, n, l, h, m_in, p] layout for the next matmul, then (qk_dot) · V.
-    let v_bnlhmp = v_bnlmhp.swap_dims(3, 4);
-    let y_d_bnlhmp = qk_dot_bnlhmM.matmul(v_bnlhmp);
-
-    // Multiply by γₜ (per (batch, nchunks, chunk_len, nheads)), back to bnlmhp.
-    let gamma_bnlh11 = gamma_bnlh.unsqueeze_dims::<6>(&[4, 5]);
-    (y_d_bnlhmp * gamma_bnlh11).swap_dims(3, 4)
+    einsum!(
+        "bnlmhr,bnlMhr,bnlMhp,bnlh->bnlmhp",
+        c_bnlmhr,
+        b_bnlmhr,
+        v_bnlmhp,
+        gamma_bnlh
+    )
 }
 
 // ---------------------------------------------------------------------------
