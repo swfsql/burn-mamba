@@ -14,13 +14,18 @@ paths, banned test patterns and STE-100 lint) run in `scripts/check.sh`.
 - Write a contraction, outer product, multi-axis reduction, axis reorder or
   broadcast scale (one that needs an `unsqueeze` or an `expand`) as one
   `burn::tensor::einsum!` call (the literal macro, never `Tensor::einsum`). On
-  `F<B, D>`, use `f_einsum!` of burn-stack, with the same rules. The
-  subscripts are the shape-suffix letters of the operands
-  (`einsum!("bnlhr,bnhpr->bnlhp", c_bnlhr, state_bnhpr)`). A suffix that
-  repeats a letter for two axes takes the subscripts of "Einsum subscripts" in
-  `docs/notation.md`. In a call with three or more operands, order the
-  operands so that no intermediate is larger than necessary: `einsum!`
-  contracts from left to right. Exceptions:
+  `F<B, D>`, use `f_einsum!` of burn-stack, with the same rules.
+  - The subscripts are the shape-suffix letters of the operands
+    (`einsum!("bnlhr,bnhpr->bnlhp", c_bnlhr, state_bnhpr)`). A suffix that
+    repeats a letter for two axes takes the subscripts of "Einsum subscripts"
+    in `docs/notation.md`. A comment at the call or the doc comment of the
+    function names each subscript that `docs/notation.md` does not give, or
+    gives with another meaning.
+  - In a call with three or more operands, order the operands so that no
+    intermediate is larger than necessary: `einsum!` contracts from left to
+    right.
+
+  Exceptions:
   - The SISO twins: `mimo_outer_sum_siso`, `step_readout_siso` and the `qk`
     dot of `y_diag_correction_siso` and of its `F` twin. `einsum!` changes a
     contracted axis of size 1 into a `matmul`, and the twin exists to prevent

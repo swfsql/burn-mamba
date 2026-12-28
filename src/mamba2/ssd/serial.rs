@@ -198,7 +198,8 @@ pub fn k3_ssd_chunk_state(
     let [batch, nchunks, chunk_len, nheads, per_head_dim] = x_bnlhp.dims();
     let [.., state_rank] = b_bnlhr.dims();
 
-    // the scale of b
+    // The scale of b: the decay to the chunk end times Δ, so that
+    // scale·B = exp(da_cumsum[end] - da_cumsum[l]) · B̄[l].
     let b_bar_scale_bhnl = {
         let da_cumsum_last_in_chunk_bhn1 =
             // - 1/6: slice: (da_cumsum_bhnl [in][*]) -> (da_cumsum_last_in_chunk_bhn1)
@@ -254,7 +255,6 @@ pub fn k4_ssd_state_passing(
     resets: Option<crate::packing::SsdResets>,
 ) -> (Tensor<5>, Tensor<4>) {
     let [batch, nchunks, nheads, per_head_dim, state_rank] = intra_chunk_state_bnhpr.dims();
-    let flat_state_dim = per_head_dim * state_rank;
 
     // - 1/5: init-mut: (initial_state_bhpr [in][*]) -> (running_state_bhpr)
     let mut running_state_bhpr = initial_state_bhpr.clone();
@@ -346,8 +346,6 @@ pub fn k5_ssd_chunk_scan(
     san(&cb_bnhll);
 
     // ── BLUE: exp(dA[l]) · C[l,:] @ state_in^T ─────────────────────────────
-    //
-    //   blue[b,n,l,h,p] = exp(da[b,h,n,l]) · Σ_r  c[b,n,l,h,r] · state[b,n,h,p,r]
     //
     // - 1/14: exp: (da_cumsum_bhnl [*]) -> (exp_da_cumsum_bhnl)
     let exp_da_cumsum_bhnl = da_cumsum_bhnl.clone().exp();

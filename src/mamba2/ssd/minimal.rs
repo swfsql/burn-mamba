@@ -197,8 +197,8 @@ impl Mamba2SsdInput {
             assert_eq!([batch, nheads, nchunks, chunk_len], decay_state_bhnl.dims());
             san(&decay_state_bhnl);
 
-            // decay[n, t] · x[n, t], then the sum over chunk_len of its outer
-            // product with B̄[n, t]. The decay goes first, so that no
+            // The decay scales x. Then the sum over chunk_len of the outer
+            // product with B̄ gives s[n]. The decay goes first, so that no
             // (chunk_len, per_head_dim, state_rank) product forms.
             einsum!("bhnl,bnlhp,bnlhr->bnhpr", decay_state_bhnl, input.x_bnlhp.clone(), delta_b_bnlhr)
         };

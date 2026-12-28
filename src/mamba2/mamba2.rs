@@ -1026,8 +1026,8 @@ impl Mamba2 {
                 let head_bvk = origin_bvk.clone().narrow(2, i + 1, back);
                 crate::packing::origin_heads(tap_bvs, 2, head_bvk, reset_bn, chunk_len)
             };
-            let w_v = weight_vk.clone().narrow(1, i, 1).reshape([conv_dim]);
-            let tap_product_bvs: Tensor<3> = einsum!("bvs,v->bvs", tap_bvs, w_v);
+            let tap_weight_v = weight_vk.clone().narrow(1, i, 1).reshape([conv_dim]);
+            let tap_product_bvs: Tensor<3> = einsum!("bvs,v->bvs", tap_bvs, tap_weight_v);
             out_bvs = out_bvs + tap_product_bvs;
         }
         out_bvs
@@ -1164,7 +1164,7 @@ mod step {
             assert_eq!([nheads], a_head_decay_h.dims());
 
             // Āₜ = exp(Δₜ · A) ∈ (0, 1)   scalar per [batch, nheads]
-            let dta_bh = einsum!("bh,h->bh", dt_bh.clone(), a_head_decay_h).exp();
+            let dta_bh: Tensor<2> = einsum!("bh,h->bh", dt_bh.clone(), a_head_decay_h).exp();
             assert_eq!([batch, nheads], dta_bh.dims());
 
             // ── State update:  hₜ = Āₜ hₜ₋₁ + B̄ₜ xₜᵀ ───────────────────────
