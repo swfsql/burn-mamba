@@ -368,9 +368,7 @@ mod step {
         /// SISO (`mimo_rank == 1`) state→output contraction: broadcast `C` over
         /// `per_head_dim` and reduce `state_rank`.
         ///
-        /// Do not write this as `einsum!`: it changes the contraction into a
-        /// `matmul` with an output axis of size 1, and this twin exists to
-        /// prevent that `matmul`.
+        /// Not `einsum!`: it lowers to the `matmul` that this twin exists to prevent.
         pub(crate) fn step_readout_siso(state_bhpr: Tensor<4>, c_bmhr: Tensor<4>) -> Tensor<4> {
             let c_bh1r: Tensor<4> = c_bmhr.squeeze_dim::<3>(1).unsqueeze_dim(2);
             let out_bhp1: Tensor<4> = (state_bhpr * c_bh1r).sum_dim(3);

@@ -3,8 +3,8 @@
 //! The MIMO-first chunkwise scan as a serial loop over chunks. Its structure
 //! is that of the five Mamba-2 kernels ([`crate::mamba2::ssd::serial`]),
 //! generalised over the `mimo_rank` axis. The `C·Bᵀ` product of K2 fuses the
-//! chunk and rank axes into one length `L·M`. K3 and K5 keep the axes apart.
-//! **Both** the γ-pass and the
+//! chunk and rank axes into one length `L·M`. K3 and K5 take the unfused
+//! operands, and K5 splits the fused `C·Bᵀ` again. **Both** the γ-pass and the
 //! β-pass of the double-SSD decomposition use these kernels (the caller
 //! pre-scales `v` by γ or β and shifts the β inputs).
 //!
@@ -21,8 +21,8 @@
 //!   — adds the intra- and inter-chunk parts into `y`.
 //!
 //! The values and gradients are identical to those of [`minimal`]. SISO
-//! (`mimo_rank = 1`) is the special case where the fused length equals the
-//! chunk length. The gradients use plain autodiff.
+//! (`mimo_rank = 1`) is the special case where the rank axes have size 1.
+//! The gradients use plain autodiff.
 
 #![allow(non_snake_case)]
 
@@ -39,7 +39,7 @@ impl Mamba3DoubleSsdInput {
     /// of the quadratic segsum approach in [`Self::double_ssd_minimal`].
     /// This is more memory-efficient for long sequences with many chunks.
     ///
-    /// SISO (mimo_rank=1) is the special case where the fused length equals the chunk length.
+    /// SISO (mimo_rank=1) is the special case where the rank axes have size 1.
     ///
     /// # Returns
     /// - `y_bntmhp`: `[batch, nchunks, chunk_tokens, mimo_rank, nheads, per_head_dim]`
@@ -330,8 +330,9 @@ pub fn k4_ssd_state_passing(
 /// Compute the chunk output by combining the intra-chunk (diagonal) and
 /// inter-chunk (off-diagonal) contributions.
 ///
-/// The MIMO causal mask uses an interleaved position ordering:
-/// `L_mimo[i,j] = exp(cumA[i//m] - cumA[j//m])` if `i//m >= j//m`, else 0.
+/// The MIMO causal mask is the decay of the positions, the same for each pair
+/// of ranks: `L_mimo[(t,m), (l,M)] = exp(cumA[row(t)] - cumA[l])` if
+/// `row(t) >= l`, else 0.
 ///
 /// This function applies no D skip: the caller adds it.
 ///

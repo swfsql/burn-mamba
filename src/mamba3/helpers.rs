@@ -670,8 +670,7 @@ pub fn mimo_outer_sum(
 /// SISO (`mimo_rank == 1`) rank-summed outer product: the single `v ⊗ k` as a
 /// broadcast multiply of `[b, h, p, 1]` by `[b, h, 1, r]`.
 ///
-/// Do not write this as `einsum!`: it changes the contracted axis of size 1
-/// into a `matmul`, and this twin exists to prevent that `matmul`.
+/// Not `einsum!`: it lowers to the `matmul` that this twin exists to prevent.
 pub fn mimo_outer_sum_siso(v_bmhp: Tensor<4>, k_bmhr: Tensor<4>) -> Tensor<4> {
     let v_bhp1: Tensor<4> = v_bmhp.squeeze_dim::<3>(1).unsqueeze_dim(3);
     let k_bh1r: Tensor<4> = k_bmhr.squeeze_dim::<3>(1).unsqueeze_dim(2);

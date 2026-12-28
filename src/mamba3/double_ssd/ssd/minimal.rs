@@ -16,7 +16,7 @@
 //! The MIMO causal mask `LM_mimo[i,j] = exp(cumA[i//m] - cumA[j//m])` for
 //! `i//m >= j//m` lets all `mimo_rank` ranks at the same position attend to
 //! each other, and keeps the causal order across positions. The code keeps
-//! the position and rank axes apart, so the mask is the decay of the
+//! the position and rank axes apart. So the mask is the decay of the
 //! positions, `exp(cumA[t] - cumA[l])` for `t >= l`, the same for each pair
 //! of ranks. (At `read_stride > 1` the Y shapes use `chunk_tokens` rows, not
 //! `chunk_len`.)
@@ -71,7 +71,7 @@ impl Mamba3DoubleSsdInput {
         let y_diag_bntmhp = {
             // The causal decay over (read position, write source): `segsum`'s
             // rectangular counterpart, which is what it *is* at `read_stride = 1`.
-            // l_base_bhntl[i,j] = exp(cumA[row(i)] - cumA[j]) if row(i) >= j, else 0
+            // l_base_bhntl[t,l] = exp(cumA[row(t)] - cumA[l]) if row(t) >= l, else 0
             let l_base_bhntl = {
                 let row: Tensor<5> =
                     helpers::read_positions::<4, 5>(a_cumsum_bhnl.clone(), 3, read_stride)
