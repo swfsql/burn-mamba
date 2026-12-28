@@ -21,7 +21,7 @@ use crate::standard_ssd;
 use burn_stack::utils::fprim::{F, san};
 use burn::backend::tensor::FloatTensor;
 use burn::backend::{Backend, Dispatch, backend_extension};
-use burn::tensor::Tensor;
+use burn::tensor::{Tensor, einsum};
 
 impl Mamba2SsdInput {
     /// Forward pass for the Mamba-2 SSD module (recompute-backward path).
@@ -42,7 +42,7 @@ impl Mamba2SsdInput {
         // ── Permutes ──────────────────────────────────────────────────────────────────
         // The reference computes Δ in Kernel 1. Here `Mamba2::forward` computes
         // it (step 4), before the chunk padding.
-        let dt_discretized_bhnl = input.dt_bnlh.permute([0, 3, 1, 2]);
+        let dt_discretized_bhnl: Tensor<4> = einsum!("bnlh->bhnl", input.dt_bnlh);
         assert_eq!(
             [batch, nheads, nchunks, chunk_len],
             dt_discretized_bhnl.dims()

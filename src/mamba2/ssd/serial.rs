@@ -32,6 +32,7 @@
 use crate::mamba2::prelude::*;
 use burn_stack::modules::sanity as san;
 use burn::prelude::*;
+use burn::tensor::einsum;
 
 impl Mamba2SsdInput {
     /// Forward pass for the Mamba-2 SSD module (serial-over-chunks form).
@@ -57,7 +58,7 @@ impl Mamba2SsdInput {
         // ── Permutes ──────────────────────────────────────────────────────────────────
         // The reference computes Δ in Kernel 1. Here `Mamba2::forward` computes
         // it (step 4), before the chunk padding.
-        let dt_discretized_bhnl = input.dt_bnlh.permute([0, 3, 1, 2]);
+        let dt_discretized_bhnl: Tensor<4> = einsum!("bnlh->bhnl", input.dt_bnlh);
         assert_eq!(
             [batch, nheads, nchunks, chunk_len],
             dt_discretized_bhnl.dims()
@@ -146,23 +147,17 @@ pub fn k1_ssd_chunk_cumsum(
     a_decay_h: Tensor<1>,
 ) -> (Tensor<4>, Tensor<3>) {
     let [batch, nheads, nchunks, chunk_len] = dt_discretized_bhnl.dims();
-    let da_cumsum_bhnl: Tensor<4> = {
-        let a_decay_bhnl = a_decay_h
-            // - 1/6: unsqueeze-dims: (a_decay_h [*]) -> (a_decay_1h11)
-            .unsqueeze_dims::<4>(&[0, 2, 3]) // a_decay_1h11
-            // - 2: expand: (a_decay_1h11) -> (a_decay_bhnl)
-            .expand([batch, nheads, nchunks, chunk_len]);
-        // - 3: mul: (dt_discretized_bhnl [*], a_decay_bhnl) -> (da_bhnl)
-        // - 4: cumsum: (da_bhnl) -> (da_cumsum_bhnl [out][*])
-        (dt_discretized_bhnl * a_decay_bhnl).cumsum(3)
-    };
+    // - 1/4: einsum: (dt_discretized_bhnl [*], a_decay_h [*]) -> (da_bhnl)
+    let da_bhnl: Tensor<4> = einsum!("bhnl,h->bhnl", dt_discretized_bhnl, a_decay_h);
+    // - 2: cumsum: (da_bhnl) -> (da_cumsum_bhnl [out][*])
+    let da_cumsum_bhnl = da_bhnl.cumsum(3);
     assert_eq!([batch, nheads, nchunks, chunk_len], da_cumsum_bhnl.dims());
 
     let da_chunk_end_bhn = da_cumsum_bhnl
         .clone()
-        // - 5: slice: (da_cumsum_bhnl [*]) -> (da_cumsum_bhn1)
+        // - 3: slice: (da_cumsum_bhnl [*]) -> (da_cumsum_bhn1)
         .slice(s![.., .., .., -1]) // da_cumsum_bhn1
-        // - 6/6: squeeze: (da_cumsum_bhn1) -> (da_chunk_end_bhn [out])
+        // - 4/4: squeeze: (da_cumsum_bhn1) -> (da_chunk_end_bhn [out])
         .squeeze_dim::<3>(3);
     assert_eq!([batch, nheads, nchunks], da_chunk_end_bhn.dims());
 
@@ -176,12 +171,9 @@ pub fn k1_ssd_chunk_cumsum(
 pub fn k2_ssd_bmm(c_bnlhr: Tensor<5>, b_bnlhr: Tensor<5>) -> Tensor<5> {
     let [batch, nchunks, chunk_len, nheads, _state_rank] = c_bnlhr.dims();
 
-    // - 1/3: swap_dims: (c_bnlhr [in][*]) -> (c_bnhlr)
-    let c_bnhlr = c_bnlhr.swap_dims(2, 3);
-    // - 2: permute: (b_bnlhr [in][*]) -> (b_bnhrl)
-    let b_bnhrl = b_bnlhr.permute([0, 1, 3, 4, 2]);
-    // - 3/3: matmul: (c_bnhlr, b_bnhrl) -> (cb_bnhll [out][!])
-    let cb_bnhll: Tensor<5> = c_bnhlr.matmul(b_bnhrl);
+    // Target position `t`, source position `l`.
+    // - 1/1: einsum: (c_bnlhr [in][*], b_bnlhr [in][*]) -> (cb_bnhll [out][!])
+    let cb_bnhll: Tensor<5> = einsum!("bnthr,bnlhr->bnhtl", c_bnlhr, b_bnlhr);
     assert_eq!(
         [batch, nchunks, nheads, chunk_len, chunk_len],
         cb_bnhll.dims()
@@ -206,66 +198,38 @@ pub fn k3_ssd_chunk_state(
     let [batch, nchunks, chunk_len, nheads, per_head_dim] = x_bnlhp.dims();
     let [.., state_rank] = b_bnlhr.dims();
 
-    // rearrange b and x to prepare them for the matmul
-    // - 1/15: permute: (x_bnlhp [in][*]) -> (x_bnhpl)
-    let x_bnhpl = x_bnlhp.clone().permute([0, 1, 3, 4, 2]);
-    assert_eq!(
-        [batch, nchunks, nheads, per_head_dim, chunk_len],
-        x_bnhpl.dims()
-    );
-    // - 2: swap_dims: (b_bnlhr [in][*]) -> (b_bnhlr)
-    let b_bnhlr = b_bnlhr.swap_dims(2, 3);
-    assert_eq!(
-        [batch, nchunks, nheads, chunk_len, state_rank],
-        b_bnhlr.dims()
-    );
+    // the scale of b
+    let b_bar_scale_bhnl = {
+        let da_cumsum_last_in_chunk_bhn1 =
+            // - 1/6: slice: (da_cumsum_bhnl [in][*]) -> (da_cumsum_last_in_chunk_bhn1)
+            da_cumsum_bhnl.clone().slice(s![.., .., .., -1]);
+        assert_eq!(
+            [batch, nheads, nchunks, 1],
+            da_cumsum_last_in_chunk_bhn1.dims()
+        );
 
-    // scale b
-    let b_scaled_bnhlr = {
-        let b_bar_scale_bhnl = {
-            let da_cumsum_last_in_chunk_bhn1 =
-                // - 6: slice: (da_cumsum_bhnl [in][*]) -> (da_cumsum_last_in_chunk_bhn1)
-                da_cumsum_bhnl.clone().slice(s![.., .., .., -1]);
-            assert_eq!(
-                [batch, nheads, nchunks, 1],
-                da_cumsum_last_in_chunk_bhn1.dims()
-            );
+        // - 2: expand: (da_cumsum_last_in_chunk_bhn1) -> (da_cumsum_last_bhnl)
+        let da_cumsum_last_bhnl =
+            da_cumsum_last_in_chunk_bhn1.expand([batch, nheads, nchunks, chunk_len]);
+        // - 3: sub: (da_cumsum_last_bhnl, da_cumsum_bhnl [from K1][*]) -> (da_delta_bhnl)
+        let da_delta_bhnl = da_cumsum_last_bhnl - da_cumsum_bhnl.clone();
+        // - 4: exp: (da_delta_bhnl) -> (forward_decay_to_chunk_end_bhnl [+])
+        let forward_decay_to_chunk_end_bhnl = da_delta_bhnl.exp();
+        assert_eq!(
+            [batch, nheads, nchunks, chunk_len],
+            forward_decay_to_chunk_end_bhnl.dims()
+        );
 
-            // - 7: expand: (da_cumsum_last_in_chunk_bhn1) -> (da_cumsum_last_bhnl)
-            let da_cumsum_last_bhnl =
-                da_cumsum_last_in_chunk_bhn1.expand([batch, nheads, nchunks, chunk_len]);
-            // - 8: sub: (da_cumsum_last_bhnl, da_cumsum_bhnl [from K1][*]) -> (da_delta_bhnl)
-            let da_delta_bhnl = da_cumsum_last_bhnl - da_cumsum_bhnl.clone();
-            // - 9: exp: (da_delta_bhnl) -> (forward_decay_to_chunk_end_bhnl [+])
-            let forward_decay_to_chunk_end_bhnl = da_delta_bhnl.exp();
-            assert_eq!(
-                [batch, nheads, nchunks, chunk_len],
-                forward_decay_to_chunk_end_bhnl.dims()
-            );
-
-            // - 10: mul: (forward_decay_to_chunk_end_bhnl [+], dt_discretized_bhnl [in][*]) -> (b_bar_scale_bhnl [+])
-            forward_decay_to_chunk_end_bhnl * dt_discretized_bhnl.clone()
-        };
-        assert_eq!([batch, nheads, nchunks, chunk_len], b_bar_scale_bhnl.dims());
-
-        // - 11: swap_dims: (b_bar_scale_bhnl [+]) -> (b_bar_scale_bnhl)
-        let b_bar_scale_bnhl = b_bar_scale_bhnl.swap_dims(1, 2);
-        assert_eq!([batch, nchunks, nheads, chunk_len], b_bar_scale_bnhl.dims());
-        let b_bar_scale_bnhlr = b_bar_scale_bnhl
-            // - 12: unsqueeze: (b_bar_scale_bnhl) -> (b_bar_scale_bnhl1)
-            .unsqueeze_dim::<5>(4) // b_bar_scale_bnhl1
-            // - 13: expand: (b_bar_scale_bnhl1) -> (b_bar_scale_bnhlr)
-            .expand([batch, nchunks, nheads, chunk_len, state_rank]);
-        // - 14: mul: (b_bnhlr, b_bar_scale_bnhlr) -> (b_scaled_bnhlr [+])
-        b_bnhlr * b_bar_scale_bnhlr
+        // - 5: mul: (forward_decay_to_chunk_end_bhnl [+], dt_discretized_bhnl [in][*]) -> (b_bar_scale_bhnl [+])
+        forward_decay_to_chunk_end_bhnl * dt_discretized_bhnl.clone()
     };
-    assert_eq!(
-        [batch, nchunks, nheads, chunk_len, state_rank],
-        b_scaled_bnhlr.dims()
-    );
+    assert_eq!([batch, nheads, nchunks, chunk_len], b_bar_scale_bhnl.dims());
 
-    // - 15/15: matmul: (x_bnhpl, b_scaled_bnhlr [+]) -> (intra_chunk_state_bnhpr [out][!])
-    let intra_chunk_state_bnhpr: Tensor<5> = x_bnhpl.matmul(b_scaled_bnhlr);
+    // The scale goes first, so that no (chunk_len, per_head_dim, state_rank)
+    // product forms.
+    // - 6/6: einsum: (b_bar_scale_bhnl [+], b_bnlhr [in][*], x_bnlhp [in][*]) -> (intra_chunk_state_bnhpr [out][!])
+    let intra_chunk_state_bnhpr: Tensor<5> =
+        einsum!("bhnl,bnlhr,bnlhp->bnhpr", b_bar_scale_bhnl, b_bnlhr, x_bnlhp);
     assert_eq!(
         [batch, nchunks, nheads, per_head_dim, state_rank],
         intra_chunk_state_bnhpr.dims()
@@ -382,133 +346,91 @@ pub fn k5_ssd_chunk_scan(
     let [batch, nchunks, chunk_len, nheads, per_head_dim] = x_bnlhp.dims();
     let device = x_bnlhp.device();
 
-    // Rearrange inputs to the common [batch, nchunks, nheads, ...] ordering used below.
-    // - 1/36: swap_dims: (da_cumsum_bhnl [*]) -> (da_cumsum_bnhl)
-    let da_cumsum_bnhl = da_cumsum_bhnl.swap_dims(1, 2);
-    san(&da_cumsum_bnhl);
-    // - 2: swap_dims: (dt_discretized_bhnl [*]) -> (dt_bnhl)
-    let dt_bnhl = dt_discretized_bhnl.swap_dims(1, 2);
-    san(&dt_bnhl);
-    // - 3: swap_dims: (x_bnlhp [*]) -> (x_bnhlp)
-    let x_bnhlp = x_bnlhp.clone().swap_dims(2, 3);
-    san(&x_bnhlp);
-
-    // B/C are already per head. So a swap_dims is enough.
-    let c_bnhlr = c_bnlhr.swap_dims(2, 3);
-    san(&c_bnhlr);
     san(&cb_bnhll);
 
     // ── BLUE: exp(dA[l]) · C[l,:] @ state_in^T ─────────────────────────────
     //
-    //   blue[b,n,h,l,p] = exp(da[b,n,h,l]) · Σ_r  c[b,n,h,l,r] · state[b,n,h,p,r]
+    //   blue[b,n,l,h,p] = exp(da[b,h,n,l]) · Σ_r  c[b,n,l,h,r] · state[b,n,h,p,r]
     //
-    //   [b,n,h,l,r] @ [b,n,h,r,p]  →  [b,n,h,l,p]
-    let exp_da_cumsum_bnhlp = da_cumsum_bnhl
-        .clone()
-        // - 11: exp: (da_cumsum_bnhl) -> (exp_da_cumsum_bnhl)
-        .exp()
-        // - 12: unsqueeze: (exp_da_cumsum_bnhl) -> (exp_da_cumsum_bnhl1)
-        .unsqueeze_dim::<5>(4) // exp_da_cumsum_bnhl1
-        // - 13: expand: (exp_da_cumsum_bnhl1) -> (exp_da_cumsum_bnhlp)
-        .expand([batch, nchunks, nheads, chunk_len, per_head_dim]);
-    san(&exp_da_cumsum_bnhlp);
-    // - 14: transpose: (chunk_input_state_bnhpr [!]) -> (chunk_input_state_bnhrp)
-    let chunk_input_state_bnhrp = chunk_input_state_bnhpr.transpose();
-    // - 15: matmul: (c_bnhlr, chunk_input_state_bnhrp) -> (blue_bnhlp)
-    let blue_scaled_bnhlp = c_bnhlr
-        .matmul(chunk_input_state_bnhrp)  // blue_bnhlp
-        // - 16: mul: (blue_bnhlp, exp_da_cumsum_bnhlp) -> (blue_scaled_bnhlp)
-        * exp_da_cumsum_bnhlp;
-    san(&blue_scaled_bnhlp);
+    // - 1/14: exp: (da_cumsum_bhnl [*]) -> (exp_da_cumsum_bhnl)
+    let exp_da_cumsum_bhnl = da_cumsum_bhnl.clone().exp();
+    san(&exp_da_cumsum_bhnl);
+    // - 2: einsum: (c_bnlhr [*], chunk_input_state_bnhpr [!], exp_da_cumsum_bhnl) -> (blue_bnlhp)
+    let blue_bnlhp: Tensor<5> = einsum!(
+        "bnlhr,bnhpr,bhnl->bnlhp",
+        c_bnlhr,
+        chunk_input_state_bnhpr,
+        exp_da_cumsum_bhnl
+    );
+    san(&blue_bnlhp);
 
     // ── ORANGE: causal CB_weighted @ X ──────────────────────────────────────
     //
-    //   orange[b,n,h,l,p] = Σ_{s≤l} CB[l,s] · exp(da[l]-da[s]) · dt[s] · x[s,p]
+    //   orange[b,n,t,h,p] = Σ_{l≤t} CB[t,l] · exp(da[t]-da[l]) · dt[l] · x[l,p]
     //
-    // Precompute the full lower-triangular weight matrix, then do a single matmul.
+    // Target position `t`, source position `l`. The decay matrix forms in the
+    // (batch, nheads, nchunks, ...) layout of da_cumsum_bhnl. One einsum then
+    // scales CB and sums over the source position.
     //
-    let da_cumsum_target_bnhll = da_cumsum_bnhl
+    let da_cumsum_target_bhnll = da_cumsum_bhnl
         .clone()
-        // - 17: unsqueeze: (da_cumsum_bnhl) -> (da_cumsum_bnhl1)
-        .unsqueeze_dim::<5>(4) // da_cumsum_bnhl1
-        // - 18: expand: (da_cumsum_bnhl1) -> (da_cumsum_target_bnhll)
-        .expand([batch, nchunks, nheads, chunk_len, chunk_len]);
-    san(&da_cumsum_target_bnhll);
-    let da_cumsum_source_bnhll = da_cumsum_bnhl
-        // - 19: unsqueeze: (da_cumsum_bnhl) -> (da_cumsum_bnh1l)
-        .unsqueeze_dim::<5>(3) // da_cumsum_bnh1l
-        // - 20: expand: (da_cumsum_bnh1l) -> (da_cumsum_source_bnhll)
-        .expand([batch, nchunks, nheads, chunk_len, chunk_len]);
-    san(&da_cumsum_source_bnhll);
-    // - 21: sub: (da_cumsum_target_bnhll, da_cumsum_source_bnhll) -> (da_cumsum_diff_bnhll)
-    let da_cumsum_diff_bnhll = da_cumsum_target_bnhll - da_cumsum_source_bnhll;
-    san(&da_cumsum_diff_bnhll);
+        // - 3: unsqueeze: (da_cumsum_bhnl [*]) -> (da_cumsum_bhnl1)
+        .unsqueeze_dim::<5>(4) // da_cumsum_bhnl1
+        // - 4: expand: (da_cumsum_bhnl1) -> (da_cumsum_target_bhnll)
+        .expand([batch, nheads, nchunks, chunk_len, chunk_len]);
+    san(&da_cumsum_target_bhnll);
+    let da_cumsum_source_bhnll = da_cumsum_bhnl
+        // - 5: unsqueeze: (da_cumsum_bhnl [*]) -> (da_cumsum_bhn1l)
+        .unsqueeze_dim::<5>(3) // da_cumsum_bhn1l
+        // - 6: expand: (da_cumsum_bhn1l) -> (da_cumsum_source_bhnll)
+        .expand([batch, nheads, nchunks, chunk_len, chunk_len]);
+    san(&da_cumsum_source_bhnll);
+    // - 7: sub: (da_cumsum_target_bhnll, da_cumsum_source_bhnll) -> (da_cumsum_diff_bhnll)
+    let da_cumsum_diff_bhnll = da_cumsum_target_bhnll - da_cumsum_source_bhnll;
+    san(&da_cumsum_diff_bhnll);
 
-    // Above the diagonal, step 22's `exp` can overflow. Like `segsum` in
+    // Above the diagonal, the `exp` of step 10 can overflow. Like `segsum` in
     // `minimal`, the upper triangle must be -inf before the `exp`.
-    // - 21.1: tril-mask: (0) -> (causal_mask_ll), expanded as a view to causal_mask_bnhll.
+    // - 8: tril-mask: (0) -> (causal_mask_ll), expanded as a view to causal_mask_bhnll.
     // true above the main diagonal, false at diagonal and below.
-    // Built at [L,L] and broadcast: the mask values do not depend on (b,n,h).
-    let causal_mask_bnhll: Tensor<5, burn::prelude::Bool> =
+    // Built at [L,L] and broadcast: the mask values do not depend on (b,h,n).
+    let causal_mask_bhnll: Tensor<5, burn::prelude::Bool> =
         Tensor::<2, burn::prelude::Bool>::tril_mask([chunk_len, chunk_len], 0, &device)
             .reshape([1, 1, 1, chunk_len, chunk_len])
-            .expand([batch, nchunks, nheads, chunk_len, chunk_len]);
-    // - 21.2: mask-fill: (da_cumsum_diff_bnhll, causal_mask_bnhll) -> (da_cumsum_diff_masked_bnhll)
+            .expand([batch, nheads, nchunks, chunk_len, chunk_len]);
+    // - 9: mask-fill: (da_cumsum_diff_bhnll, causal_mask_bhnll) -> (da_cumsum_diff_masked_bhnll)
     // Causal mask and exp stabilizer: above upper diagonal set to -inf.
-    let da_cumsum_diff_masked_bnhll =
-        da_cumsum_diff_bnhll.mask_fill(causal_mask_bnhll, f32::NEG_INFINITY);
+    let da_cumsum_diff_masked_bhnll =
+        da_cumsum_diff_bhnll.mask_fill(causal_mask_bhnll, f32::NEG_INFINITY);
 
-    // - 22: exp: (da_cumsum_diff_masked_bnhll) -> (da_cumsum_diff_exp_bnhll)
-    let da_cumsum_diff_exp_bnhll = da_cumsum_diff_masked_bnhll.exp();
-    san(&da_cumsum_diff_exp_bnhll);
-    let dt_source_bnhll = dt_bnhl
-        // - 23: unsqueeze: (dt_bnhl) -> (dt_bnh1l)
-        .unsqueeze_dim::<5>(3) // dt_bnh1l
-        // - 24: expand: (dt_bnh1l) -> (dt_source_bnhll)
-        .expand([batch, nchunks, nheads, chunk_len, chunk_len]);
-    san(&dt_source_bnhll);
+    // - 10: exp: (da_cumsum_diff_masked_bhnll) -> (da_cumsum_diff_exp_bhnll)
+    let da_cumsum_diff_exp_bhnll = da_cumsum_diff_masked_bhnll.exp();
+    san(&da_cumsum_diff_exp_bhnll);
 
-    // Steps 25, 26 and 29 (a multiplicative causal mask) are gone: the -inf of
-    // step 21.2 already zeroes the upper triangle.
-
-    //   [b,n,h,l,l] @ [b,n,h,l,p]  →  [b,n,h,l,p]
-    // - 27: mul: (cb_bnhll, da_cumsum_diff_exp_bnhll) -> (orange_lhs_partial1_bnhll)
-    let orange_lhs_partial1_bnhll = cb_bnhll * da_cumsum_diff_exp_bnhll;
-    san(&orange_lhs_partial1_bnhll);
-    // - 28: mul: (orange_lhs_partial1_bnhll, dt_source_bnhll) -> (orange_lhs_partial2_bnhll)
-    let orange_lhs_partial2_bnhll = orange_lhs_partial1_bnhll * dt_source_bnhll;
-    san(&orange_lhs_partial2_bnhll);
-    // - 30: matmul: (orange_lhs_partial2_bnhll, x_bnhlp) -> (orange_bnhlp)
-    let orange_bnhlp = orange_lhs_partial2_bnhll.matmul(x_bnhlp);
-    san(&orange_bnhlp);
+    // The -inf of step 9 zeroes the upper triangle, so no multiplicative
+    // causal mask is necessary.
+    // - 11: einsum: (cb_bnhll, da_cumsum_diff_exp_bhnll, dt_discretized_bhnl [*], x_bnlhp [*]) -> (orange_bnlhp)
+    let orange_bnlhp: Tensor<5> = einsum!(
+        "bnhtl,bhntl,bhnl,bnlhp->bnthp",
+        cb_bnhll,
+        da_cumsum_diff_exp_bhnll,
+        dt_discretized_bhnl,
+        x_bnlhp.clone()
+    );
+    san(&orange_bnlhp);
 
     // ── SKIP: D[h] · x[l,p] ─────────────────────────────────────────────────
     //
     //   D_HAS_HDIM = False: D is a scalar per head, shape [nheads].
     //   Triton: `acc += x_residual * D`
-    let skip_bnlhp = d_h
-        // - 31: unsqueeze-dims: (d_h [*]) -> (d_111h1)
-        .unsqueeze_dims::<5>(&[0, 1, 2, 4]) // d_111h1
-        // - 32: expand: (d_111h1) -> (d_bnlhp)
-        .expand([
-            batch,
-            nchunks,
-            chunk_len,
-            nheads,
-            per_head_dim,
-        ]) // d_bnlhp
-    // - 33: mul: (d_bnlhp, x_bnlhp[*]) -> (skip_bnlhp)
-    * x_bnlhp;
+    // - 12: einsum: (d_h [*], x_bnlhp [*]) -> (skip_bnlhp)
+    let skip_bnlhp: Tensor<5> = einsum!("h,bnlhp->bnlhp", d_h, x_bnlhp);
     san(&skip_bnlhp);
 
-    // Add BLUE + ORANGE, permute from [b,n,h,l,p] back to [b,n,l,h,p], then add SKIP.
-    // - 34: add: (blue_scaled_bnhlp, orange_bnhlp) -> (y_partial_bnhlp)
-    let y_partial_bnhlp = blue_scaled_bnhlp + orange_bnhlp;
-    san(&y_partial_bnhlp);
-    // - 35: swap_dims: (y_partial_bnhlp) -> (y_partial_bnlhp)
-    let y_partial_bnlhp = y_partial_bnhlp.swap_dims(2, 3);
+    // - 13: add: (blue_bnlhp, orange_bnlhp) -> (y_partial_bnlhp)
+    let y_partial_bnlhp = blue_bnlhp + orange_bnlhp;
     san(&y_partial_bnlhp);
-    // - 36/36: add: (y_partial_bnlhp, skip_bnlhp) -> (y_bnlhp [out])
+    // - 14/14: add: (y_partial_bnlhp, skip_bnlhp) -> (y_bnlhp [out])
     let y_bnlhp: Tensor<5> = y_partial_bnlhp + skip_bnlhp;
     san(&y_bnlhp);
 
