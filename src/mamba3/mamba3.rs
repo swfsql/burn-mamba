@@ -239,6 +239,7 @@ use burn::prelude::*;
 use burn::{
     module::{Module, Param},
     nn::{Initializer, Linear, LinearConfig},
+    tensor::einsum,
 };
 use burn_stack::utils::UntiedParam;
 
@@ -561,16 +562,17 @@ impl Mamba3 {
                 // it scales share the range. Their product and its backward
                 // overflow only if `|y|` is also above `√max`.
                 let max = log_precision_bth.dtype().finfo().expect("a float dtype").max;
-                let scale_bth = (-(ln_lambda_bth * omega_h.val().unsqueeze::<3>()))
+                let scale_bth = (-einsum!("bth,h->bth", ln_lambda_bth, omega_h.val()))
                     .clamp_max(0.5 * max.ln())
                     .exp();
-                y_btmhp * scale_bth.unsqueeze_dims::<5>(&[2, 4])
+                einsum!("btmhp,bth->btmhp", y_btmhp, scale_bth)
             }
             _ => y_btmhp,
         };
         match (&self.tropical_readout_hp, tropical_bth) {
             (Some(e_hp), Some(c_bth)) => {
-                y_btmhp + c_bth.unsqueeze_dims::<5>(&[2, 4]) * e_hp.val().unsqueeze::<5>()
+                let ce_bthp: Tensor<4> = einsum!("bth,hp->bthp", c_bth, e_hp.val());
+                y_btmhp + ce_bthp.unsqueeze_dim::<5>(2)
             }
             _ => y_btmhp,
         }
@@ -1439,7 +1441,7 @@ impl Mamba3 {
             .then(|| row_end.read_after_zeros(da_bsh.clone(), 1, lag))
             .and_then(|da_last_buh| crate::mamba3::helpers::tail_decay(da_last_buh, lag));
         let x_last_buhp = match tail_buh {
-            Some(tail_buh) => x_last_buhp * tail_buh.unsqueeze_dim::<4>(3),
+            Some(tail_buh) => einsum!("buhp,buh->buhp", x_last_buhp, tail_buh),
             None => x_last_buhp,
         };
         Some(TapFifo { b_bumhr: b_last_bumhr, x_buhp: x_last_buhp })
