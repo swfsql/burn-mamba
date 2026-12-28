@@ -93,6 +93,7 @@ use burn::{
     module::{Module, Param},
     nn::conv::{Conv1d, Conv1dConfig},
     nn::{Initializer, Linear, LinearConfig},
+    tensor::einsum,
 };
 
 // ---------------------------------------------------------------------------
@@ -1123,15 +1124,9 @@ mod step {
             let xbc_bv = {
                 let conv1d_v1k = self.conv1d.weight.val(); // [conv_dim, 1, conv_kernel]
                 assert_eq!([conv_dim, 1, conv_kernel], conv1d_v1k.dims());
+                let conv1d_vk = conv1d_v1k.squeeze_dim::<2>(1);
 
-                let conv1d_bvk = conv1d_v1k
-                    .swap_dims(0, 1) // conv1d_1vk
-                    .expand([batch, conv_dim, conv_kernel]); // conv1d_bvk
-                assert_eq!([batch, conv_dim, conv_kernel], conv1d_bvk.dims());
-
-                // Element-wise multiply and sum over the kernel axis.
-                let product_bvk = cache.conv_bvk.clone() * conv1d_bvk;
-                let mut xbc_bv = product_bvk.sum_dim(2).squeeze_dim(2);
+                let mut xbc_bv: Tensor<2> = einsum!("bvk,vk->bv", cache.conv_bvk.clone(), conv1d_vk);
                 assert_eq!([batch, conv_dim], xbc_bv.dims());
 
                 // Add the (optional) bias.
@@ -1172,7 +1167,7 @@ mod step {
             assert_eq!([nheads], a_head_decay_h.dims());
 
             // Āₜ = exp(Δₜ · A) ∈ (0, 1)   scalar per [batch, nheads]
-            let dta_bh = (dt_bh.clone() * a_head_decay_h.unsqueeze()).exp();
+            let dta_bh = einsum!("bh,h->bh", dt_bh.clone(), a_head_decay_h).exp();
             assert_eq!([batch, nheads], dta_bh.dims());
 
             // ── State update:  hₜ = Āₜ hₜ₋₁ + B̄ₜ xₜᵀ ───────────────────────
@@ -1182,53 +1177,43 @@ mod step {
 
             let ssm_shape_bhpr = [batch, nheads, per_head_dim, state_rank];
 
-            let dta_bhpr = dta_bh.unsqueeze_dims::<4>(&[2, 3]).expand(ssm_shape_bhpr);
-
             // B̄ₜ xₜᵀ = (Δₜ Bₜ) xₜᵀ
             let heads_per_group = nheads / ngroups;
-            let dtbx_bhpr = {
-                let x_bhpr = x_bhp.clone().unsqueeze_dim::<4>(3).expand(ssm_shape_bhpr);
-
-                // Expand B from _bgr → _bhpr, as `forward` does before the SSD
+            let dtbx_bhpr: Tensor<4> = {
+                // Expand B from _bgr → _bhr, as `forward` does before the SSD
                 // scan. Copy the projection of each group to its
                 // heads_per_group heads. So heads 0..(nheads/ngroups) belong to
                 // group 0, and so on.
-                let b_bhpr = b_bgr
+                let b_bhr = b_bgr
                     .unsqueeze_dim::<4>(2) // b_bg1r
                     .expand([batch, ngroups, heads_per_group, state_rank]) // b_bgHr
-                    .reshape([batch, nheads, state_rank]) // b_bhr
-                    .unsqueeze_dim::<4>(2) // b_bh1r
-                    .expand(ssm_shape_bhpr); // b_bhpr
+                    .reshape([batch, nheads, state_rank]); // b_bhr
 
-                let dt_bhpr = dt_bh.unsqueeze_dims::<4>(&[2, 3]).expand(ssm_shape_bhpr);
-
-                dt_bhpr * b_bhpr * x_bhpr // B̄ₜ xₜᵀ
+                // Δₜ·Bₜ forms first, at the size of b_bhr.
+                einsum!("bh,bhr,bhp->bhpr", dt_bh, b_bhr, x_bhp.clone()) // B̄ₜ xₜᵀ
             };
             assert_eq!(ssm_shape_bhpr, dtbx_bhpr.dims());
 
             // hₜ = Āₜ hₜ₋₁ + B̄ₜ xₜᵀ
-            cache.ssm_bhpr = cache.ssm_bhpr * dta_bhpr + dtbx_bhpr;
+            let decayed_ssm_bhpr: Tensor<4> = einsum!("bhpr,bh->bhpr", cache.ssm_bhpr, dta_bh);
+            cache.ssm_bhpr = decayed_ssm_bhpr + dtbx_bhpr;
             assert_eq!(ssm_shape_bhpr, cache.ssm_bhpr.dims());
 
             // ── Output:  yₜ = Cₜ hₜ + D xₜ ──────────────────────────────────
             let y_bi = {
-                // Cₜ hₜ: multiply C with hₜ element-wise, then sum over
-                // state_rank.
-                let c_bhpr = c_bgr
+                // Cₜ hₜ: a sum over state_rank. C is expanded from _bgr to
+                // _bhr, as B is above.
+                let c_bhr = c_bgr
                     .unsqueeze_dim::<4>(2) // c_bg1r
                     .expand([batch, ngroups, heads_per_group, state_rank]) // c_bgHr
-                    .reshape([batch, nheads, state_rank]) // c_bhr
-                    .unsqueeze_dim::<4>(2) // c_bh1r
-                    .expand(ssm_shape_bhpr); // c_bhpr
-                assert_eq!(ssm_shape_bhpr, c_bhpr.dims());
+                    .reshape([batch, nheads, state_rank]); // c_bhr
+                assert_eq!([batch, nheads, state_rank], c_bhr.dims());
 
-                let ch_bhp = (cache.ssm_bhpr.clone() * c_bhpr).sum_dim(3).squeeze_dim(3);
+                let ch_bhp: Tensor<3> = einsum!("bhpr,bhr->bhp", cache.ssm_bhpr.clone(), c_bhr);
                 assert_eq!([batch, nheads, per_head_dim], ch_bhp.dims());
 
                 // D xₜ:  per-head scalar skip.
-                let d_1h1 = self.d_h.val().unsqueeze_dims(&[0, 2]);
-                assert_eq!([1, nheads, 1], d_1h1.dims());
-                let skip_bhp = d_1h1.expand([batch, nheads, per_head_dim]) * x_bhp;
+                let skip_bhp: Tensor<3> = einsum!("h,bhp->bhp", self.d_h.val(), x_bhp);
                 assert_eq!([batch, nheads, per_head_dim], skip_bhp.dims());
 
                 let y_bhp = ch_bhp + skip_bhp;
