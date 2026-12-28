@@ -427,7 +427,8 @@ fn letter_words(text: &str) -> Vec<(usize, &str)> {
 /// occurrence is a run of words of `text` that equal the words of the key, with
 /// the same characters between them (for example one space). A letter before
 /// or after an occurrence cancels it, so `Tim` does not match `Timmy`, and
-/// `New Borvexila Bay` does not match `New Borvexila Bayside`.
+/// `New Borvexila Bay` does not match `New Borvexila Bayside`. A key that does
+/// not start and end with a letter causes a panic.
 pub fn word_occurrences(text: &str, key: &str) -> Vec<usize> {
     let letter = |b: Option<&u8>| b.is_some_and(u8::is_ascii_alphabetic);
     let (first, last) = (key.as_bytes().first(), key.as_bytes().last());

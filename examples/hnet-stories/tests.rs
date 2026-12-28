@@ -328,6 +328,8 @@ fn multiword_probe_stories_repeat_their_key_inside_sentences() {
         let key = keys[0];
         assert!(key.split(' ').count() >= 3, "{label}: {key:?}");
         let mentions = word_occurrences(text, key);
+        // The rule of the ticket. `repeated_names` also counts `"` and `\n`
+        // as a sentence start, and this test does not need them.
         let inside = mentions.iter().filter(|&&start| {
             let before = text.as_bytes()[..start].iter().rev().find(|&&b| b != b' ');
             before.is_some_and(|b| !matches!(b, b'.' | b'!' | b'?'))
