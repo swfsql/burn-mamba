@@ -393,7 +393,7 @@ impl Mamba3 {
         // of the readout.
         let x_bthp = last_micro4(x_bshp, self.spec.micro_steps);
         let mimo_x_hmp = self.mimo_x_hmp.as_ref().map(|p| p.val());
-        let v_raw_btmhp = helpers::build_v_with_mimo::<4, 5>(x_bthp, mimo_x_hmp.as_ref(), 2);
+        let v_raw_btmhp = helpers::build_v_with_mimo::<4, 5>(x_bthp, mimo_x_hmp.as_ref());
         let d_111h1 = self.d_h.val().unsqueeze_dims::<5>(&[0, 1, 2, 4]);
         let y_btmhp = y_btmhp + d_111h1 * v_raw_btmhp;
         san(&y_btmhp);

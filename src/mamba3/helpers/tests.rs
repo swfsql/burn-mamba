@@ -2,6 +2,10 @@
 //! boundary-β seed share [`mimo_outer_sum`]. These tests check the shared form
 //! against the einsum that it stands for.
 //!
+//! [`build_v_with_mimo`] makes the MIMO value tensor of the forward and the
+//! step. Its test compares it with the product of each element, computed on
+//! the host.
+//!
 //! [`prefix_sum`] is the blocked scan that the cumulative rotation angle uses
 //! instead of `Tensor::cumsum`. Its tests compare it against the
 //! **definition**, computed on the host, so they stay valid if `cumsum`
@@ -75,6 +79,83 @@ fn mimo_outer_sum_matches_einsum() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// build_v_with_mimo — the MIMO value tensor
+// ---------------------------------------------------------------------------
+
+/// A fixed value in `[-1, 1]` for each index. So each product stays small and
+/// exact enough in fp16.
+fn fixed_values(len: usize, step: usize) -> Vec<f32> {
+    (0..len).map(|i| ((i * step) % 13) as f32 / 6.0 - 1.0).collect()
+}
+
+/// `v[…, m, h, p] = x[…, h, p] · mimo_x[h, m, p]`, computed elementwise from
+/// host data, with `lead` the product of the leading axes of `x`.
+fn reference_v(x: &[f32], mimo_x: &[f32], lead: usize, dims_hmp: [usize; 3]) -> Vec<f32> {
+    let [nheads, mimo_rank, per_head_dim] = dims_hmp;
+    let mut out = vec![0.0f32; lead * mimo_rank * nheads * per_head_dim];
+    for a in 0..lead {
+        for m in 0..mimo_rank {
+            for h in 0..nheads {
+                for p in 0..per_head_dim {
+                    let xi = (a * nheads + h) * per_head_dim + p;
+                    let wi = (h * mimo_rank + m) * per_head_dim + p;
+                    let oi = ((a * mimo_rank + m) * nheads + h) * per_head_dim + p;
+                    out[oi] = x[xi] * mimo_x[wi];
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Checks [`build_v_with_mimo`] on `x` of shape `x_dims` (`[…, nheads,
+/// per_head_dim]`) against [`reference_v`]. With no `mimo_x`, the result is
+/// `x` with a unit rank axis before `nheads`.
+fn check_build_v<const D: usize, const DP1: usize>(x_dims: [usize; D], mimo_rank: usize) {
+    let device = test_device();
+    let nheads = x_dims[D - 2];
+    let per_head_dim = x_dims[D - 1];
+    let lead: usize = x_dims[..D - 2].iter().product();
+    let x_host = fixed_values(x_dims.iter().product(), 5);
+    let w_host = fixed_values(nheads * mimo_rank * per_head_dim, 7);
+    let x = Tensor::<1>::from_floats(x_host.as_slice(), &device).reshape(x_dims);
+    let mimo_x_hmp = Tensor::<1>::from_floats(w_host.as_slice(), &device)
+        .reshape([nheads, mimo_rank, per_head_dim]);
+
+    let mut want_dims = [0usize; DP1];
+    want_dims[..D - 2].copy_from_slice(&x_dims[..D - 2]);
+    want_dims[D - 2..].copy_from_slice(&[mimo_rank, nheads, per_head_dim]);
+    let got = build_v_with_mimo::<D, DP1>(x.clone(), Some(&mimo_x_hmp));
+    assert_eq!(want_dims, got.dims());
+    let got_host: Vec<f32> = got.to_data().try_into_vec_as().unwrap();
+    let want = reference_v(&x_host, &w_host, lead, [nheads, mimo_rank, per_head_dim]);
+    for (i, (g, w)) in got_host.iter().zip(want.iter()).enumerate() {
+        assert!(
+            (g - w).abs() < dtype_tol(1e-6),
+            "x_dims={x_dims:?} mimo_rank={mimo_rank} idx={i}: {g} vs {w}"
+        );
+    }
+
+    want_dims[D - 2] = 1;
+    let got = build_v_with_mimo::<D, DP1>(x, None);
+    assert_eq!(want_dims, got.dims());
+    let got_host: Vec<f32> = got.to_data().try_into_vec_as().unwrap();
+    let x_back: Vec<f32> = Tensor::<1>::from_floats(x_host.as_slice(), &device)
+        .to_data()
+        .try_into_vec_as()
+        .unwrap();
+    assert_eq!(x_back, got_host, "x_dims={x_dims:?}: the SISO arm changes x");
+}
+
+#[test]
+fn build_v_with_mimo_matches_the_direct_product() {
+    // Each axis has its own size, so a swapped axis fails the shape check.
+    check_build_v::<4, 5>([2, 6, 4, 5], 3);
+    check_build_v::<5, 6>([2, 6, 7, 4, 5], 3);
+    check_build_v::<4, 5>([2, 6, 4, 5], 1);
 }
 
 // ---------------------------------------------------------------------------

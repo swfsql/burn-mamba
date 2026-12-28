@@ -251,7 +251,7 @@ impl Mamba3 {
         // "double"-SSD forward is one pass.
         let mimo_x_hmp = self.mimo_x_hmp.as_ref().map(|p| p.val());
         let v_gamma_bnlmhp =
-            helpers::build_v_with_mimo::<5, 6>(x_gamma_bnlhp.clone(), mimo_x_hmp.as_ref(), 3);
+            helpers::build_v_with_mimo::<5, 6>(x_gamma_bnlhp.clone(), mimo_x_hmp.as_ref());
         // Every pass has the same resets: the passes are the terms of one
         // state. The γ pass holds the state of the origin. The start state of
         // a β pass is zero, as at the start of a call.
@@ -279,7 +279,7 @@ impl Mamba3 {
                 let b_prev_bnlmhr =
                     b_prev_bSmhr.reshape([batch, nchunks, chunk_len, mimo_rank, nheads, state_rank]);
                 let v_beta_bnlmhp =
-                    helpers::build_v_with_mimo::<5, 6>(x_beta_bnlhp, mimo_x_hmp.as_ref(), 3);
+                    helpers::build_v_with_mimo::<5, 6>(x_beta_bnlhp, mimo_x_hmp.as_ref());
                 let zero_bhpr = Tensor::zeros([batch, nheads, per_head_dim, state_rank], &device);
                 let input_beta = Mamba3DoubleSsdInput {
                     v_bnlmhp: v_beta_bnlmhp,
@@ -488,7 +488,7 @@ mod step {
                     Some(w_buh) => mass_buh * w_buh.clone(),
                     None => mass_buh,
                 };
-                let v_bumhp = helpers::build_v_with_mimo::<4, 5>(x_buhp, mimo_x_hmp.as_ref(), 2)
+                let v_bumhp = helpers::build_v_with_mimo::<4, 5>(x_buhp, mimo_x_hmp.as_ref())
                     * mass_buh.unsqueeze_dims::<5>(&[2, 4]);
                 san(&v_bumhp);
                 let write_bhpr = helpers::mimo_outer_sum(

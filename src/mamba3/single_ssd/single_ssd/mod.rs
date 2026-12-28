@@ -253,7 +253,7 @@ impl Mamba3 {
         let prev_fifo = |fifo: &Option<TapFifo>| {
             let TapFifo { b_bumhr, x_buhp } = fifo.clone().expect("a β tap keeps its tap FIFO");
             let v_prev_mimo_bumhp =
-                helpers::build_v_with_mimo::<4, 5>(x_buhp, mimo_x_hmp.as_ref(), 2);
+                helpers::build_v_with_mimo::<4, 5>(x_buhp, mimo_x_hmp.as_ref());
             (v_prev_mimo_bumhp, b_bumhr)
         };
         // The seed of the call, from the tap FIFO of the cache and the masses
@@ -295,8 +295,8 @@ impl Mamba3 {
         let pad = sequence_padded - sequence;
 
         // V passed to SSD is raw x with MIMO_V applied (not γ-scaled).
-        let v_bshmp = helpers::build_v_with_mimo::<4, 5>(x_bshp.clone(), mimo_x_hmp.as_ref(), 2);
-        // v_bshmp has axis order [b, s, m, h, p] (insert_dim=2 onto [b,s,h,p]).
+        let v_bshmp = helpers::build_v_with_mimo::<4, 5>(x_bshp.clone(), mimo_x_hmp.as_ref());
+        // v_bshmp has axis order [b, s, m, h, p] (the rank axis goes before `h`).
 
         // ── The lag-`u` correction band ───────────────────────────────────────
         // At lag 1 the key scale is wrong only on the diagonal, and

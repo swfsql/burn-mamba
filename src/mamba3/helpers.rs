@@ -31,7 +31,7 @@ use burn_stack::modules::RmsNorm;
 use burn_stack::modules::gqa_expand_to_heads;
 use burn_stack::modules::softplus;
 use burn::prelude::*;
-use burn::tensor::DType;
+use burn::tensor::{DType, einsum};
 
 /// Shift a per-position stream back by `lag`. The tap FIFO of the cache fills
 /// the first `lag` positions: `out[p] = stream[p − lag]`, or `prefix[p]` where
@@ -632,13 +632,12 @@ pub fn qk_norm_expand_bias<const D: usize, const DP1: usize>(
     // RmsNorm operates on the last dim only, so the leading shape passes through.
     let normed = norm.forward(raw_mgr);
     let expanded = gqa_expand_to_heads::<D, DP1>(normed, group_dim, nheads);
-    // Broadcast bias [nheads, mimo_rank, state_rank] → [1, ..., 1, mimo_rank, nheads, state_rank].
-    let bias = bias_hmr.swap_dims(0, 1).unsqueeze::<D>();
-    expanded + bias
+    // The bias broadcasts over the leading axes.
+    let bias_mhr: Tensor<3> = einsum!("hmr->mhr", bias_hmr);
+    expanded + bias_mhr.unsqueeze::<D>()
 }
 
-/// Rank-summed outer product `state[b, h, p, r] = Σₘ v[b, m, h, p] · k[b, m, h, r]`
-/// (`einsum('bmhp,bmhr->bhpr')`).
+/// Rank-summed outer product `state[b, h, p, r] = Σₘ v[b, m, h, p] · k[b, m, h, r]`.
 ///
 /// This is the per-token state contribution: each MIMO rank adds an outer
 /// product `v[m] ⊗ k[m]`, and the shared state accumulates their sum.
@@ -670,6 +669,9 @@ pub fn mimo_outer_sum(
 
 /// SISO (`mimo_rank == 1`) rank-summed outer product: the single `v ⊗ k` as a
 /// broadcast multiply of `[b, h, p, 1]` by `[b, h, 1, r]`.
+///
+/// Do not write this as `einsum!`: it changes the contracted axis of size 1
+/// into a `matmul`, and this twin exists to prevent that `matmul`.
 pub fn mimo_outer_sum_siso(v_bmhp: Tensor<4>, k_bmhr: Tensor<4>) -> Tensor<4> {
     let v_bhp1: Tensor<4> = v_bmhp.squeeze_dim::<3>(1).unsqueeze_dim(3);
     let k_bh1r: Tensor<4> = k_bmhr.squeeze_dim::<3>(1).unsqueeze_dim(2);
@@ -678,35 +680,23 @@ pub fn mimo_outer_sum_siso(v_bmhp: Tensor<4>, k_bmhr: Tensor<4>) -> Tensor<4> {
 
 /// General MIMO rank-summed outer product: a matmul contracting `mimo_rank`.
 pub fn mimo_outer_sum_mimo(v_bmhp: Tensor<4>, k_bmhr: Tensor<4>) -> Tensor<4> {
-    // v_bmhp [b, m, h, p] -> v_bhpm [b, h, p, m].
-    // k_bmhr [b, m, h, r] -> k_bhmr.
-    let v_bhpm = v_bmhp.permute([0, 2, 3, 1]);
-    let k_bhmr = k_bmhr.swap_dims(1, 2);
-    v_bhpm.matmul(k_bhmr)
+    einsum!("bmhp,bmhr->bhpr", v_bmhp, k_bmhr)
 }
 
-/// Build the MIMO value tensor `v = x ⊙ mimo_x` with broadcasting.
+/// Build the MIMO value tensor `v[…, m, h, p] = x[…, h, p] · mimo_x[h, m, p]`.
 ///
-/// Inserts a `mimo_rank` axis at `insert_dim`. When `mimo_x_hmp` is `None`
-/// (SISO), the new axis has size 1 and `x` goes through unchanged. Otherwise,
-/// broadcasting fills the new axis to size `mimo_rank`.
+/// Inserts a `mimo_rank` axis before the `nheads` axis of `x`
+/// (`[…, nheads, per_head_dim]`). When `mimo_x_hmp` is `None` (SISO), the new
+/// axis has size 1 and `x` goes through unchanged.
 ///
 /// `DP1 = D + 1`.
 pub fn build_v_with_mimo<const D: usize, const DP1: usize>(
     x: Tensor<D>,
     mimo_x_hmp: Option<&Tensor<3>>,
-    insert_dim: usize,
 ) -> Tensor<DP1> {
-    let x_with_rank_axis = x.unsqueeze_dim::<DP1>(insert_dim);
     match mimo_x_hmp {
-        None => x_with_rank_axis,
-        Some(mimo_x_hmp) => {
-            // mimo_x_hmp [nheads, mimo_rank, per_head_dim] → swap_dims to
-            // [mimo_rank, nheads, per_head_dim] → unsqueeze leading 1s. The
-            // result broadcasts against `x_with_rank_axis` over (batch, seq, …).
-            let mimo_x_broadcast = mimo_x_hmp.clone().swap_dims(0, 1).unsqueeze::<DP1>();
-            x_with_rank_axis * mimo_x_broadcast
-        }
+        None => x.unsqueeze_dim::<DP1>(D - 2),
+        Some(mimo_x_hmp) => einsum!("...hp,hmp->...mhp", x, mimo_x_hmp.clone()),
     }
 }
 
