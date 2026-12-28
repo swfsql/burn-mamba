@@ -2,7 +2,7 @@
 
 Repo: burn-mamba
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: ../burn-stack/.scratch/hybrid-hnet/issues/01-hnet-per-stack-block-configs.md
 
@@ -174,3 +174,120 @@ backend, as the other tests of `hybrid.rs` do.
 - `docs/adr/0016-*.md`, `.scratch/hybrid-layers/issues/03-hybrid-stack-integration.md`.
 
 ## Comments
+
+### Pin
+
+Both `rev` values are `c7619eab7d2e5e21e823abd556e92d61cd6f42bf` (burn-stack
+`c7619ea`, "Tickets: resolve hybrid-hnet 01", pushed). The Comments of ticket
+01 give `6d5d641`. `c7619ea` comes after it and changes only the ticket file
+of ticket 01, so the code is the same. The `[patch]` stays commented out.
+`cargo check` updated `Cargo.lock`. The version stays `0.101.0`.
+
+### Test result
+
+- `cargo test --lib family -- --test-threads=1`: 77 passed.
+- `cargo test --lib -- --test-threads=1`: 410 passed, 0 failed, 3 ignored.
+  `family::tests::hybrid` holds 19 tests: 10 of the flat hybrid network and 9
+  new tests of the hybrid H-Net.
+- `cargo test --examples -j 1 -- --test-threads=1`: 70 passed, 0 failed, 2
+  ignored. Exit 0.
+- `cargo check`, `cargo check --tests` and `cargo doc --all --no-deps`: no
+  warnings.
+- `./scripts/check.sh`: exit 0. The first run found one sentence of 32 words
+  in the crate doc of `src/lib.rs`. The second run passed after the fix.
+- Each comparison of the new tests passes at `dtype_tol(1e-4)`.
+
+Each new test passed at its first run. The mutation runs below check each of
+them.
+
+### Mutation result
+
+Each break was undone after its run.
+
+- **M1. `init` takes the first config of each list only.** 8 H-Net tests
+  fail.
+- **M2. `muon_plan` takes the first config of each list only.**
+  `the_muon_plan_of_a_hybrid_hnet_selects_each_weight_once` fails.
+- **M3. `from_mamba` always adds a decoder list.**
+  `from_mamba_gives_the_same_network_in_the_left_variant` fails.
+- **M4. The hybrid network of the `from_mamba` test builds under another
+  seed.** The logits check of that test fails.
+- **M5. `seeded` reads no parameter.** The JSON test and the `from_mamba`
+  test fail. A parameter of Burn draws its value at its first read.
+- **M6 and M7. `read_kv_cache = true` where the test asks for `false`: in the
+  stage half, then in the main half.**
+  `each_stack_of_a_hybrid_hnet_reads_its_own_options` fails on each.
+- **M8. The second window starts from no caches.**
+  `a_hybrid_hnet_splits_into_windows_through_the_caches` fails.
+- **M9. The padded forward takes no pad mask.**
+  `a_hybrid_hnet_padded_rows_match_each_row_alone` fails.
+- **M10. The MLP predictor keeps its output bias of −0.4.** The step test, the
+  window test and the fast-path test fail on the check "each stage keeps some
+  positions and drops some positions". The padded-rows test also has this
+  check now.
+
+### Decisions
+
+- The new test `each_stack_of_a_hybrid_hnet_reads_its_own_options`. The
+  fast-path test of the ticket checks that two runs are equal, so the break
+  "pass `read_kv_cache = true` where the test asks for `false`" cannot fail
+  it. The new test starts from a warm cache, where the fast path gives other
+  logits. It uses `Start` routing. Under `End`, a chunk that ends late in the
+  window changes the logits of that window by about 1e-7.
+- Each stack of the test network holds attention, so the options test does
+  not find a swap of the two halves. burn-stack splits the options.
+- `from_mamba` maps over `stage_blocks`, not over the stages. So a config with
+  a wrong stage count keeps that count, and `init` panics on it as for the
+  Mamba config.
+- `hnet_net` sets the output bias of each `MlpPredictor` to 0. With the
+  default bias of −0.4, a stage of the test can keep no position. The JSON,
+  path, Muon and `from_mamba` tests build through `config.init`, so they test
+  the default init.
+- The `from_mamba` test keeps the check of the same logits under one seed. The
+  two networks give the same logits when `seeded` reads each parameter once.
+- The config docs add the attention capacity rule of the spec.
+- `GLOSSARY.md` does not change. It names no hybrid config and no limit of the
+  H-Net.
+- `docs/agents/testing.md` (the seam row) and the crate doc of `src/lib.rs`
+  also name the hybrid H-Net.
+
+### Review result
+
+`/mattpocock-skills:code-review` of the commits since `1b7b968d2`. The two
+agents ran one after the other. Neither found a hard violation or a missing
+requirement in the code.
+
+Standards, fixed:
+
+- The doc of `muon_plan` named `HNetShape::muon_plan_of`. It names
+  `HNetVocabShape::muon_plan_of`, which the code calls.
+- The doc of `attention_of_width` said "Both cover `SEQ`". The longest
+  sequence is a warm window of 4 positions and then `SEQ` positions (16). The
+  doc says so.
+- A list item of the header of `src/family/tests/mod.rs` held a sentence
+  fragment.
+- Two statements of `each_stack_of_a_hybrid_hnet_reads_its_own_options` were
+  on one line.
+
+Standards, not changed:
+
+- `cache_row` and `right_pad` repeat `cache_row` and `pad_mask` of
+  `src/padding/tests.rs`. They are private helpers of two test modules, and
+  the ticket says to copy the tests.
+- The Muon report parse repeats the flat test. The ticket says to copy that
+  test.
+- The `'M'`/`'T'` layout strings stay, as the `'L'`/`'R'` characters of the
+  flat tests.
+- `HNET_MAIN_VARIANTS` stays a hand-set value. A test compares against a value
+  that it does not compute from the same constants.
+- `ratio_loss(3.0)` stays, as in `src/family/tests/block.rs`.
+
+Spec, fixed:
+
+- The doc of the options test states that it does not find a swap of the two
+  halves.
+- The Mutation result and the Decisions are in this file.
+
+Spec, not changed:
+
+- The pin is on `c7619ea`, not on `6d5d641` (see **Pin**).
