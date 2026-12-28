@@ -1,0 +1,93 @@
+{
+  "training": {
+    "optimizer": {
+      "fallback": {
+        "AdamW": {
+          "grad_clipping": {
+            "Value": 1.0
+          },
+          "beta_1": 0.9,
+          "beta_2": 0.999,
+          "epsilon": 8.1584695e-08,
+          "weight_decay": 0.1,
+          "cautious_weight_decay": true,
+          "amsgrad": false
+        }
+      },
+      "muon": {
+        "weight_decay": {
+          "penalty": 0.1
+        },
+        "momentum": {
+          "momentum": 0.95,
+          "dampening": 0.0,
+          "nesterov": true
+        },
+        "ns_coefficients": [
+          3.4445,
+          -4.775,
+          2.0315
+        ],
+        "epsilon": 1e-07,
+        "ns_steps": 5,
+        "adjust_lr_fn": "MatchRmsAdamW"
+      }
+    },
+    "num_epochs": 1000,
+    "batch_size": 10,
+    "num_workers": 2,
+    "lr": {
+      "Chain": [
+        {
+          "from": 0,
+          "lr": {
+            "Linear": {
+              "start": 0.0,
+              "end": 0.004,
+              "training_steps": 128
+            }
+          }
+        },
+        {
+          "from": 4630,
+          "lr": {
+            "Constant": {
+              "lr": 0.001
+            }
+          }
+        },
+        {
+          "from": 8000,
+          "lr": {
+            "CosineAnnealing": {
+              "max_lr": 0.001,
+              "min_lr": 0.0005,
+              "warmup_training_steps": 0,
+              "total_training_steps": 4000
+            }
+          }
+        }
+      ]
+    },
+    "seed": 0
+  },
+  "seq_len": 1024,
+  "run_len": 1,
+  "frontier": "Always",
+  "train_stories": 262144,
+  "valid_stories": 256,
+  "sample_chars": 400,
+  "sample_temperature": 0.8,
+  "pack": null,
+  "bucketing": {
+    "buckets": [
+      1024,
+      1536,
+      2048,
+      3072,
+      4160
+    ],
+    "batch_chars": 7450,
+    "probe": 0
+  }
+}

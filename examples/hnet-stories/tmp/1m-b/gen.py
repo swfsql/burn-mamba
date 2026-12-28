@@ -11,7 +11,21 @@ Supports all current burn-stack H-Net & Mamba-3 fields:
 - flast: 0 | 1 (force_last, per stage)
 - fstart: 0 | 1 (force_end_on_start on vocab network)
 - srot / mrot: Real1D | Complex2D | Quaternion4D | Rotor4D
-- srf / mrf: rotation_fraction per stage / main (fallback: rf)
+- srf / mrf: the rotated fraction of the state rank, per stage / main
+  (fallback: rf)
+- rr: the bound of one rotation micro-step, rr * pi * dt, for each kind
+- rinit: rotation_init_scale (1.0: the standard in_proj init)
+
+The Mamba-3 block of the current binary takes `rotation` as a
+`RotationConfig`. gen.py keeps the meaning of srot, srf, mrot, mrf and rr:
+- rotation: `{"Blocks": [rotor, quaternion, complex, real]}`. The kind gets
+  floor(state_rank * fraction), rounded down to even, of the state dims, in
+  whole blocks (4 dims for Quaternion4D and Rotor4D, 2 for Complex2D). Real1D
+  takes the rest. gen.py exits if the dims are not whole blocks.
+- rotation_range: rr for Complex2D and Real1D, rr / 2 for Quaternion4D and
+  Rotor4D (Rust bounds a quaternion micro-step by 2 * rotation_range * pi * dt).
+- rotation_sharing: the Rust default (PerHead for the quaternion kinds,
+  Shared for Complex2D).
 - mgr / emgr / dmgr / mmgr: Multi-Gate stream count (0 = Standard)
 - mgr_depth: 0 | 1 (apply MultiGateResidualConfig::depth_init_bias(L))
 - mgr_pvl: 0 | 1 (per_virtual_layer on MultiGate)
@@ -19,6 +33,56 @@ Supports all current burn-stack H-Net & Mamba-3 fields:
 - alphas_end + anneal=<start>:<end>: cosine anneal of the per-stage ratio
   weights from `alphas` to `alphas_end` over those training steps (both keys
   or none; the JSON keys are written only when set)
+
+The `model` is a `MambaHybridHNetVocabNetConfig` (see "Hybrid configs" in
+examples/hnet-stories/README.md). A Mamba-3 block is `{"Left": …}`, and an
+attention block is `{"Right": …}`. Each stage writes `{"encoder": [..],
+"decoder": [..]}` in `stage_blocks`, and the main stack writes `main_blocks`.
+A stack with no inserted layer writes one block config for all its real layers.
+
+Inserted layers:
+- att=<slots>: one causal softmax attention layer at each slot.
+- ctl=<slots>: one extra Mamba-3 layer at each slot, for the param control.
+  It is the Mamba block of its stack, with these overrides when set: ce=
+  (expand), cr= (state rank), cp= (head dim). Its rotation keeps the block
+  counts of the stack (the fraction applies to the state rank of the
+  stack). Give att= or ctl=, not both.
+- A slot is <stack>@<pos>, and a list of slots is comma-separated:
+  - <stack>: e<s> (the encoder of stage s), d<s> (the decoder of stage s) or
+    m (the main stack). s counts from 0, outermost first.
+  - <pos>: the count of applied Mamba layers before the new layer. 0 is
+    first, end is last, and mid is after floor(n/2) of the n applied Mamba
+    layers. Slots with the same position keep their order.
+- Presets (they need S=2):
+  - mirror = e0@end,d0@0,e1@end,d1@0,m@mid (attention last in each encoder,
+    first in each decoder),
+  - cartesia = e0@0,d0@end,e1@0,d1@end,m@mid (attention first in each
+    encoder, last in each decoder).
+- The k Mamba real layers of a stack keep the indices 0..k. Each inserted
+  layer gets the next real index (k, k+1, …). The schedule is the applied
+  Mamba sequence (Cyclic, Stretched or custom) with the new indices at their
+  slots, written as [n_applied, {"Custom": [..]}]. A sequence 0..n_real
+  writes null.
+- ainb=mamba (default): the Multi-Gate init bias (mgr_depth=1) counts the
+  applied Mamba layers only. So the Mamba layers start as in the config with
+  no inserted layer. ainb=recompute counts each applied layer, the inserted
+  ones too. The choice of Standard residuals (one applied layer) counts each
+  applied layer.
+- suntie / muntie keep their meaning (auto reads the Mamba layer counts).
+  "Norm" in the untied list of a stack covers each applied layer, the inserted
+  ones too.
+
+Attention settings (one value for each attention layer):
+- ah: the heads. The head dim is the width of the stack / ah.
+- acap: default_attention_capacity and default_max_window. It must cover the
+  longest training sequence plus start, rounded up to cmult. The longest
+  training sequence is the largest bucket (or seq * runlen with no buckets),
+  or a training sample of SAMPLE_CHARS if it is longer. gen.py exits if acap
+  is smaller: 4160 + 4 -> 4192 for the champion recipe.
+- arw: the rotary width. Empty gives the whole head dim.
+- atheta: the base of the rotary frequencies.
+- abias: 0 | 1, the biases of the 4 projections.
+- asw: the sliding window. Empty gives global attention.
 """
 import json
 import math
@@ -41,7 +105,7 @@ DEFAULTS = dict(
     md=160, mL=4, mV=8, mr=64, mp=16, me=2, mm=1, mng=1, mu=1, mmlp=0, mmgr=4,
     mrot="Complex2D", mrf="", muntie="auto", msched="Cyclic",
     # shared block defaults
-    rf=1.0, rr=2.0, trap="HorizontalCarryOver", bias=1, onorm=1, mlpmul=32,
+    rf=1.0, rr=2.0, rinit=1.0, trap="HorizontalCarryOver", bias=1, onorm=1, mlpmul=32,
     # network & H-Net recipe
     tie=0, start=2, init="ref", alpha=0.3, alphas="", cab=0.0, lrm="auto", cmult=32, smooth=64,
     # ratio-weight cosine anneal: alphas -> alphas_end over steps anneal=<start>:<end>
@@ -52,7 +116,21 @@ DEFAULTS = dict(
     stories=262144, vstories=256, epochs=1000, frontier="always", seed=0,
     workers=2, runlen=1,
     buckets="1024,1536,2048,3072,4160", bchars=7450,
+    # inserted layers (see the docstring): slots or a preset, the init-bias rule
+    att="", ctl="", ainb="mamba",
+    # attention settings
+    ah=4, acap=4224, arw="", atheta=10000.0, abias=1, asw="",
+    # Mamba-control overrides (empty: the value of the stack)
+    ce="", cr="", cp="",
 )
+
+# The characters of a training sample (`sample_chars` of training_config.json).
+SAMPLE_CHARS = 400
+
+PRESETS = {
+    "mirror": "e0@end,d0@0,e1@end,d1@0,m@mid",
+    "cartesia": "e0@0,d0@end,e1@0,d1@end,m@mid",
+}
 
 
 def per_stage(a, key, kind):
@@ -75,7 +153,34 @@ def depth_init_bias(n_mixing_layers):
     return math.log(beta / (1.0 - beta))
 
 
-def block(a, d, r, p, e, m, ng, rot, rf, untie=0, u=1, bc=0):
+ROTATION_KINDS = ("Rotor4D", "Quaternion4D", "Complex2D", "Real1D")
+BLOCK_DIMS = {"Rotor4D": 4, "Quaternion4D": 4, "Complex2D": 2, "Real1D": 1}
+
+
+def rotation(rot, rf, r):
+    """The `RotationConfig` of `rot` over the fraction `rf` of the state rank `r`."""
+    if rot not in ROTATION_KINDS:
+        sys.exit(f"rotation {rot}: give one of {', '.join(ROTATION_KINDS)}")
+    counts = [0, 0, 0, -1]
+    if rot == "Real1D":
+        return {"Blocks": counts}
+    dims = int(r * rf)
+    dims -= dims % 2
+    bd = BLOCK_DIMS[rot]
+    if dims == 0 or dims % bd:
+        sys.exit(f"{rot} with fraction {rf} of state rank {r}: {dims} dims is not a positive count "
+                 f"of whole {bd}-dim blocks")
+    k = ROTATION_KINDS.index(rot)
+    if dims == r:
+        counts = [0, 0, 0, 0]
+        counts[k] = -1
+    else:
+        counts[k] = dims // bd
+    return {"Blocks": counts}
+
+
+def block(a, d, r, p, e, m, ng, rot, rf, untie=0, u=1, bc=0, rot_rank=None):
+    """A Mamba-3 block. `rot_rank` (default `r`) is the state rank that sets the rotated dims."""
     if untie == "light":
         untied = ["DtBias", "D", "BNorm", "CNorm", "OutNorm"] + (["BBias", "CBias"] if bc else [])
     elif untie:
@@ -89,8 +194,11 @@ def block(a, d, r, p, e, m, ng, rot, rf, untie=0, u=1, bc=0):
         "a_floor": 0.0001, "dt_min": 0.001, "dt_max": 0.1,
         "dt_init_floor": 0.0001, "dt_limit": [0.0, 65504.0],
         "has_proj_bias": bool(a["bias"]),
-        "rotation_fraction": rf, "has_outproj_norm": bool(a["onorm"]),
-        "rotation": rot, "rotation_range": a["rr"],
+        "has_outproj_norm": bool(a["onorm"]),
+        "rotation": rotation(rot, rf, r if rot_rank is None else rot_rank),
+        "rotation_range": float(a["rr"]) / (2.0 if BLOCK_DIMS[rot] == 4 else 1.0),
+        "rotation_sharing": {"rotor": "PerHead", "quaternion": "PerHead", "complex": "Shared"},
+        "rotation_init_scale": float(a["rinit"]),
         "siso_specialization": True, "siso_specialization_decode": True,
         "untied": untied,
     }}
@@ -115,12 +223,100 @@ def schedule(sched, virtual, layers):
     return {"Custom": idx}
 
 
-def stack(a, d, layers, mlp, mgr, virtual=0, untie=0, sched="Cyclic"):
-    n_applied = layers if virtual in (0, layers) else virtual
+def applied(sched, virtual, layers):
+    """The real index of each applied layer, as burn-stack's `Schedule::real_idx` gives it."""
+    if virtual in (0, layers):
+        return list(range(layers))
+    if sched == "Cyclic":
+        return [i % layers for i in range(virtual)]
+    if sched == "Stretched":
+        return [i * layers // virtual for i in range(virtual)]
+    return schedule(sched, virtual, layers)["Custom"]
+
+
+def slots(a):
+    """The kind of the inserted layers ("att", "ctl" or None) and {stack: [pos, ...]}."""
+    if str(a["att"]) and str(a["ctl"]):
+        sys.exit(f"att={a['att']} and ctl={a['ctl']}: give att= or ctl=, not both")
+    kind = "att" if str(a["att"]) else ("ctl" if str(a["ctl"]) else None)
+    if kind != "ctl" and any(str(a[k]) for k in ("ce", "cr", "cp")):
+        sys.exit("ce=, cr= and cp= set the layers of ctl=: give ctl= too")
+    if kind is None:
+        return None, {}
+    spec = str(a[kind])
+    if spec in PRESETS:
+        if a["S"] != 2:
+            sys.exit(f"{kind}={spec}: the preset names stages 0 and 1, so it needs S=2 (S={a['S']})")
+        spec = PRESETS[spec]
+    out = {}
+    for slot in spec.split(","):
+        st, sep, pos = slot.partition("@")
+        stage_ok = st == "m" or (st[:1] in ("e", "d") and st[1:].isdigit() and int(st[1:]) < a["S"])
+        if not (sep and stage_ok and (pos in ("mid", "end") or pos.isdigit())):
+            sys.exit(f"{kind}={a[kind]}: the slot {slot} is not <stack>@<pos> with <stack> e<s>, d<s> "
+                     f"or m (s < S={a['S']}) and <pos> a count, mid or end")
+        out.setdefault(st, []).append(pos)
+    return kind, out
+
+
+def insert(mamba, layers, name, positions):
+    """The applied sequence `mamba` with the real indices layers, layers+1, … at `positions`."""
+    n = len(mamba)
+    at = []
+    for pos in positions:
+        p = {"end": n, "mid": n // 2}.get(pos)
+        p = int(pos) if p is None else p
+        if p > n:
+            sys.exit(f"the slot {name}@{pos}: the stack {name} applies {n} Mamba layers, so <pos> is at most {n}")
+        at.append(p)
+    seq = []
+    for i in range(n + 1):
+        seq += [layers + j for j, p in enumerate(at) if p == i]
+        seq += mamba[i:i + 1]
+    return seq
+
+
+def attention(a, d):
+    """A CausalSoftmaxAttentionConfig of width `d`, with each field that Rust writes."""
+    if d % a["ah"]:
+        sys.exit(f"ah={a['ah']}: the heads must divide the width {d} of the stack")
+    return {
+        "attention": {
+            "d_model": d, "n_heads": a["ah"],
+            "default_max_window": a["acap"], "default_attention_capacity": a["acap"],
+            "scale": None, "softcap": None,
+            "rotary_width": int(a["arw"]) if str(a["arw"]) else None,
+            "query_bias": bool(a["abias"]), "key_bias": bool(a["abias"]),
+            "value_bias": bool(a["abias"]), "output_bias": bool(a["abias"]),
+            "initializer": {"KaimingUniform": {"gain": 1.0 / math.sqrt(3.0), "fan_out_only": False}},
+            "rotary_theta": float(a["atheta"]),
+        },
+        "sliding_window": int(a["asw"]) if str(a["asw"]) else None,
+    }
+
+
+def check_acap(a):
+    """Exit unless acap covers the longest training sequence (see the docstring)."""
+    if a["buckets"]:
+        longest, what = max(int(s) for s in a["buckets"].split(",")), "the largest bucket"
+    else:
+        longest, what = a["seq"] * a["runlen"], "seq * runlen"
+    if SAMPLE_CHARS > longest:
+        longest, what = SAMPLE_CHARS, "a training sample"
+    need = -(-(longest + a["start"]) // a["cmult"]) * a["cmult"]
+    if a["acap"] < need:
+        sys.exit(f"acap={a['acap']}: the longest training sequence needs {need} ({what}: {longest} "
+                 f"characters, plus start={a['start']}, rounded up to cmult={a['cmult']})")
+
+
+def stack(a, d, layers, mlp, mgr, virtual=0, untie=0, sched="Cyclic", name="", positions=()):
+    mamba = applied(sched, virtual, layers)
+    seq = insert(mamba, layers, name, positions)
+    n_real, n_applied = layers + len(positions), len(seq)
     if mgr == 0 or n_applied <= 1:
         residuals = "Standard"
     else:
-        n_mix = n_applied - (mgr - 1)
+        n_mix = (n_applied if a["ainb"] == "recompute" else len(mamba)) - (mgr - 1)
         ib = depth_init_bias(n_mix) if (a["mgr_depth"] and n_mix > 0) else 0.0
         residuals = {"MultiGate": {
             "n_stream": mgr,
@@ -128,9 +324,13 @@ def stack(a, d, layers, mlp, mgr, virtual=0, untie=0, sched="Cyclic"):
             "init_bias_offset": 0.0,
             "per_virtual_layer": bool(a["mgr_pvl"]),
         }}
+    if not positions:
+        virtual_layers = None if virtual in (0, layers) else [virtual, schedule(sched, virtual, layers)]
+    else:
+        virtual_layers = None if seq == list(range(n_real)) else [n_applied, {"Custom": seq}]
     return {
-        "n_real_layers": layers,
-        "n_virtual_layers": None if virtual in (0, layers) else [virtual, schedule(sched, virtual, layers)],
+        "n_real_layers": n_real,
+        "n_virtual_layers": virtual_layers,
         "grad_horizon": None, "class_latents": [],
         "ignore_first_residual": False, "ignore_last_residual": False,
         "residuals": residuals,
@@ -167,10 +367,32 @@ def model(a):
         if a["suntie"] == "auto" else ("light" if a["suntie"] == "light" else bool(int(a["suntie"])))
         for s in range(S)
     ]
+    if a["ainb"] not in ("mamba", "recompute"):
+        sys.exit(f"ainb={a['ainb']}: give mamba or recompute")
+    kind, sl = slots(a)
+    if kind == "att":
+        check_acap(a)
+
+    def blocks(name, layers, d, r, p, e, *rest):
+        """The block list of the stack `name`: one Mamba config, or one for each real layer.
+        `rest` holds the other arguments of `block` after `e`."""
+        mamba = {"Left": block(a, d, r, p, e, *rest)}
+        positions = sl.get(name, [])
+        if not positions:
+            return [mamba]
+        if kind == "att":
+            extra = {"Right": attention(a, d)}
+        else:
+            over = lambda key, v: int(a[key]) if str(a[key]) else v
+            extra = {"Left": block(a, d, over("cr", r), over("cp", p), over("ce", e), *rest, rot_rank=r)}
+        return [mamba] * layers + [extra] * len(positions)
+
     stages = [
         {
-            "encoder": stack(a, ds[s], enc[s], mlps[s], emgrs[s], evs[s], bool(sunties[s]), escheds[s]),
-            "decoder": stack(a, ds[s], dec[s], mlps[s], dmgrs[s], dvs[s], bool(sunties[s]), dscheds[s]),
+            "encoder": stack(a, ds[s], enc[s], mlps[s], emgrs[s], evs[s], bool(sunties[s]), escheds[s],
+                             f"e{s}", sl.get(f"e{s}", [])),
+            "decoder": stack(a, ds[s], dec[s], mlps[s], dmgrs[s], dvs[s], bool(sunties[s]), dscheds[s],
+                             f"d{s}", sl.get(f"d{s}", [])),
             "routing_mode": rmodes[s],
             "router_kind": rkinds[s],
             "learnable_init_smooth": ismooths[s],
@@ -185,7 +407,8 @@ def model(a):
         if a["muntie"] == "auto"
         else ("light" if a["muntie"] == "light" else bool(int(a["muntie"])))
     )
-    main = stack(a, a["md"], a["mL"], a["mmlp"], a["mmgr"], a["mV"], bool(muntie), a["msched"])
+    main = stack(a, a["md"], a["mL"], a["mmlp"], a["mmgr"], a["mV"], bool(muntie), a["msched"],
+                 "m", sl.get("m", []))
     if a["lrm"] == "auto":
         lrm = [math.sqrt(a["md"] / ds[s] * math.prod(targets[s:])) for s in range(S)] + [1.0]
     else:
@@ -218,14 +441,15 @@ def model(a):
                 "force_end_on_start": bool(a["fstart"]),
             },
             "stage_blocks": [
-                block(a, ds[s], rs[s], ps[s], es[s], ms[s], ngs[s], rots[s], srfs[s],
-                      sunties[s], us[s], int(a["subc"]))
+                {
+                    half: blocks(f"{half[0]}{s}", layers[s], ds[s], rs[s], ps[s], es[s], ms[s], ngs[s],
+                                 rots[s], srfs[s], sunties[s], us[s], int(a["subc"]))
+                    for half, layers in (("encoder", enc), ("decoder", dec))
+                }
                 for s in range(S)
             ],
-            "main_block": block(
-                a, a["md"], a["mr"], a["mp"], a["me"], a["mm"], a["mng"], a["mrot"], mrf,
-                muntie, a["mu"],
-            ),
+            "main_blocks": blocks("m", a["mL"], a["md"], a["mr"], a["mp"], a["me"], a["mm"], a["mng"],
+                                  a["mrot"], mrf, muntie, a["mu"]),
         },
         "ratio_targets": targets,
         "ratio_weight": a["alpha"],
@@ -271,7 +495,7 @@ def training(a):
         },
         "seq_len": a["seq"], "run_len": a["runlen"],
         "frontier": frontier, "train_stories": a["stories"],
-        "valid_stories": a["vstories"], "sample_chars": 400,
+        "valid_stories": a["vstories"], "sample_chars": SAMPLE_CHARS,
         "sample_temperature": 0.8, "pack": None,
         "bucketing": None if not a["buckets"] else {
             "buckets": [int(s) for s in a["buckets"].split(",")],
