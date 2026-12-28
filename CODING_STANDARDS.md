@@ -11,6 +11,23 @@ paths, banned test patterns and STE-100 lint) run in `scripts/check.sh`.
   `cargo check` and `cargo doc --all --no-deps` free of warnings.
 - In `Cargo.toml`, if `burn-stack` also has a feature, forward that feature to
   it (ADR-0002). Add every new cubecl backend feature to `build.rs` as well.
+- Write a contraction, outer product, multi-axis reduction, axis reorder or
+  broadcast scale (one that needs an `unsqueeze` or an `expand`) as one
+  `burn::tensor::einsum!` call (the literal macro, never `Tensor::einsum`). On
+  `F<B, D>`, use `f_einsum!` of burn-stack, with the same rules. The
+  subscripts are the shape-suffix letters of the operands
+  (`einsum!("bnlhr,bnhpr->bnlhp", c_bnlhr, state_bnhpr)`). A suffix that
+  repeats a letter for two axes takes the subscripts of "Einsum subscripts" in
+  `docs/notation.md`. In a call with three or more operands, order the
+  operands so that no intermediate is larger than necessary: `einsum!`
+  contracts from left to right. Exceptions:
+  - The SISO twins: `mimo_outer_sum_siso`, `step_readout_siso` and the `qk`
+    dot of `y_diag_correction_siso` and of its `F` twin. `einsum!` changes a
+    contracted axis of size 1 into a `matmul`, and the twin exists to prevent
+    that `matmul`.
+  - A test oracle that computes the direct form of a contraction, when the
+    code under test uses `einsum!` for that contraction. Then the test and the
+    code do not share one executor.
 - Do not run `cargo fmt`. Edit files with Edit and Write tools only.
 
 ## Test devices and assertions

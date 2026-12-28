@@ -40,3 +40,23 @@ In the softmax attention family, three letters have another meaning:
 
 The `R` of the Mamba-3 paper is the `M` of our comments: both are `mimo_rank`.
 A shape letter `R` is a relation of `r`, the state rank.
+
+## Einsum subscripts
+
+The subscripts of an operand in an `einsum!` call are the suffix letters of
+its name: `einsum!("bnlhr,bnhpr->bnlhp", c_bnlhr, state_bnhpr)`. A label that
+repeats inside one operand is a diagonal in einsum. So an operand whose suffix
+repeats a letter for two different axes takes the subscripts below. The table
+also gives the subscripts of the axes that have no letter in the table above.
+
+| Axes | Suffix | Subscripts |
+|---|---|---|
+| Intra-chunk target and source positions | `ll` (`cb_bnhll`) | target `t`, source `l` |
+| The same, with `chunk_len·mimo_rank` fused (shared kernels) | `TMLM`, `LM` (`cb_bnhTMLM`, `b_bnLMhr`) | target `T` = `t·m`, source `L` = `l·m` |
+| Mamba-3 MIMO read rank and write rank | `mM` (`qk_dot_bnlhmM`) | read `m`, write `M` |
+| Chunk-to-chunk state scan, each `nchunks + 1` | `NN` (`decay_chunk_bhNN`) | target `K`, source `N` |
+| Token-band taps | `J` (`weight_btJh`) | `J` |
+
+The names keep their suffixes. Only the subscripts change, for example
+`einsum!("bnthr,bnlhr->bnhtl", c_bnlhr, b_bnlhr)` gives `cb_bnhll`. In a
+subscript, `t` is the target position and not `tokens`.
