@@ -2,7 +2,7 @@
 
 Repo: burn-mamba
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: 04-mamba2-tensor-paths-and-notation.md
 
@@ -25,18 +25,18 @@ converts the `F` code of the recalculated paths. The pin does not move.
 
 From `inventory/M2.md` (nothing was compiled, so check each equation):
 
-- [ ] M2-04 (state-to-output) at its single-SSD locations, if ticket 05 left
+- [x] M2-04 (state-to-output) at its single-SSD locations, if ticket 05 left
   them.
-- [ ] M2-06 (strict-lower intra-chunk, serial and minimal).
-- [ ] M2-07 `y_diag_correction_mimo`.
-- [ ] M2-08 `y_diag_correction_siso`: only the scale part. The `qk` dot stays
+- [x] M2-06 (strict-lower intra-chunk, serial and minimal).
+- [x] M2-07 `y_diag_correction_mimo`.
+- [x] M2-08 `y_diag_correction_siso`: only the scale part. The `qk` dot stays
   as `mul` + `sum_dim` (spec, "Excluded sites").
-- [ ] M2-09 `token_band_correction` (`J` = taps).
-- [ ] M2-10 the per-chunk seeds of `forward_single_ssd_packed` (partial).
-- [ ] The broadcast scales with no sum in this code (M2, "Not candidates", the
+- [x] M2-09 `token_band_correction` (`J` = taps).
+- [x] M2-10 the per-chunk seeds of `forward_single_ssd_packed` (partial).
+- [x] The broadcast scales with no sum in this code (M2, "Not candidates", the
   "Broadcast scales" bullet: `b * scale_bnlh11` at its `Tensor` locations,
   `v_prev * nu_head`). Skip the ones in `F` code (ticket 11).
-- [ ] Fused or unfused operands: as ticket 05 (spec, "Fused shared kernels").
+- [x] Fused or unfused operands: as ticket 05 (spec, "Fused shared kernels").
 
 ## Tests
 
@@ -47,10 +47,10 @@ and `src/mamba3/single_ssd/single_ssd/tests.rs`), "Forward/step parity"
 direct form" (`src/mamba3/single_ssd/token_band/tests.rs`: its `reference`
 oracle M2-25 stays hand-written).
 
-- [ ] Change the minimal and the serial forms in separate commits.
-- [ ] All existing tests pass at their existing tolerances (see ticket 04,
+- [x] Change the minimal and the serial forms in separate commits.
+- [x] All existing tests pass at their existing tolerances (see ticket 04,
   "Tests", for a failure by tolerance).
-- [ ] `cargo test --lib -- --test-threads=1`, `./scripts/check.sh` and
+- [x] `cargo test --lib -- --test-threads=1`, `./scripts/check.sh` and
   `cargo test --examples -j 1 -- --test-threads=1` pass.
 
 ## References
@@ -63,3 +63,36 @@ oracle M2-25 stays hand-written).
   §11.
 
 ## Comments
+
+- Commits:
+  - `2ec5611`: the minimal form.
+  - `2f4854c`: the serial form.
+  - `d492d0b`: the diagonal correction.
+  - `845f4d9` and `e5a9846`: the token band.
+  - `7898c20`: the packed seeds and the ν scale.
+  - `048dac2`: the K4 chunk decay of the Mamba-3 serial form.
+  - `6529ea6`: the review fixes.
+- No tolerance changed. No public signature changed, so the version stays.
+- At `6529ea6`, these pass: `cargo test --lib -- --test-threads=1` (411
+  passed, 3 ignored), `cargo test --examples -j 1 -- --test-threads=1`,
+  `./scripts/check.sh` with its prose step, and the Mamba-3 lib tests with
+  `--features dev-f16` (263 passed, 5 ignored).
+- Choices that differ from the inventory:
+  - `k2_ssd_bmm` keeps its fused output. So `k2_ssd_bmm`, `k5_ssd_chunk_scan`
+    and `k5_single_ssd_chunk_scan` keep their `pub` signatures. The serial
+    K5 splits the fused CB to `cb_bnhtmlM`, as the double-SSD K5 does. The
+    cost is a fuse and split round-trip of CB. An unfused K2 (rank 7) is an
+    option for later, with a minor version bump.
+  - The diagonal correction scales the Gram matrix by γ before the product
+    with V, in both branches (`c, b, gamma, v` and `qk, gamma, v`). The
+    intermediate is then `m × M` per head, not `m × p`. M2-07 kept the old
+    order.
+  - The token band is one call, `"btmhr,btJMhr,btJh,btJMhp->btmhp"`. The
+    weight scales the Gram matrix, not V.
+  - The minimal form also converts the `Δ` permute (M2-22) at its
+    single-SSD location.
+- One site that the ticket does not list is now `einsum!`: the K4 chunk
+  decay of the Mamba-3 serial form (`"bh,bhpr->bhpr"`, as the Mamba-2 twin
+  of ticket 04).
+- Left over: the strict decay block of the serial and the minimal form is
+  almost the same code. A shared helper is optional.
