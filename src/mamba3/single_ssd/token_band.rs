@@ -62,6 +62,7 @@
 //! relative *rotation* needs no factor, because `C̄`/`B̄` already carry it.
 
 use burn::prelude::*;
+use burn::tensor::einsum;
 
 /// The intra-token part of the `lag`-wide correction band, to be **subtracted**
 /// from the single-SSD output at token resolution.
@@ -116,28 +117,25 @@ pub fn token_band_correction(
         .narrow(2, 0, taps);
     let weight_btJh = excess_btJh * decay_btJh;
 
-    // ── Fuse (tap, mimo_rank): outer products into one accumulator ───────────
-    let fused = taps * mimo_rank;
+    // ── The tapped positions of each token, weighted ──────────────────────────
+    // In the subscripts below, `t` is the token (the read axis), `M` is the
+    // write rank of the source (`m_in`) and `m` is the read rank of `C`
+    // (`m_out`).
     let v_btJmhp = v_bsmhp
         .reshape([batch, tokens, u, mimo_rank, nheads, per_head_dim])
         .narrow(2, 0, taps);
-    let v_weighted_btKhp = (v_btJmhp * weight_btJh.unsqueeze_dims::<6>(&[3, 5]))
-        .reshape([batch, tokens, fused, nheads, per_head_dim]);
-    let b_btKhr = b_bsmhr
+    let v_weighted_btJmhp: Tensor<6> = einsum!("btJMhp,btJh->btJMhp", v_btJmhp, weight_btJh);
+    let b_btJmhr = b_bsmhr
         .reshape([batch, tokens, u, mimo_rank, nheads, state_rank])
-        .narrow(2, 0, taps)
-        .reshape([batch, tokens, fused, nheads, state_rank]);
+        .narrow(2, 0, taps);
     // The read `C` is the last micro-step of the token. This copy carries the
     // cumulative rotation at which the readout happens. The code never builds
     // `C` at another rotation.
 
-    // ── (C · Bᵀ) · V, contracting state_rank then the fused axis ──────────────
-    let c_bthmr = c_btmhr.swap_dims(2, 3);
-    let b_bthrK = b_btKhr.permute([0, 1, 3, 4, 2]);
-    let qk_bthmK = c_bthmr.matmul(b_bthrK);
-    let v_bthKp = v_weighted_btKhp.swap_dims(2, 3);
-    let corr_bthmp = qk_bthmK.matmul(v_bthKp);
-    Some(corr_bthmp.swap_dims(2, 3))
+    // ── (C · Bᵀ) · V, contracting state_rank, then the taps and the write rank
+    let corr_btmhp: Tensor<5> =
+        einsum!("btmhr,btJMhr,btJMhp->btmhp", c_btmhr, b_btJmhr, v_weighted_btJmhp);
+    Some(corr_btmhp)
 }
 
 #[cfg(all(test, feature = "_dev-test"))]
