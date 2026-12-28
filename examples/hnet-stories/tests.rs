@@ -4,7 +4,8 @@
 use crate::cli::ModelFlags;
 use crate::dataset::VOCAB_SIZE;
 use crate::inference::{
-    PhraseUnits, ProbeRouting, phrase_units, repeated_names, show_chunks, valid_probe_picks, word_occurrences,
+    CHUNK_PROBE_STORIES, PhraseUnits, ProbeRouting, phrase_units, repeated_names, show_chunks, valid_probe_picks,
+    word_occurrences,
 };
 use crate::model::{HNetStoriesConfig, model_config};
 use crate::training::{RatioAnneal, Settings};
@@ -301,6 +302,41 @@ fn word_occurrences_match_whole_words() {
     assert_eq!(word_occurrences("Tim met Timmy. Tim's hat. ATim", "Tim"), [0, 15]);
 }
 
+/// A key of several words matches where its words follow each other as whole
+/// words, with one space between them. It does not match inside a longer word
+/// (`Bayside`, `ANew`), across a sentence end (`Borvexila. Bay`) or across two
+/// spaces.
+#[test]
+fn word_occurrences_match_whole_word_keys_of_several_words() {
+    let text = "New Borvexila Bay. At New Borvexila Bayside, ANew Borvexila Bay, New Borvexila. Bay and \
+                New  Borvexila Bay ran to New Borvexila Bay!";
+    assert_eq!(word_occurrences(text, "New Borvexila Bay"), [0, 114]);
+}
+
+/// The 3 multi-word probe stories have 400 to 700 characters. Each holds its
+/// key (3 words or more) at least 6 times. At least 2 mentions are inside a
+/// sentence: the last character before the mention (spaces excluded) is not
+/// `.`, `!` or `?`.
+#[test]
+fn multiword_probe_stories_repeat_their_key_inside_sentences() {
+    let multiword: Vec<_> = CHUNK_PROBE_STORIES.iter().filter(|s| s.0.starts_with("ts_multiword_")).collect();
+    let labels: Vec<&str> = multiword.iter().map(|s| s.0).collect();
+    assert_eq!(labels, ["ts_multiword_place", "ts_multiword_title", "ts_multiword_thing"]);
+    for &&(label, text, keys) in &multiword {
+        assert!((400..=700).contains(&text.len()), "{label}: {} characters", text.len());
+        assert_eq!(keys.len(), 1, "{label}");
+        let key = keys[0];
+        assert!(key.split(' ').count() >= 3, "{label}: {key:?}");
+        let mentions = word_occurrences(text, key);
+        let inside = mentions.iter().filter(|&&start| {
+            let before = text.as_bytes()[..start].iter().rev().find(|&&b| b != b' ');
+            before.is_some_and(|b| !matches!(b, b'.' | b'!' | b'?'))
+        });
+        assert!(mentions.len() >= 6, "{label}: {} mentions of {key:?}", mentions.len());
+        assert!(inside.count() >= 2, "{label}: fewer than 2 mentions of {key:?} inside a sentence");
+    }
+}
+
 /// `repeated_names` keeps a name with enough mentions inside sentences. It
 /// drops words that start sentences (`She`), words that also occur in lower
 /// case (`The`), and words with too few mentions.
@@ -368,4 +404,28 @@ fn probe_routing_spans_are_positions_and_short_ranges_have_no_splits() {
     }
     // Each stage keeps every position: a 3-position word has 2 inner boundaries.
     assert_eq!([r.splits_in(0, 0..3), r.splits_in(1, 0..3)], [2, 2]);
+}
+
+/// `name_spans` of a key of several words gives the position range of each
+/// mention. On the first mention, cut as `New␣│B┆orvexila␣│Bay│`, `splits_in`
+/// in `End` mode counts the cuts after the two inner spaces (and the stage-0
+/// cut after `B`). The cut after `Bay` does not count.
+#[test]
+fn probe_routing_spans_of_a_key_of_several_words_count_the_inner_cuts() {
+    let text = "½New Borvexila Bay and New Borvexila Bay.";
+    let chars: Vec<String> = text.chars().map(String::from).collect();
+    let n = chars.len();
+    let mut kept = vec![vec![false; n]; 2];
+    // Stage 1 keeps the space after `New` (4), the space after `Borvexila` (14)
+    // and the `y` of `Bay` (17). Stage 0 keeps them and the `B` of `Borvexila`.
+    for p in [4, 14, 17] {
+        kept[1][p] = true;
+    }
+    kept[0] = kept[1].clone();
+    kept[0][5] = true;
+    let r = ProbeRouting { chars, modes: vec![RoutingMode::End; 2], kept, prob: vec![vec![None; n]; 2] };
+    assert_eq!(r.name_spans("New Borvexila Bay"), [1..18, 23..40]);
+    assert_eq!(r.render(1..18), "New │B┆orvexila │Bay│");
+    assert_eq!([r.splits_in(0, 1..18), r.splits_in(1, 1..18)], [3, 2]);
+    assert_eq!([r.splits_in(0, 23..40), r.splits_in(1, 23..40)], [0, 0]);
 }

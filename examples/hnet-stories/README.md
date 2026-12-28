@@ -164,7 +164,8 @@ prompt (`-- --prompt <TEXT>`, repeatable).
   whose position is kept. It reads the decisions on the host, so it runs
   eagerly.
 - `-- --chunk-probe` prints the chunks of both stages and the router
-  probabilities. It reads built-in texts that repeat a new name or a phrase.
+  probabilities. It reads built-in texts that repeat a new name, a new
+  entity of 3 words (`New Borvexila Bay`) or a phrase.
   It also reads validation stories that repeat a character name
   (`-- --chunk-probe-valid N`, default 5).
 

@@ -26,7 +26,8 @@
 //! **The chunk probe** (`-- --chunk-probe`). [`chunk_probe`] runs one
 //! `forward` over each probe text and marks the kept positions of each stage.
 //! It counts the boundaries inside each mention of a repeated name, and the
-//! chunks of each repetition of a repeated phrase (Cartesia Fig 11). It also
+//! chunks of each repetition of a repeated phrase (Cartesia Fig 11). A name
+//! can be one word or an entity of several words (`New Borvexila Bay`). It also
 //! probes validation stories that repeat a character name
 //! (`-- --chunk-probe-valid <N>`).
 
@@ -248,8 +249,10 @@ pub fn show_chunks(
 }
 
 /// Built-in probe stories for testing in-context tokenization of repeated names
-/// (both TinyStories-style novel names and Cartesia's Fig 11 example).
-const CHUNK_PROBE_STORIES: &[(&str, &str, &[&str])] = &[
+/// (both TinyStories-style novel names and Cartesia's Fig 11 example). Each
+/// entry is `(label, text, keys)`. A key is a name of one word or an entity of
+/// several words (see [`word_occurrences`]).
+pub const CHUNK_PROBE_STORIES: &[(&str, &str, &[&str])] = &[
     (
         "ts_borvexila",
         "Once upon a time, there was a little girl named Borvexila. Borvexila loved to play in the sunny garden. One day, Borvexila found a shiny blue ball under a big tree. Borvexila picked up the ball and ran to show her mom. Her mom smiled at Borvexila and said they could play together. Borvexila was very happy.",
@@ -279,6 +282,23 @@ const CHUNK_PROBE_STORIES: &[(&str, &str, &[&str])] = &[
         "ts_lily_common",
         "Once upon a time, there was a little girl named Lily. Lily liked to paint pictures of flowers. One day, Lily painted a big yellow sun and gave it to her dad. Her dad hugged Lily and put the picture on the wall. Lily felt proud and happy.",
         &["Lily"],
+    ),
+    // A key of 3 words or more. A stage that cuts after the space of each word
+    // gives several chunks at the first mention, so it can merge them later.
+    (
+        "ts_multiword_place",
+        "Once upon a time, there was a little town called New Borvexila Bay. New Borvexila Bay had a long beach with soft white sand. Every summer, Tom and his mom went to New Borvexila Bay to swim in the warm water. One day, Tom found a big red shell on the beach of New Borvexila Bay. He showed it to his mom and said, \"I love New Borvexila Bay!\" His mom smiled and gave him a hug. When the sun went down, they walked home. Tom knew he would come back to New Borvexila Bay soon.",
+        &["New Borvexila Bay"],
+    ),
+    (
+        "ts_multiword_title",
+        "Once upon a time, there was a brave man named Captain Zorbly Vantrell. Captain Zorbly Vantrell had a big blue boat and a little green bird. Every morning, Captain Zorbly Vantrell sailed his boat across the sea. One day, a storm came and the waves were very big. The bird was scared, but Captain Zorbly Vantrell held it close. When the sun came back, the children on the shore waved to Captain Zorbly Vantrell. They all cheered, and Captain Zorbly Vantrell smiled at them.",
+        &["Captain Zorbly Vantrell"],
+    ),
+    (
+        "ts_multiword_thing",
+        "Once upon a time, a little girl named Mia lived near a dark forest. Her grandma gave her the Glimmerfen Moon Lantern. Mia loved the Glimmerfen Moon Lantern very much. At night, Mia held the Glimmerfen Moon Lantern up high, and it glowed like the moon. One night, Mia lost her way in the forest. She was scared, but the Glimmerfen Moon Lantern showed her the path. A small owl saw the Glimmerfen Moon Lantern and flew down to say hello. Mia and the owl walked home together. Mia put the Glimmerfen Moon Lantern by her bed and fell asleep with a smile.",
+        &["the Glimmerfen Moon Lantern"],
     ),
 ];
 
@@ -402,10 +422,25 @@ fn letter_words(text: &str) -> Vec<(usize, &str)> {
     out
 }
 
-/// The start of each occurrence of `word` in `text` as a whole word. A letter
-/// before or after an occurrence cancels it, so `Tim` does not match `Timmy`.
-pub fn word_occurrences(text: &str, word: &str) -> Vec<usize> {
-    letter_words(text).into_iter().filter(|&(_, w)| w == word).map(|(start, _)| start).collect()
+/// The start of each occurrence of `key` in `text` as whole words. A key holds
+/// one word or several words, and it starts and ends with a letter. An
+/// occurrence is a run of words of `text` that equal the words of the key, with
+/// the same characters between them (for example one space). A letter before
+/// or after an occurrence cancels it, so `Tim` does not match `Timmy`, and
+/// `New Borvexila Bay` does not match `New Borvexila Bayside`.
+pub fn word_occurrences(text: &str, key: &str) -> Vec<usize> {
+    let letter = |b: Option<&u8>| b.is_some_and(u8::is_ascii_alphabetic);
+    let (first, last) = (key.as_bytes().first(), key.as_bytes().last());
+    assert!(letter(first) && letter(last), "a key must start and end with a letter: {key:?}");
+    // The characters of `s` between word `j - 1` and word `j` of `words`.
+    fn gap<'a>(s: &'a str, words: &[(usize, &str)], j: usize) -> &'a str {
+        &s[words[j - 1].0 + words[j - 1].1.len()..words[j].0]
+    }
+    let key_words = letter_words(key);
+    let same_words = |run: &[(usize, &str)]| run.iter().zip(&key_words).all(|(w, k)| w.1 == k.1);
+    let same_gaps = |run: &[(usize, &str)]| (1..run.len()).all(|j| gap(text, run, j) == gap(key, &key_words, j));
+    let words = letter_words(text);
+    words.windows(key_words.len()).filter(|run| same_words(run) && same_gaps(run)).map(|run| run[0].0).collect()
 }
 
 /// The character names of `story` with at least `min_count` mentions, as
@@ -532,8 +567,8 @@ impl ProbeRouting {
         (text, positions)
     }
 
-    /// The position range of each whole-word mention of `name` (see
-    /// [`word_occurrences`]).
+    /// The position range of each whole-word mention of `name`, a name of one
+    /// word or several words (see [`word_occurrences`]).
     pub fn name_spans(&self, name: &str) -> Vec<Range<usize>> {
         let (text, positions) = self.text_and_positions();
         let spans = word_occurrences(&text, name).into_iter().map(|start| start..start + name.len());
@@ -556,7 +591,9 @@ impl ProbeRouting {
     /// The boundaries of stage `stage` inside the word at `range`. In `End`
     /// mode the last character does not count, and in `Start` mode the first
     /// character does not count. So 0 means that no boundary of the stage cuts
-    /// the word. A word of 0 or 1 positions has no inner boundary.
+    /// the word. A word of 0 or 1 positions has no inner boundary. A name of
+    /// several words cut after each space, as `New␣│Borvexila␣│Bay│`, has 2
+    /// boundaries in `End` mode.
     pub fn splits_in(&self, stage: usize, range: Range<usize>) -> usize {
         if range.len() <= 1 {
             return 0;
