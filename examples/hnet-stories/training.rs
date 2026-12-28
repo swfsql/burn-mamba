@@ -1,13 +1,23 @@
 //! Training of the character-level H-Net. [`train`] builds the model, the
 //! optimizer and the window dataloaders. Then it calls [`train_epochs`], the
 //! LM loop of `burn_stack::examples::tiny_stories::lm`, shared with
-//! `tiny-stories`. The H-Net part is [`Settings`], which implements
-//! [`LmExample`]:
+//! `tiny-stories`. The network is a hybrid H-Net
+//! ([`MambaHybridHNetVocabNet`]). The H-Net part is [`Settings`], which
+//! implements [`LmExample`]:
 //!
 //! - A window runs from the carried caches. The first window of a story has
 //!   none. It opens the story with the start embeddings of the network
 //!   (`forward_opened`). `lm_output` scores the last of them against the
 //!   first character.
+//! - The options of a forward are [`Settings::hnet_options`]: the stages, then
+//!   the main stack. A forward from fresh caches runs the fast path of
+//!   attention ([`Settings::fresh_options`]). It is exact from an empty KV
+//!   cache, and it costs `s × s` scores, not `s × (c + s)`. A forward from
+//!   carried caches runs the general path, so a window reads the KV pairs of
+//!   the earlier windows of its story.
+//! - Before the first window, [`train`] checks the attention capacity of the
+//!   network against the longest training sequence
+//!   ([`check_training_capacity`]).
 //! - The extra loss of a window is `α` times the ratio loss of each stage. The
 //!   loss that back-propagates is the next-character loss plus this extra
 //!   loss. The metrics (nats and bits per character) report the
@@ -20,7 +30,7 @@ pub use crate::common::{cli::AppArgs, tiny_stories::lm::TinyStoriesConfig};
 use crate::cli::Cli;
 use crate::common::cli::TrainingStepFlags;
 use crate::dataset::{PackLayout, TinyStoriesBatch, VOCAB_SIZE};
-use crate::model::HNetStoriesConfig;
+use crate::model::{HNetStoriesConfig, attention_positions, check_attention_capacity};
 use burn::lr_scheduler::module_lr_scheduler::{ModuleLearningRate, ModuleLrScheduler};
 use burn::module::ParamGroup;
 use burn::prelude::*;
@@ -33,7 +43,33 @@ use burn_stack::modules::hnet::{HNetCaches, Routing, StepMode};
 use burn_stack::utils::ClassCursors;
 
 /// The caches of the H-Net.
-type Caches = HNetCaches<MambaBlock, MambaBlock>;
+type Caches = HNetCaches<MambaHybridBlock, MambaHybridBlock>;
+
+/// The options of the H-Net: the stages, then the main stack.
+pub type HNetOptions = (MambaHybridOptions, MambaHybridOptions);
+
+/// Panic unless each attention layer of `net` covers the longest sequence of
+/// a training run of `config` (see [`check_attention_capacity`]):
+///
+/// - A window is as long as the largest bucket, or `seq_len` with no
+///   bucketing. A sample of the training (`sample_chars`) can be longer.
+/// - With no bucketing and `run_len > 1`, the caches carry through the
+///   `run_len` windows of a story. So the KV cache holds the pairs of the
+///   whole run.
+///
+/// A network with no attention layer passes.
+pub fn check_training_capacity(net: &MambaHybridHNetVocabNet, config: &TinyStoriesConfig) {
+    let (window, run) = match &config.bucketing {
+        Some(bucketing) => {
+            let longest = *bucketing.buckets.iter().max().expect("a bucketed run has at least one bucket");
+            (longest, longest)
+        }
+        None => (config.seq_len, config.seq_len.saturating_mul(config.run_len)),
+    };
+    let (window, run) = (window.max(config.sample_chars), run.max(config.sample_chars));
+    let what = format!("A training run (a window of {window} characters and a run of {run} characters)");
+    check_attention_capacity(net, attention_positions(net, run), attention_positions(net, window), &what);
+}
 
 /// Run the full training routine. Load or initialize the model and the
 /// optimizer, then train for the configured number of epochs, with
@@ -49,7 +85,8 @@ pub fn train(
 ) {
     training_device.seed(config.training.seed);
 
-    let net: MambaHNetVocabNet = app_args.load_or_save_model(&model_config, &training_device);
+    let net: MambaHybridHNetVocabNet = app_args.load_or_save_model(&model_config, &training_device);
+    check_training_capacity(&net, &config);
     println!("Number of parameters: {}", net.num_params());
     let muon_plan = ModelConfigExt::muon_plan(&model_config);
     if config.training.optimizer.muon.is_some() {
@@ -78,10 +115,13 @@ pub fn train(
 /// How the network runs and trains, in training and inference alike.
 #[derive(Clone, Debug)]
 pub struct Settings {
-    /// The scan options of every chunkwise `forward`: (the stages, the main
-    /// stack), from `--ssd-path`, `--ssd-chunk-len`, `--pathway`,
-    /// `--main-ssd-path`, `--main-ssd-chunk-len` and `--main-pathway`.
-    pub scan_options: (MambaScanOptions, MambaScanOptions),
+    /// The options of a chunkwise `forward` from carried caches: (the
+    /// stages, the main stack). The Mamba halves come from `--ssd-path`,
+    /// `--ssd-chunk-len`, `--pathway`, `--main-ssd-path`,
+    /// `--main-ssd-chunk-len` and `--main-pathway`. The attention halves run
+    /// the general path (`read_kv_cache = true`). A forward from fresh caches
+    /// takes [`Self::fresh_options`].
+    pub hnet_options: HNetOptions,
     /// `--step-mode`: how a decode step runs the inner H-Net of a stage.
     pub step_mode: StepMode,
     /// Whether decode steps replay a recording (`--eager` runs them
@@ -134,13 +174,20 @@ impl Settings {
             }
             _ => panic!("set ratio_weights_end and ratio_anneal_steps together"),
         };
-        let mut blocks = config.model.stage_blocks.iter().chain([&config.model.main_block]);
-        assert!(
-            blocks.all(|block| matches!(block, MambaBlockConfig::Mamba3(_))),
-            "this example runs Mamba-3 in every stack"
-        );
+        let model = &config.model;
+        let stage_blocks = model.stage_blocks.iter().flat_map(|stage| {
+            stage.encoder.iter().chain(stage.decoder.iter().flatten())
+        });
+        let mut blocks = stage_blocks.chain(&model.main_blocks);
+        let mamba3_or_attention = |block: &MambaHybridBlockConfig| match block {
+            MambaHybridBlockConfig::Left(mamba) => matches!(mamba, MambaBlockConfig::Mamba3(_)),
+            MambaHybridBlockConfig::Right(_) => true,
+        };
+        assert!(blocks.all(mamba3_or_attention), "this example runs Mamba-3 in each Mamba layer");
+        let (stage_scan, main_scan) = cli.scan_options.clone();
+        let general = SoftmaxAttentionOptions::new();
         Self {
-            scan_options: cli.scan_options.clone(),
+            hnet_options: ((stage_scan, general.clone()), (main_scan, general)),
             step_mode: cli.step_mode,
             capture,
             show_chunks: cli.show_chunks,
@@ -154,11 +201,23 @@ impl Settings {
         }
     }
 
+    /// The options of a forward from fresh caches: [`Self::hnet_options`]
+    /// with the fast path of attention (`read_kv_cache = false`) in both
+    /// halves. From an empty KV cache, the fast path gives the outputs of the
+    /// general path.
+    pub fn fresh_options(&self) -> HNetOptions {
+        let ((stage_scan, stage_attention), (main_scan, main_attention)) = self.hnet_options.clone();
+        (
+            (stage_scan, stage_attention.with_read_kv_cache(false)),
+            (main_scan, main_attention.with_read_kv_cache(false)),
+        )
+    }
+
     /// One window of `net`: the logits, scored against the next characters,
     /// the caches, the routing of each stage, and optional CAB surprisal loss.
     fn forward_lm(
         &self,
-        net: &MambaHNetVocabNet,
+        net: &MambaHybridHNetVocabNet,
         batch: TinyStoriesBatch,
         caches: Option<Caches>,
     ) -> (ClassificationOutput, Caches, Vec<Routing>, Option<Tensor<1>>) {
@@ -178,10 +237,12 @@ impl Settings {
                         .expand([batch_size, seq_len]),
                 )
         });
-        // A window with no carried cache is the first of its story.
+        // A window with no carried cache is the first of its story. It starts
+        // from fresh caches, so it takes the fast path of attention. A later
+        // window reads the KV pairs of the earlier windows.
         let (logits, caches, routing) = match caches {
-            None => net.forward_opened(inputs.clone(), self.scan_options.clone(), pad.clone()),
-            Some(caches) => net.forward(inputs.clone(), Some(caches), self.scan_options.clone(), pad.clone()),
+            None => net.forward_opened(inputs.clone(), self.fresh_options(), pad.clone()),
+            Some(caches) => net.forward(inputs.clone(), Some(caches), self.hnet_options.clone(), pad.clone()),
         };
         let cab_loss = (self.cab_weight > 0.0).then(|| {
             let [_, out_len, _] = logits.dims();
@@ -290,7 +351,7 @@ fn log_chunks(window: u64, routing: &[Routing], targets: &[f64], weights: Option
 }
 
 impl LmExample for Settings {
-    type Network = MambaHNetVocabNet;
+    type Network = MambaHybridHNetVocabNet;
     type Caches = Caches;
 
     /// The forward of the window, with the ratio loss as its extra loss.
@@ -301,7 +362,7 @@ impl LmExample for Settings {
     /// window of each story, which is the window with no carried cache.
     fn forward_window(
         &self,
-        net: &MambaHNetVocabNet,
+        net: &MambaHybridHNetVocabNet,
         batch: TinyStoriesBatch,
         caches: Option<Caches>,
         _class: &mut ClassCursors,
@@ -325,7 +386,9 @@ impl LmExample for Settings {
 
     /// The rate `lr · λˢ` for the parameters of each stage, and `lr · λᴹ` for
     /// those of the main stack. The embedding and the heads take the rate of
-    /// stage 0.
+    /// stage 0. A group holds each parameter whose path contains its prefix.
+    /// The `Left` and `Right` segments of a block come after the prefix of
+    /// the stack, so an attention layer takes the rate of its stack.
     fn learning_rates(&self, lr: f64) -> ModuleLearningRate {
         let multipliers = &self.lr_multipliers;
         let n_stages = multipliers.len() - 1;
@@ -342,7 +405,7 @@ impl LmExample for Settings {
 
     fn generate(
         &self,
-        net: &MambaHNetVocabNet,
+        net: &MambaHybridHNetVocabNet,
         device: &Device,
         prompt: Option<&str>,
         n_chars: usize,

@@ -7,7 +7,8 @@
 //! - the log of the chunk ratios during training (`--chunk-log`),
 //! - the sampling (`--step-mode`, `--show-chunks` and the prompted
 //!   continuations),
-//! - the context-use measure and the long-stories measure.
+//! - the context-use measure and the long-stories measure,
+//! - the attention capacity of a run (`--attn-capacity`).
 
 use crate::common::cli::{AppArgs, TrainingStepFlags, finish_extra};
 use crate::common::context::BATCH;
@@ -42,7 +43,8 @@ const HELP: &str = concat!(
     "    --context-stories <N>  With --context-use, read the first N validation stories (default: the stories of the validation loss)\n",
     "    --long-stories         Score whole validation stories: those longer than 2048 characters (per segment of 1024 characters), and those of the validation loss\n",
     "    --chunk-probe          Inspect stage-0/stage-1 chunking, probabilities, and in-context repeated-name grouping on built-in probe stories\n",
-    "    --chunk-probe-valid <N>  With --chunk-probe, also probe N validation stories that repeat a character name (default 5, 0 skips them)",
+    "    --chunk-probe-valid <N>  With --chunk-probe, also probe N validation stories that repeat a character name (default 5, 0 skips them)\n",
+    "    --attn-capacity <N>    Set the attention capacity and the rotary rows of each attention layer to N for this run (default: the values of the model config)",
 );
 
 /// The default chunk length of the chunkwise forward of every stack
@@ -156,6 +158,11 @@ pub struct Cli {
     /// `--chunk-probe-valid`: the validation stories that `--chunk-probe`
     /// probes (`0`: none).
     pub chunk_probe_valid: usize,
+    /// `--attn-capacity`: the attention capacity `c` and the rotary rows `L`
+    /// of each attention layer in this run (see
+    /// [`HNetStoriesConfig::set_attention_capacity`](crate::model::HNetStoriesConfig::set_attention_capacity)).
+    /// `None` keeps the values of the model config.
+    pub attn_capacity: Option<usize>,
 }
 
 impl Cli {
@@ -215,6 +222,8 @@ impl Cli {
         let chunk_probe = pargs.contains("--chunk-probe");
         let chunk_probe_valid =
             pargs.opt_value_from_str("--chunk-probe-valid").unwrap().unwrap_or(CHUNK_PROBE_VALID);
+        let attn_capacity: Option<usize> = pargs.opt_value_from_str("--attn-capacity").unwrap();
+        assert!(attn_capacity != Some(0), "--attn-capacity must be at least 1");
         finish_extra(pargs);
         Self {
             overrides,
@@ -231,6 +240,7 @@ impl Cli {
             long_stories,
             chunk_probe,
             chunk_probe_valid,
+            attn_capacity,
         }
     }
 }

@@ -1,5 +1,7 @@
 //! Unit tests for `hnet-stories`: `show_chunks` marker placement, CLI routing
-//! flags, and model config wiring.
+//! flags, and model config wiring. A small hybrid config
+//! ([`tiny_hybrid_config`]) tests the attention layers: the two paths of
+//! attention, the attention capacity and the learning rate of each stack.
 
 use crate::cli::ModelFlags;
 use crate::dataset::VOCAB_SIZE;
@@ -8,16 +10,29 @@ use crate::inference::{
     word_occurrences,
 };
 use crate::model::{HNetStoriesConfig, model_config};
-use crate::training::{RatioAnneal, Settings};
+use crate::training::{RatioAnneal, Settings, check_training_capacity};
+use crate::{Bucketing, TinyStoriesConfig};
+use crate::dataset::{TinyStoriesBatch, TinyStoriesBatcher, TinyStoriesItem, VOCAB};
 use burn::config::{Config, config_to_json};
-use burn::module::Module;
-use burn_mamba::prelude::{Mamba3Config, MambaBlockConfig, MambaHNetVocabNet, MambaHNetVocabNetConfig, MambaScanOptions};
-use burn_stack::modules::NetworkShape;
-use burn_stack::modules::hnet::{HNetShape, HNetStageShape, HNetVocabShape, RouterKind, RoutingMode, StepMode};
-use burn_stack::utils::test_helpers::test_device;
+use burn::data::dataloader::batcher::Batcher;
+use burn::module::{Module, ModuleVisitor, Param, ParamId};
+use burn::prelude::*;
+use burn::train::ClassificationOutput;
+use burn_mamba::prelude::{
+    CausalSoftmaxAttentionConfig, Mamba3Config, MambaBlockConfig, MambaHNetVocabNetConfig, MambaHybridBlockConfig,
+    MambaHybridHNetVocabNet, MambaHybridHNetVocabNetConfig, MambaScanOptions, SoftmaxAttentionOptions,
+    SoftmaxAttentionSettings,
+};
+use burn_stack::examples::tiny_stories::lm::{LmExample, lm_output};
+use burn_stack::modules::hnet::{
+    HNetShape, HNetStageBlocks, HNetStageShape, HNetVocabShape, RouterKind, RoutingMode, StepMode,
+};
+use burn_stack::modules::{EitherBlock, EitherCache, NetworkShape};
+use burn_stack::utils::test_helpers::{dtype_tol, max_rel_diff, panic_text, test_device};
+use burn_stack::utils::{ClassCursors, Schedule};
 use pico_args::Arguments;
 use std::ffi::OsString;
-use std::panic::catch_unwind;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Build a tiny Mamba-3 H-Net vocab network with `n_stages` stages and no
 /// start embeddings, for deterministic `show_chunks` checks.
@@ -26,7 +41,7 @@ fn tiny_hnet(
     routing_mode: RoutingMode,
     router_kind: RouterKind,
     force_last: bool,
-) -> MambaHNetVocabNet {
+) -> MambaHybridHNetVocabNet {
     let device = test_device();
     let block = || {
         MambaBlockConfig::Mamba3(
@@ -47,12 +62,16 @@ fn tiny_hnet(
         .with_missing_lm_head(true)
         .with_n_start_embeddings(0);
     let config = MambaHNetVocabNetConfig::new(shape, vec![block(); n_stages], block());
-    config.init(&device)
+    MambaHybridHNetVocabNetConfig::from_mamba(&config).init(&device)
 }
 
 fn tiny_settings(n_stages: usize) -> Settings {
+    let general = SoftmaxAttentionOptions::new();
     Settings {
-        scan_options: (MambaScanOptions::mamba3_default(), MambaScanOptions::mamba3_default()),
+        hnet_options: (
+            (MambaScanOptions::mamba3_default(), general.clone()),
+            (MambaScanOptions::mamba3_default(), general),
+        ),
         step_mode: StepMode::Masked,
         capture: false,
         show_chunks: true,
@@ -187,7 +206,27 @@ fn default_model_flags_give_the_two_stage_config() {
     assert_eq!(parsed.ratio_targets, [3.0, 2.0]);
     assert_eq!(parsed.ratio_weights.as_deref(), Some(&[0.03, 0.01][..]));
     assert_eq!(parsed.lr_multipliers, [1.2, 1.1, 1.0]);
+    assert_each_block_is_left(&parsed);
     assert_eq!(parsed.model.init(&device).num_params(), 984_479);
+}
+
+/// Panic unless each block config of each stack of `config` is a Mamba-3
+/// block in the `Left` variant. Each stage has a decoder list.
+fn assert_each_block_is_left(config: &HNetStoriesConfig) {
+    let model = &config.model;
+    assert_eq!(model.stage_blocks.len(), model.shape.hnet.stages.len());
+    let mut blocks: Vec<&MambaHybridBlockConfig> = model.main_blocks.iter().collect();
+    for stage in &model.stage_blocks {
+        let decoder = stage.decoder.as_ref().expect("each stage of a default has a decoder");
+        blocks.extend(stage.encoder.iter().chain(decoder));
+    }
+    assert!(!blocks.is_empty());
+    for block in blocks {
+        assert!(
+            matches!(block, MambaHybridBlockConfig::Left(MambaBlockConfig::Mamba3(_))),
+            "a block of a default is not a Mamba-3 block in the Left variant: {block}"
+        );
+    }
 }
 
 /// `--stages 1` gives the 1-stage config of the search: 998,776 parameters
@@ -202,7 +241,295 @@ fn one_stage_flag_gives_the_one_stage_config() {
     assert_eq!(parsed.model.shape.hnet.stages[0].router_kind, RouterKind::DeltaMlp);
     assert_eq!(parsed.model.shape.hnet.main.n_applied_layers(), 5);
     assert_eq!((parsed.ratio_targets.as_slice(), parsed.lr_multipliers.as_slice()), (&[1.25][..], &[1.118, 1.0][..]));
+    let shape = &parsed.model.shape;
+    let layers = |s: &NetworkShape| (s.n_real_layers, s.n_applied_layers());
+    let stage0 = &shape.hnet.stages[0];
+    assert_eq!((layers(&stage0.encoder), layers(stage0.decoder.as_ref().unwrap())), ((1, 2), (1, 2)));
+    assert_eq!(layers(&shape.hnet.main), (5, 5));
+    assert_each_block_is_left(&parsed);
     assert_eq!(parsed.model.init(&device).num_params(), 998_776);
+}
+
+/// The width of each stack of [`tiny_hybrid_config`].
+const TINY_WIDTH: usize = 16;
+
+/// The attention capacity `c` and the rotary rows `L` of each attention layer
+/// of [`tiny_hybrid_config`].
+const TINY_CAPACITY: usize = 32;
+
+/// The start embeddings of [`tiny_hybrid_config`].
+const TINY_N_START: usize = 2;
+
+/// The `chunk_multiple` of [`tiny_hybrid_config`].
+const TINY_CHUNK_MULTIPLE: usize = 4;
+
+/// A Mamba-3 block of [`tiny_hybrid_config`].
+fn tiny_mamba() -> MambaHybridBlockConfig {
+    MambaHybridBlockConfig::Left(MambaBlockConfig::Mamba3(
+        Mamba3Config::new(TINY_WIDTH).with_expand(2).with_per_head_dim(4).with_state_rank(4),
+    ))
+}
+
+/// A causal attention block of [`tiny_hybrid_config`]: 2 heads, `c` and `L`
+/// as given.
+fn tiny_attention(capacity: usize, rows: usize) -> MambaHybridBlockConfig {
+    let settings = SoftmaxAttentionSettings::new(TINY_WIDTH, 2, rows, capacity);
+    MambaHybridBlockConfig::Right(CausalSoftmaxAttentionConfig::new(settings))
+}
+
+/// A small hybrid H-Net and its recipe. Each stack holds an attention layer:
+///
+/// - each of the 2 stages: the encoder `[M, T]`, the decoder `[T, M]`,
+/// - the main stack: the real layers `[M, T]` under `Schedule::Custom([0, 1, 0])`.
+///
+/// Each attention layer has `c` = `L` = [`TINY_CAPACITY`]. The stages route in
+/// `Start` mode with the cosine router, so each stage keeps some positions at
+/// init.
+fn tiny_hybrid_config() -> HNetStoriesConfig {
+    let stage = || {
+        HNetStageShape::with_stacks(NetworkShape::new(2), NetworkShape::new(2))
+            .with_routing_mode(RoutingMode::Start)
+            .with_router_kind(RouterKind::Cosine)
+    };
+    let main = NetworkShape::new(2).with_n_virtual_layers(Some((3, Schedule::Custom(vec![0, 1, 0]))));
+    let hnet = HNetShape::new(vec![stage(), stage()], main).with_chunk_multiple(TINY_CHUNK_MULTIPLE);
+    let shape = HNetVocabShape::new(hnet, VOCAB_SIZE)
+        .with_pad_vocab_size_multiple(1)
+        .with_n_start_embeddings(TINY_N_START)
+        .with_force_end_on_start(false);
+    let attention = || tiny_attention(TINY_CAPACITY, TINY_CAPACITY);
+    let stage_blocks = (0..2)
+        .map(|_| HNetStageBlocks { encoder: vec![tiny_mamba(), attention()], decoder: Some(vec![attention(), tiny_mamba()]) })
+        .collect();
+    let model = MambaHybridHNetVocabNetConfig::new(shape, stage_blocks, vec![tiny_mamba(), attention()]);
+    HNetStoriesConfig::new(model, vec![2.0, 2.0], vec![1.0, 2.0, 3.0])
+}
+
+/// The batch of `texts`, padded to whole windows of `seq_len` characters.
+fn stories_batch(texts: &[&str], seq_len: usize) -> TinyStoriesBatch {
+    let items = texts.iter().map(|text| TinyStoriesItem { tokens: VOCAB.encode_cased(text) }).collect();
+    TinyStoriesBatcher::new(seq_len).batch(items, &test_device())
+}
+
+/// `[batch, positions, VOCAB_SIZE]`: the logits of `output` in the rows of
+/// `batch` rows.
+fn logits_of(output: &ClassificationOutput, batch: usize) -> Tensor<3> {
+    let [rows, vocab] = output.output.dims();
+    output.output.clone().reshape([batch, rows / batch, vocab])
+}
+
+/// Panic unless `got` is within `dtype_tol(1e-4)` of `want`.
+fn assert_close<const D: usize>(got: Tensor<D>, want: Tensor<D>, what: &str) {
+    let diff = max_rel_diff(got, want);
+    assert!(diff <= dtype_tol(1e-4), "{what}: the relative difference is {diff}");
+}
+
+/// A small hybrid config survives the JSON round trip and builds, with an
+/// attention layer in each stack. `Settings` runs a padded training batch from
+/// fresh caches on the fast path of attention. This forward gives the logits
+/// and the loss of the forward on the general path (`read_kv_cache = true`).
+#[test]
+fn a_hybrid_config_trains_from_fresh_caches_as_on_the_general_path() {
+    let device = test_device();
+    device.seed(5);
+    let parsed = json_round_trip(&tiny_hybrid_config());
+    let net = parsed.model.init(&device);
+    let attention_layers: usize = net
+        .hnet
+        .stages
+        .iter()
+        .flat_map(|stage| [&stage.encoder, stage.decoder.as_ref().unwrap()])
+        .chain([&net.hnet.main.layers])
+        .map(|layers| layers.real_layers.iter().filter(|l| matches!(l.block, EitherBlock::Right(_))).count())
+        .sum();
+    assert_eq!(attention_layers, 5, "one attention layer in each stack");
+
+    let settings = tiny_settings(2);
+    let batch = stories_batch(&["Tom saw a big dog. It ran.", "Mia ran."], 25);
+    assert!(batch.scored.iter().any(|&n| n < batch.seq_len), "the batch has padding");
+    let fast = settings.forward_window(&net, batch.clone(), None, &mut ClassCursors::stream(), None);
+
+    let [rows, seq_len, _] = batch.inputs.dims();
+    let scored: Vec<i32> = batch.scored.iter().map(|&n| n as i32).collect();
+    let pad = Tensor::<1, Int>::arange(0..seq_len as i64, &device).reshape([1, seq_len]).expand([rows, seq_len]).greater_equal(
+        Tensor::<1, Int>::from_ints(scored.as_slice(), &device).reshape([rows, 1]).expand([rows, seq_len]),
+    );
+    let (logits, _, routing) = net.forward_opened(batch.inputs.clone(), settings.hnet_options.clone(), Some(pad));
+    for (s, stage) in routing.iter().enumerate() {
+        let kept: Vec<bool> = stage.kept_bs.clone().into_data().try_into_vec_as().unwrap();
+        assert!(kept.iter().any(|&k| k) && kept.iter().any(|&k| !k), "stage {s} keeps {kept:?}");
+    }
+    let general = lm_output(logits, batch.inputs.clone(), batch.targets.clone(), &batch.scored);
+    assert_close(logits_of(&fast.output, rows), logits_of(&general, rows), "the logits");
+    assert_close(fast.output.loss, general.loss, "the LM loss");
+}
+
+/// The options of a forward from fresh caches set `read_kv_cache = false` in
+/// both halves (the fast path). They keep the scan options of each
+/// half. The equality test above cannot see the path, because both paths give
+/// the same logits from fresh caches.
+#[test]
+fn the_fresh_options_take_the_fast_path_in_both_halves() {
+    let mut settings = tiny_settings(2);
+    let main_scan = MambaScanOptions::Mamba3(
+        burn_mamba::prelude::Mamba3ScanOptions::new(Default::default()).with_chunk_len(Some(8)),
+    );
+    settings.hnet_options.1.0 = main_scan.clone();
+    let ((stage_scan, stage_attention), (got_main_scan, main_attention)) = settings.fresh_options();
+    assert!(!stage_attention.read_kv_cache && !main_attention.read_kv_cache);
+    assert_eq!(format!("{stage_scan:?}"), format!("{:?}", MambaScanOptions::mamba3_default()));
+    assert_eq!(format!("{got_main_scan:?}"), format!("{main_scan:?}"));
+    let ((_, stage_general), (_, main_general)) = &settings.hnet_options;
+    assert!(stage_general.read_kv_cache && main_general.read_kv_cache, "the carried caches read the KV cache");
+}
+
+/// A story in two windows through the carried caches gives the logits of the
+/// story in one window. The second window runs the general path of attention,
+/// so it reads the KV pairs of the first window.
+#[test]
+fn a_story_in_two_windows_gives_the_logits_of_one_window() {
+    let device = test_device();
+    device.seed(5);
+    let net = tiny_hybrid_config().model.init(&device);
+    let settings = tiny_settings(2);
+    // 17 characters each: 16 scored positions, 2 windows of 8.
+    let texts = ["Tom saw a big dog", "Mia ran to a cat."];
+    let mut class = ClassCursors::stream();
+    let whole = settings.forward_window(&net, stories_batch(&texts, 16), None, &mut class, None);
+    let windows = stories_batch(&texts, 8);
+    assert_eq!(windows.num_windows(), 2);
+    let first = settings.forward_window(&net, windows.window(0), None, &mut class, None);
+    let second = settings.forward_window(&net, windows.window(1), Some(first.caches), &mut class, None);
+    let split = Tensor::cat(vec![logits_of(&first.output, 2), logits_of(&second.output, 2)], 1);
+    assert_close(split, logits_of(&whole.output, 2), "two windows and one window");
+}
+
+/// The capacity check of a training run panics on a hybrid config whose `c`
+/// or `L` is less than the longest training sequence. The message names the
+/// stack, the real layer, the two values and `--attn-capacity`.
+/// `set_attention_capacity` (`--attn-capacity`) lifts it.
+///
+/// The longest sequence is the start embeddings and the characters, rounded up
+/// to `chunk_multiple`. A bucket of 40 characters gives `40 + 2 → 44`. With
+/// no bucketing, 3 windows of 16 characters give `48 + 2 → 52`.
+#[test]
+fn the_training_capacity_check_names_the_layer_and_attn_capacity_lifts_it() {
+    let device = test_device();
+    let mut training = crate::training_recipe(crate::OptimizerKind::MuonAdamW, burn::tensor::DType::F32);
+    training.bucketing = Some(Bucketing::new(vec![16, 40], 100));
+    training.sample_chars = 8;
+    let check = |config: &HNetStoriesConfig, training: &TinyStoriesConfig| {
+        let net = config.model.init(&device);
+        catch_unwind(AssertUnwindSafe(|| check_training_capacity(&net, training)))
+            .err()
+            .map(|payload| panic_text(&*payload).expect("the panic has a text"))
+    };
+
+    let mut config = tiny_hybrid_config();
+    let text = check(&config, &training).expect("c = 32 is less than 44");
+    for word in ["the encoder of stage 0, real layer 1", "c = 32", "L = 32", "--attn-capacity 44"] {
+        assert!(text.contains(word), "the message does not name {word:?}: {text}");
+    }
+    config.set_attention_capacity(44);
+    assert_eq!(check(&config, &training), None);
+
+    training.bucketing = None;
+    (training.seq_len, training.run_len) = (16, 3);
+    let text = check(&config, &training).expect("the KV cache of a run of 3 windows holds 50 pairs");
+    assert!(text.contains("--attn-capacity 52"), "{text}");
+    config.set_attention_capacity(52);
+    assert_eq!(check(&config, &training), None);
+
+    // `L` less than a window, with a large `c`.
+    training.run_len = 1;
+    config.model.main_blocks[1] = tiny_attention(64, 16);
+    let text = check(&config, &training).expect("L = 16 is less than 20");
+    assert!(text.contains("the main stack, real layer 1") && text.contains("L = 16"), "{text}");
+
+    // A config with no attention layer passes.
+    assert_eq!(check(&model_config(&parse_model_flags(&[])), &training), None);
+}
+
+/// `c` and `L` are fields of the spec, not parameters. The test loads a
+/// checkpoint of a network with `c = L = 32` into the network of a config with
+/// `--attn-capacity 64`. Then the fresh caches of each attention layer have 64
+/// slots and 64 rotary rows. The parameters come from the checkpoint.
+#[test]
+fn attn_capacity_reaches_the_fresh_caches_after_a_load() {
+    let device = test_device();
+    device.seed(5);
+    // A parameter of Burn draws its value at its first read. So the test reads
+    // the weight before the record takes it.
+    let query = |net: &MambaHybridHNetVocabNet| match &net.hnet.main.layers.real_layers[1].block {
+        EitherBlock::Right(attention) => attention.core.query.weight.val(),
+        EitherBlock::Left(_) => panic!("real layer 1 of the main stack is an attention layer"),
+    };
+    let saved = tiny_hybrid_config().model.init(&device);
+    let want = query(&saved);
+    let mut config = tiny_hybrid_config();
+    config.set_attention_capacity(64);
+    device.seed(6);
+    let loaded = config.model.init(&device).load_record(saved.into_record());
+    assert_close(query(&loaded), want, "a weight of the checkpoint");
+
+    let caches = loaded.hnet.fresh_caches(1, &device);
+    let stage_caches = caches.stages.into_iter().flat_map(|stage| stage.encoder.into_iter().chain(stage.decoder));
+    let attention: Vec<_> = stage_caches
+        .chain(caches.main)
+        .filter_map(|cache| match cache {
+            EitherCache::Right(cache) => Some(cache),
+            EitherCache::Left(_) => None,
+        })
+        .collect();
+    // 2 stages × 2 stacks, and the main stack applies its attention layer once.
+    assert_eq!(attention.len(), 5);
+    for cache in attention {
+        assert_eq!((cache.k_bhcd.dims()[2], cache.rope_blw2.dims()[1]), (64, 64));
+    }
+}
+
+/// Each parameter of a stack takes the learning rate of that stack: `λˢ` for
+/// stage `s`, `λᴹ` for the main stack. That includes the attention layers,
+/// whose paths hold the `Right` segment after the prefix of the stack.
+#[test]
+fn each_attention_layer_takes_the_learning_rate_of_its_stack() {
+    let device = test_device();
+    let net = tiny_hybrid_config().model.init(&device);
+    let mut settings = tiny_settings(2);
+    settings.lr_multipliers = vec![1.0, 2.0, 3.0];
+    let rates = settings.learning_rates(1.0);
+    let mut params = ParamPaths::default();
+    net.visit(&mut params);
+    let mut attention = 0;
+    for (id, path) in params.params {
+        let want = match () {
+            _ if path.starts_with("hnet.stages.1.") => 2.0,
+            _ if path.starts_with("hnet.main.") => 3.0,
+            _ => 1.0,
+        };
+        assert_eq!(rates.lr_from_param(id, Some(&path)), want, "the learning rate of {path}");
+        attention += usize::from(path.contains(".block.Right.core.query.weight"));
+    }
+    assert_eq!(attention, 5, "the query weight of each attention layer");
+}
+
+/// The id and the path of each float parameter of a module.
+#[derive(Default)]
+struct ParamPaths {
+    path: Vec<String>,
+    params: Vec<(ParamId, String)>,
+}
+
+impl ModuleVisitor for ParamPaths {
+    fn enter_module(&mut self, name: &str, _container_type: &str) {
+        self.path.push(name.to_string());
+    }
+    fn exit_module(&mut self, _name: &str, _container_type: &str) {
+        self.path.pop();
+    }
+    fn visit_float<const N: usize>(&mut self, param: &Param<Tensor<N>>) {
+        self.params.push((param.id, self.path.join(".")));
+    }
 }
 
 /// The routing flags override the defaults on every stage. `Start` mode

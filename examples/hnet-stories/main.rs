@@ -4,7 +4,9 @@
 //! **characters** of the [TinyStories-GPT4-clean] corpus, the corpus of the
 //! `tiny-stories` example. The model learns where its chunks start or end.
 //! Each stage keeps the marked positions, runs its inner H-Net on that shorter
-//! sequence, and expands the result back. Every stack is Mamba-3.
+//! sequence, and expands the result back. The network is a hybrid H-Net: a
+//! `model_config.json` can put causal softmax attention layers in any stack.
+//! Every stack of the two defaults is Mamba-3.
 //!
 //! The default is a 2-stage H-Net of 984,479 parameters ([`model`]), and
 //! [`training_recipe`] trains it in [`TRAINING_STEPS`] steps. A parameter
@@ -90,12 +92,18 @@ pub fn launch(app_args: &AppArgs) {
         "an H-Net takes no packed rows: its chunks would move the resets. Use --no-pack"
     );
     app_args.override_training_config(&mut config.training, dtype);
-    let model_config = app_args.load_model_config().unwrap_or_else(|| {
+    let mut model_config = app_args.load_model_config().unwrap_or_else(|| {
         println!("Initializing new model config");
         model::model_config(&cli.model)
     });
     app_args.save_training_config(&config);
     app_args.save_model_config(&model_config);
+    // `--attn-capacity` acts on this run only, so the saved config keeps its
+    // values. It acts before each build of the network, and before each load
+    // of a checkpoint into it.
+    if let Some(capacity) = cli.attn_capacity {
+        model_config.set_attention_capacity(capacity);
+    }
 
     let settings = training::Settings::new(&model_config, &cli, app_args.capture());
     cli.training_step_flags.start_profile();

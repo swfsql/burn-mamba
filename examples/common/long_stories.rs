@@ -105,6 +105,23 @@ pub fn score(logits_of: &LogitsFn, device: &Device, tokens: &[Vec<u8>], batch: u
     bits
 }
 
+/// The longest input of [`long_stories`] with `valid_stories`: the tokens of
+/// the longest scored story, padded to a multiple of [`BIN`]. The scored
+/// stories are those longer than [`MIN_CHARS`], and the first
+/// `valid_stories`. A model with a limit on its input length reads this value
+/// before the first `forward`.
+pub fn longest_input(valid_stories: usize) -> usize {
+    let longest = stories(Split::Valid, Split::Valid.capacity())
+        .iter()
+        .enumerate()
+        .map(|(i, story)| (i, VOCAB.encode_cased(story).len()))
+        .filter(|&(i, len)| len > MIN_CHARS || i < valid_stories)
+        .map(|(_, len)| len)
+        .max()
+        .unwrap_or(0);
+    longest.div_ceil(BIN) * BIN
+}
+
 /// One line per story: `story` is its index in the validation split (so two
 /// models pair up on it), `bins` the summed bits of each [`BIN`].
 fn story_lines(indices: &[usize], lens: &[usize], bits: &[Vec<f64>]) -> String {

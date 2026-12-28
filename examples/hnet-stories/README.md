@@ -14,7 +14,9 @@ stack is the **main stack**.
 
 The H-Net itself is block-generic and lives in
 `burn_stack::modules::hnet` (its module header holds the math). This example
-selects the families through `MambaHNetVocabNet`. Every stack is Mamba-3.
+builds a hybrid H-Net (`MambaHybridHNetVocabNet`): each stack can hold
+Mamba-3 layers and causal softmax attention layers. Every stack of the two
+defaults is Mamba-3 (see [Hybrid configs](#hybrid-configs)).
 
 ```bash
 # train the default for the 9600 steps of the recipe (downloads the 673MB
@@ -174,3 +176,85 @@ prompt (`-- --prompt <TEXT>`, repeatable).
 The sizes are in `model.rs`. A new artifacts directory takes a changed
 config. `RotationConfig` assigns the state dimensions across the four rotation
 kinds, and any unused dimensions fall back to `Real1D`.
+
+## Hybrid configs
+
+The `model` of `model_config.json` is a `MambaHybridHNetVocabNetConfig`. It
+has three fields:
+
+- `shape`: the stacks, the vocabulary and the routing, as in a pure-Mamba
+  config.
+- `stage_blocks`: one `HNetStageBlocks` for each stage, outermost first. Its
+  `encoder` list builds the encoder of the stage, and its `decoder` list
+  builds the decoder.
+- `main_blocks`: the list of the main stack.
+
+Each list holds one block config for each real layer of its stack, or one
+config for all of them. A block config is a variant of `EitherBlockConfig`:
+
+- `{"Left": {"Mamba3": {...}}}`: a Mamba-3 layer.
+- `{"Right": {"attention": {...}, "sliding_window": null}}`: a causal softmax
+  attention layer (`CausalSoftmaxAttentionConfig`).
+
+The schedule of a stack (`n_virtual_layers` of its `NetworkShape`) sets the
+applied order of its real layers. `[7, {"Custom": [0, 1, 0, 2, 1, 0, 1]}]`
+applies 7 layers, and each index names a real layer. So an attention layer
+with the real index 2 runs fourth. With no schedule, the stack applies its
+real layers once, in order. Each block of the two defaults is `Left`.
+
+**The options and the two paths.** The options of the network are a pair:
+the options of the stages, then those of the main stack. Each half holds the
+scan options of the Mamba layers (from `-- --ssd-path`, `-- --main-ssd-path`
+and the other scan flags) and the options of the attention layers.
+
+- A forward from fresh caches runs the fast path of attention
+  (`read_kv_cache = false`). It reads only the pairs of its own window, so it
+  costs `s × s` scores per head. From an empty KV cache, its outputs are those
+  of the general path. On cubecl, a call with no mask can use a flash kernel.
+  Training (each first window of a story), the validation, the prompt of a
+  sample, the chunk view, `-- --chunk-probe`, `-- --context-use` and
+  `-- --long-stories` run this path.
+- A forward from carried caches (the later windows of a story, with no
+  bucketing and `--run-len` above 1) runs the general path
+  (`read_kv_cache = true`). It also reads the KV pairs of the earlier
+  windows, and it costs `s × (c + s)` scores per head.
+- The decode step of an attention layer reads its KV cache.
+
+**The attention capacity.** With no sliding window, a call of `s` positions
+needs `s ≤ c` and `s ≤ L`. `c` is `default_attention_capacity` (the slots of
+the KV cache) and `L` is `default_max_window` (the rows of the rotary table).
+A stage can keep each position, mostly early in training. So each stack takes
+the longest outer sequence: the 4 start embeddings and the characters,
+rounded up to `chunk_multiple`.
+
+The default buckets give `4160 + 4`, rounded up to 4192 for a
+`chunk_multiple` of 32. The KV cache of a story holds each of its pairs, so
+with carried caches `c` also covers the whole run of windows.
+
+- At start, a training run checks `c` and `L` of each attention layer of each
+  stack. The longest sequence is the largest bucket (or the run of
+  `--run-len` windows of `--seq-len` characters), or a training sample if it
+  is longer. The message names the stack, the real layer, the two values and
+  the `--attn-capacity` value to give.
+- A sample (`--inference`), `-- --chunk-probe`, `-- --context-use` and
+  `-- --long-stories` check their longest input before their first call.
+  `-- --long-stories` reads stories of more than 2048 characters, so it can
+  need a larger capacity than the training.
+- `-- --attn-capacity <n>` sets `c` and `L` of each attention layer to `n` for
+  this run. `c` and `L` are fields of the config, not parameters, so a
+  checkpoint loads with the new values. The saved `model_config.json` keeps its
+  own values.
+- A config with no attention layer skips each check.
+
+**VRAM.** A global attention layer in stage 0 costs `s²` scores per head on
+the fast path, with `s` the outer sequence (4164 positions for the largest
+bucket). A sliding window saves no memory here, because the mask of a
+windowed call is dense (`[b, h, s, s]`).
+
+**The format change.** This format replaces the format of the pure-Mamba
+configs (`stage_blocks` of one block config for each stage, and
+`main_block`). An old `model_config.json` does not load. An old checkpoint
+also does not load, because each block path has a `Left` segment
+(`….block.Left.Mamba3.…`). The example has no loader for the old formats. The
+old runs keep their tagged binaries (`tmp/1m-b/build.sh`), and a binary at an
+older commit loads them.

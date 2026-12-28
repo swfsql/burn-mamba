@@ -4,13 +4,13 @@
 //!
 //! [`generate`] opens a story in one of two ways:
 //!
-//! 1. With no prompt, one [`prime`](MambaHNetVocabNet::prime) steps the start
+//! 1. With no prompt, one [`prime`](MambaHybridHNetVocabNet::prime) steps the start
 //!    embeddings of the network. Their last output already gives the
 //!    distribution of the first character.
-//! 2. With a prompt, one [`forward_opened`](MambaHNetVocabNet::forward_opened)
+//! 2. With a prompt, one [`forward_opened`](MambaHybridHNetVocabNet::forward_opened)
 //!    runs the start embeddings and the prompt chunkwise (the prefill).
 //!
-//! Each generated character then costs one [`step`](MambaHNetVocabNet::step):
+//! Each generated character then costs one [`step`](MambaHybridHNetVocabNet::step):
 //! O(state) per character. The decode loop is the shared
 //! [`decode`](burn_stack::examples::tiny_stories::sample::decode). A masked
 //! step runs the same launches at every call, so the loop can replay it from a
@@ -30,13 +30,22 @@
 //! can be one word or an entity of several words (`New Borvexila Bay`). It also
 //! probes validation stories that repeat a character name
 //! (`-- --chunk-probe-valid <N>`).
+//!
+//! **Attention.** The network is a hybrid H-Net. Each `forward_opened` here
+//! starts from fresh caches, so it takes the fast path of attention
+//! ([`Settings::fresh_options`]). The step of an attention layer reads its KV
+//! cache. Before its first call, each evaluation that knows its longest input
+//! checks the attention capacity of the network
+//! ([`check_attention_capacity`]): a sample, the chunk probe,
+//! `--context-use` and `--long-stories`. `--attn-capacity` sets the capacity.
 
 use crate::AppArgs;
+use crate::common::context::{CONTINUATION, PROMPT};
 use crate::dataset::{Split, VOCAB, pair, stories};
-use crate::model::HNetStoriesConfig;
+use crate::model::{HNetStoriesConfig, attention_positions, check_attention_capacity, has_attention};
 use crate::training::Settings;
 use burn::prelude::*;
-use burn_mamba::prelude::MambaHNetVocabNet;
+use burn_mamba::prelude::MambaHybridHNetVocabNet;
 use burn_stack::examples::tiny_stories::sample::decode;
 use burn_stack::modules::hnet::{RoutingMode, StepMode};
 use burn_stack::utils::ClassCursors;
@@ -58,10 +67,12 @@ pub fn context_use(
     n_stories: usize,
     batch: usize,
 ) {
-    let model: MambaHNetVocabNet = app_args
+    let model: MambaHybridHNetVocabNet = app_args
         .load_model(&model_config, &device)
         .expect("no trained model in the artifacts directory: train first (--training)");
-    let logits_of = |x: Tensor<3, Int>| model.forward_opened(x, settings.scan_options.clone(), None).0;
+    let longest = attention_positions(&model, PROMPT + CONTINUATION);
+    check_attention_capacity(&model, longest, longest, "--context-use");
+    let logits_of = |x: Tensor<3, Int>| model.forward_opened(x, settings.fresh_options(), None).0;
     crate::common::context::context_use(&logits_of, &device, &app_args.artifacts_path, n_stories, batch);
 }
 
@@ -77,10 +88,14 @@ pub fn long_stories(
     valid_stories: usize,
     batch: usize,
 ) {
-    let model: MambaHNetVocabNet = app_args
+    let model: MambaHybridHNetVocabNet = app_args
         .load_model(&model_config, &device)
         .expect("no trained model in the artifacts directory: train first (--training)");
-    let logits_of = |x: Tensor<3, Int>| model.forward_opened(x, settings.scan_options.clone(), None).0;
+    if has_attention(&model) {
+        let longest = attention_positions(&model, crate::common::long_stories::longest_input(valid_stories));
+        check_attention_capacity(&model, longest, longest, "--long-stories");
+    }
+    let logits_of = |x: Tensor<3, Int>| model.forward_opened(x, settings.fresh_options(), None).0;
     let artifacts = &app_args.artifacts_path;
     crate::common::long_stories::long_stories(&logits_of, &device, artifacts, valid_stories, batch);
 }
@@ -121,7 +136,7 @@ pub fn infer(
     settings: &Settings,
     prompting: &Prompting,
 ) {
-    let model: MambaHNetVocabNet = app_args
+    let model: MambaHybridHNetVocabNet = app_args
         .load_model(&model_config, &device)
         .expect("no trained model in the artifacts directory: train first (--training)");
     for (i, &temperature) in TEMPERATURES.iter().enumerate() {
@@ -145,7 +160,7 @@ pub fn infer(
 /// Returns only the generated characters (with the chunk marks of
 /// [`show_chunks`] under `--show-chunks`).
 pub fn generate(
-    model: &MambaHNetVocabNet,
+    model: &MambaHybridHNetVocabNet,
     settings: &Settings,
     device: &Device,
     prompt: Option<&str>,
@@ -155,12 +170,17 @@ pub fn generate(
 ) -> String {
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let prompt_tokens = prompt.map(|p| VOCAB.encode_cased(p)).unwrap_or_default();
+    // The KV cache of a step holds each earlier pair, and `show_chunks` runs
+    // one forward over the prompt and the sample.
+    let longest = attention_positions(model, prompt_tokens.len() + n_chars);
+    let what = format!("A sample of {n_chars} characters after a prompt of {} characters", prompt_tokens.len());
+    check_attention_capacity(model, longest, longest, &what);
     let (logits, caches) = match prompt {
         None => model.prime(1, settings.step_mode).expect("the network has no start embeddings. Pass a prompt."),
         Some(prompt) => {
             assert!(!prompt_tokens.is_empty(), "the prompt has no character inside the alphabet: {prompt:?}");
             let (logits, caches, _) =
-                model.forward_opened(tokens(&prompt_tokens, device), settings.scan_options.clone(), None);
+                model.forward_opened(tokens(&prompt_tokens, device), settings.fresh_options(), None);
             let last = logits.dims()[1] - 1;
             (logits.narrow(1, last, 1).squeeze_dim::<2>(1), caches)
         }
@@ -204,7 +224,7 @@ fn tokens(tokens: &[u8], device: &Device) -> Tensor<3, Int> {
 /// It runs one `forward_opened` over the start embeddings, the prompt and the
 /// text. Stage `s + 1` routes the positions that stage `s` kept.
 pub fn show_chunks(
-    model: &MambaHNetVocabNet,
+    model: &MambaHybridHNetVocabNet,
     settings: &Settings,
     device: &Device,
     prompt_tokens: &[u8],
@@ -215,7 +235,7 @@ pub fn show_chunks(
     if all.is_empty() {
         return String::new();
     }
-    let (_, _, routing) = model.forward_opened(tokens(&all, device), settings.scan_options.clone(), None);
+    let (_, _, routing) = model.forward_opened(tokens(&all, device), settings.fresh_options(), None);
     let n_start = model.n_start();
     // The positions (of the whole opened sequence) that each stage routes.
     let mut positions: Vec<usize> = (0..n_start + all.len()).collect();
@@ -523,10 +543,10 @@ pub struct ProbeRouting {
 impl ProbeRouting {
     /// Run one `forward_opened` over the start embeddings and `text`. Stage
     /// `s + 1` routes the positions that stage `s` keeps.
-    fn route(model: &MambaHNetVocabNet, settings: &Settings, device: &Device, text: &str) -> Self {
+    fn route(model: &MambaHybridHNetVocabNet, settings: &Settings, device: &Device, text: &str) -> Self {
         let text_tokens = VOCAB.encode_cased(text);
         let chars: Vec<String> = text_tokens.iter().map(|&t| VOCAB.decode(&[t])).collect();
-        let (_, _, routing) = model.forward_opened(tokens(&text_tokens, device), settings.scan_options.clone(), None);
+        let (_, _, routing) = model.forward_opened(tokens(&text_tokens, device), settings.fresh_options(), None);
         let n_start = model.n_start();
         let total = n_start + chars.len();
         let mut kept = vec![vec![false; total]; routing.len()];
@@ -720,9 +740,14 @@ pub fn chunk_probe(
     settings: &Settings,
     valid_stories: usize,
 ) {
-    let model: MambaHNetVocabNet = app_args
+    let model: MambaHybridHNetVocabNet = app_args
         .load_model(&model_config, &device)
         .expect("no trained model in the artifacts directory: train first (--training)");
+    let built_in = CHUNK_PROBE_STORIES.iter().map(|s| s.1).chain(PHRASE_PROBE_STORIES.iter().map(|s| s.1));
+    let built_in = built_in.map(|text| VOCAB.encode_cased(text).len()).max().unwrap_or(0);
+    let valid = if valid_stories > 0 { MAX_VALID_PROBE_CHARS } else { 0 };
+    let longest = attention_positions(&model, built_in.max(valid));
+    check_attention_capacity(&model, longest, longest, "--chunk-probe");
     let route = |text: &str| ProbeRouting::route(&model, settings, &device, text);
 
     for &(label, text, names) in CHUNK_PROBE_STORIES {

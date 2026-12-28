@@ -63,7 +63,8 @@
     (`-- --context-use`),
   - the bits of whole long stories (`-- --long-stories`).
 - **`hnet-stories`** ([`hnet-stories/README.md`](hnet-stories/README.md)): a
-  character-level H-Net of Mamba-3 stacks on the same corpus. The model
+  character-level hybrid H-Net on the same corpus, with Mamba-3 layers and
+  optional causal softmax attention layers in its stacks. The model
   learns where its chunks end: the stages run on the characters, and the main
   stack runs on the chunks. The default is a 2-stage H-Net of 984,479
   parameters, from a parameter search below 1,000,000 parameters. Its second
@@ -75,7 +76,9 @@
   - the training recipe: the length buckets, the ratio loss and the learning
     rate of each stage,
   - the chunk view of a sample (`-- --show-chunks`) and the chunk probe
-    (`-- --chunk-probe`).
+    (`-- --chunk-probe`),
+  - the hybrid configs: the attention layers, their two paths and the
+    attention capacity (`-- --attn-capacity`).
 
 #### Examples Structure
 

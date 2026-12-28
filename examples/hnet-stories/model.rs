@@ -15,16 +15,34 @@
 //!
 //! All sizes are fixed here. The routing flags of [`ModelFlags`] change only
 //! the routing fields of every stage.
+//!
+//! **The hybrid H-Net.** The network is a [`MambaHybridHNetVocabNet`]: each
+//! stack can hold Mamba layers (`Left`) and causal softmax attention layers
+//! (`Right`). Both configs here are pure Mamba-3, so each of their blocks is
+//! `Left`. A saved `model_config.json` can put attention layers in any stack.
+//!
+//! **The attention capacity.** With no sliding window, an attention call of
+//! `s` positions needs `s ≤ c` (the attention capacity) and `s ≤ L` (the rows
+//! of the rotary table). A stage can keep each position, so each stack can
+//! see the whole outer sequence: the start embeddings and the characters,
+//! rounded up to `chunk_multiple` ([`attention_positions`]). The KV cache of a
+//! run of windows holds the pairs of each window of the run, so `c` covers
+//! the whole run. [`check_attention_capacity`] checks both values of each
+//! attention layer of a network, and
+//! [`HNetStoriesConfig::set_attention_capacity`] sets them
+//! (`--attn-capacity`).
 
 use crate::cli::ModelFlags;
 use crate::dataset::VOCAB_SIZE;
 use burn::prelude::*;
 use burn_mamba::prelude::{
-    Mamba3Config, Mamba3Untied, MambaBlockConfig, MambaHNetVocabNet, MambaHNetVocabNetConfig,
-    RotationConfig,
+    Mamba3Config, Mamba3Untied, MambaBlockConfig, MambaHNetVocabNetConfig, MambaHybridBlock,
+    MambaHybridBlockConfig, MambaHybridHNetVocabNet, MambaHybridHNetVocabNetConfig, RotationConfig,
 };
 use burn_stack::modules::hnet::{HNetShape, HNetStageShape, HNetVocabShape};
-use burn_stack::modules::{LayerUntied, ModelConfigExt, MultiGateResidualConfig, NetworkShape, ResidualsConfig};
+use burn_stack::modules::{
+    EitherBlock, LayerUntied, Layers, ModelConfigExt, MultiGateResidualConfig, NetworkShape, ResidualsConfig,
+};
 use burn_stack::utils::Schedule;
 
 /// The width of every stage and of the main stack. Equal widths need no
@@ -58,8 +76,9 @@ const MAIN_UNTIED: [Mamba3Untied; 5] =
 /// The H-Net and its training recipe: what a run saves as its model config.
 #[derive(Config, Debug)]
 pub struct HNetStoriesConfig {
-    /// The network.
-    pub model: MambaHNetVocabNetConfig,
+    /// The network: a hybrid H-Net. Each block of the two defaults is a
+    /// Mamba-3 block (`Left`).
+    pub model: MambaHybridHNetVocabNetConfig,
     /// `Nˢ`: the target mean chunk length of each stage (see `ratio_loss`).
     pub ratio_targets: Vec<f64>,
     /// `α`: the weight of the ratio loss of each stage, beside the language
@@ -90,12 +109,96 @@ pub struct HNetStoriesConfig {
 }
 
 impl ModelConfigExt for HNetStoriesConfig {
-    type Model = MambaHNetVocabNet;
+    type Model = MambaHybridHNetVocabNet;
     fn init(&self, device: &Device) -> Self::Model {
         self.model.init(device)
     }
     fn muon_plan(&self) -> burn_stack::optim::MuonPlan {
         self.model.muon_plan()
+    }
+}
+
+impl HNetStoriesConfig {
+    /// Each block config of each stack: the encoder and the decoder of each
+    /// stage, outermost first, then the main stack.
+    fn blocks_mut(&mut self) -> impl Iterator<Item = &mut MambaHybridBlockConfig> {
+        let model = &mut self.model;
+        let stages = model.stage_blocks.iter_mut().flat_map(|stage| {
+            stage.encoder.iter_mut().chain(stage.decoder.iter_mut().flat_map(|decoder| decoder.iter_mut()))
+        });
+        stages.chain(model.main_blocks.iter_mut())
+    }
+
+    /// Set the attention capacity `c` and the rotary rows `L` of each
+    /// attention block (`Right`) of each stack to `capacity`
+    /// (`--attn-capacity`). The Mamba blocks do not change.
+    ///
+    /// `c` and `L` are fields of the spec of a block, not parameters. So a
+    /// checkpoint that loads into the network of this config keeps the new
+    /// values.
+    pub fn set_attention_capacity(&mut self, capacity: usize) {
+        for block in self.blocks_mut() {
+            if let MambaHybridBlockConfig::Right(attention) = block {
+                attention.attention.default_attention_capacity = capacity;
+                attention.attention.default_max_window = capacity;
+            }
+        }
+    }
+}
+
+/// The longest sequence that a stack of `net` can see in one forward of
+/// `chars` characters from fresh caches. It is the count of the start
+/// embeddings and the characters, rounded up to `chunk_multiple`. A stage can
+/// keep each position,
+/// so an inner stack can see the whole outer sequence.
+pub fn attention_positions(net: &MambaHybridHNetVocabNet, chars: usize) -> usize {
+    let multiple = net.hnet.chunk_multiple.max(1);
+    chars.saturating_add(net.n_start()).div_ceil(multiple).saturating_mul(multiple)
+}
+
+/// Each stack of `net` with its name: the encoder and the decoder of each
+/// stage, outermost first, then the main stack.
+fn stacks(net: &MambaHybridHNetVocabNet) -> Vec<(String, &Layers<MambaHybridBlock>)> {
+    let mut stacks = Vec::new();
+    for (s, stage) in net.hnet.stages.iter().enumerate() {
+        stacks.push((format!("the encoder of stage {s}"), &stage.encoder));
+        if let Some(decoder) = &stage.decoder {
+            stacks.push((format!("the decoder of stage {s}"), decoder));
+        }
+    }
+    stacks.push(("the main stack".to_string(), &net.hnet.main.layers));
+    stacks
+}
+
+/// Whether a stack of `net` holds an attention layer.
+pub fn has_attention(net: &MambaHybridHNetVocabNet) -> bool {
+    stacks(net)
+        .iter()
+        .any(|(_, layers)| layers.real_layers.iter().any(|layer| matches!(layer.block, EitherBlock::Right(_))))
+}
+
+/// Panic unless each attention layer of each stack of `net` has an
+/// attention capacity `c ≥ capacity` and rotary rows `L ≥ rows`. `capacity`
+/// is the count of KV pairs that a cache of `what` holds, and `rows` is the
+/// longest call of `what` ([`attention_positions`]). A network with no
+/// attention layer passes.
+///
+/// # Panics
+/// The message names the stack, the real layer, `c`, `L` and the
+/// `--attn-capacity` flag.
+pub fn check_attention_capacity(net: &MambaHybridHNetVocabNet, capacity: usize, rows: usize, what: &str) {
+    for (stack, layers) in stacks(net) {
+        for (i, layer) in layers.real_layers.iter().enumerate() {
+            let EitherBlock::Right(attention) = &layer.block else { continue };
+            let spec = &attention.core.spec;
+            let (c, l) = (spec.default_attention_capacity, spec.default_max_window);
+            assert!(
+                c >= capacity && l >= rows,
+                "{stack}, real layer {i}: the attention capacity is c = {c} and the rotary table has L = {l} rows. \
+                 {what} needs c ≥ {capacity} and L ≥ {rows}. Give --attn-capacity {} or more.",
+                capacity.max(rows),
+            );
+        }
     }
 }
 
@@ -182,7 +285,9 @@ fn vocab_shape(flags: &ModelFlags, hnet: HNetShape) -> HNetVocabShape {
 ///
 /// Every width is 128, and every stage block has `expand = 2`. `×2` is a
 /// real layer that the stack applies twice. The routing fields come from
-/// `flags`.
+/// `flags`. Each block is a Mamba-3 block in the `Left` variant
+/// ([`MambaHybridHNetVocabNetConfig::from_mamba`]), so the config has no
+/// attention layer.
 ///
 /// Notes on the 2-stage config:
 /// - The second real layer of the stage-1 encoder makes the stage-1 cuts
@@ -208,6 +313,7 @@ pub fn model_config(flags: &ModelFlags) -> HNetStoriesConfig {
                 vec![mamba3(128, 2, 16, RotationConfig::real(), &STAGE_UNTIED)],
                 mamba3(64, 2, 16, RotationConfig::blocks([0, 1, 0, -1]), &[]),
             );
+            let model = MambaHybridHNetVocabNetConfig::from_mamba(&model);
             HNetStoriesConfig::new(model, vec![1.25], vec![1.118, 1.0]).with_ratio_weights(Some(vec![0.3]))
         }
         2 => {
@@ -224,6 +330,7 @@ pub fn model_config(flags: &ModelFlags) -> HNetStoriesConfig {
                 ],
                 mamba3(48, 1, 16, RotationConfig::blocks([0, 1, 0, -1]), &MAIN_UNTIED),
             );
+            let model = MambaHybridHNetVocabNetConfig::from_mamba(&model);
             HNetStoriesConfig::new(model, vec![3.0, 2.0], vec![1.2, 1.1, 1.0])
                 .with_ratio_weights(Some(vec![0.03, 0.01]))
         }
