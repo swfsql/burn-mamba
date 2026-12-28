@@ -257,9 +257,8 @@ fn rot4_right_multiplication_matrix() {
     let p = quat_normalize(Tensor::<2>::random([16, 4], normal, &device));
     let v = Tensor::<2>::random([16, 4], normal, &device);
 
-    let by_matrix = quat_to_rot4_right::<2, 3>(p.clone())
-        .matmul(v.clone().unsqueeze_dim::<3>(2))
-        .squeeze_dim::<2>(2);
+    // `n` is the sample, and `i`, `k` are the axes of the 4×4 matrix.
+    let by_matrix: Tensor<2> = einsum!("nik,nk->ni", quat_to_rot4_right::<2, 3>(p.clone()), v.clone());
     let by_product = quat_mul(v, p);
     let d = max_abs_diff(by_matrix, by_product);
     assert!(
@@ -469,8 +468,8 @@ fn rot4_is_orthogonal() {
         &device,
     ));
     let r = quat_to_rot4::<2, 3>(q); // [16, 4, 4]
-    let rt = r.clone().transpose();
-    let prod = r.matmul(rt); // should be identity per batch
+    // L·Lᵀ is the identity per sample `n`. `i`, `j`, `k` are the 4×4 axes.
+    let prod: Tensor<3> = einsum!("nik,njk->nij", r.clone(), r);
     let eye = Tensor::<2>::eye(4, &device)
         .unsqueeze_dim::<3>(0)
         .expand([16, 4, 4]);

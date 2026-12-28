@@ -160,6 +160,7 @@ use crate::mamba3::helpers::prefix_sum;
 use crate::mamba3::rotation::rope_trick::{apply_rope_trick, apply_rope_trick_partial};
 use burn::module::Module;
 use burn::prelude::*;
+use burn::tensor::einsum;
 
 // ---------------------------------------------------------------------------
 // Rotation kind, config, spec and cache accumulator
@@ -1292,7 +1293,7 @@ pub fn angle_increment<const D: usize, const DP1: usize>(
 ) -> Tensor<DP1> {
     assert_eq!(D + 1, DP1, "angle_increment inserts the head axis");
     let bounded = rot.tanh() * (range * std::f64::consts::PI);
-    dt.unsqueeze_dim::<DP1>(D) * bounded.unsqueeze_dim::<DP1>(D - 1)
+    einsum!("...h,...a->...ha", dt, bounded)
 }
 
 /// Grouped abelian angle increment supporting [`HeadSharing::Shared`]
@@ -1345,7 +1346,7 @@ pub fn angle_increment_grouped<const D: usize, const DP1: usize, const DP2: usiz
         flat[DP1 - 1] = blocks;
         bounded.unsqueeze_dim::<DP2>(D).expand(exp).reshape(flat)
     };
-    dt.unsqueeze_dim::<DP1>(D) * per_head
+    einsum!("...h,...ha->...ha", dt, per_head)
 }
 
 /// Per-head quaternion rotation vector `gₜ = Δₜ · 2·range·π·tanh(‖r‖)·r̂`
@@ -1394,8 +1395,9 @@ pub fn generator_increment<const D: usize, const DP1: usize, const DP2: usize>(
     split[DP2 - 1] = 3;
     let bounded =
         bound_rotation_vector::<DP2>(rot.reshape(split), 2.0 * range * std::f64::consts::PI);
-    // Δ is per head: broadcast it over (J, 3)
-    bounded * dt.unsqueeze_dim::<DP1>(D).unsqueeze_dim::<DP2>(D + 1)
+    // Δ is per head: broadcast it over (J, 3). In the subscripts, `j` is the
+    // quaternion block and `k` is the generator component.
+    einsum!("...hjk,...h->...hjk", bounded, dt)
 }
 
 /// Grouped quaternion rotation vector `gₜ = Δₜ · 2·range·π·tanh(‖r‖)·r̂`
@@ -1459,7 +1461,8 @@ pub fn generator_increment_grouped<
         flat[DP2 - 1] = 3;
         bounded.unsqueeze_dim::<DP3>(D).expand(exp).reshape(flat)
     };
-    per_head * dt.unsqueeze_dim::<DP1>(D).unsqueeze_dim::<DP2>(D + 1)
+    // `j` is the quaternion block and `k` is the generator component.
+    einsum!("...hjk,...h->...hjk", per_head, dt)
 }
 
 // ---------------------------------------------------------------------------
