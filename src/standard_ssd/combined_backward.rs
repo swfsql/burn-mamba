@@ -30,6 +30,7 @@ use super::kernels::{
     k4_ssd_state_passing_backward, k5_da_cumsum_on_chunk_axes, k5_ssd_chunk_scan_backward,
     scatter_chunk_end, split_fused_axis,
 };
+use burn_stack::f_einsum;
 use burn_stack::utils::fprim::{F, san};
 use burn::backend::Backend;
 
@@ -133,24 +134,22 @@ pub fn combined_backward<B: Backend>(
 
     let (da_cumsum_bhnLM, da_cumsum_bhnTM) =
         k5_da_cumsum_on_chunk_axes(da_cumsum_bhnl, mimo_rank, read_stride);
-    let d_y_bnhTMp = d_y_bntmhp
-        .reshape([batch, nchunks, read, nheads, per_head_dim]) // d_y_bnTMhp
-        .swap_dims(2, 3); // d_y_bnhTMp
-    san(&d_y_bnhTMp);
+    let d_y_bnTMhp = d_y_bntmhp.reshape([batch, nchunks, read, nheads, per_head_dim]);
+    san(&d_y_bnTMhp);
 
     // ── K5 backward (BLUE + ORANGE) ───────────────────────────────────────
     let (
         K5Grads {
             d_chunk_input_state_bnhpr,
-            d_c_blue_bnhTMr,
+            d_c_blue_bnTMhr,
             d_da_blue_bhnl,
-            d_v_intra_bnhLMp: d_v_orange_bnhLMp,
+            d_v_intra_bnLMhp: d_v_orange_bnLMhp,
             d_cb_bnhTMLM,
             d_da_intra_bhnl: d_da_orange_bhnl,
         },
         _,
     ) = k5_ssd_chunk_scan_backward(
-        d_y_bnhTMp,
+        d_y_bnTMhp,
         v_bnlmhp.clone(),
         c_bntmhr.clone(),
         cb_bnhTMLM,
@@ -173,8 +172,8 @@ pub fn combined_backward<B: Backend>(
         );
     // The start state of each chunk with a reset is the origin state, with no
     // seed. So the origin gets the sum over the chunks.
-    let d_origin_bhpr =
-        d_start_state_bnhpr.map(|d_start_state_bnhpr| d_start_state_bnhpr.sum_dim(1).squeeze_dim::<4>(1));
+    let d_origin_bhpr: Option<F<B, 4>> =
+        d_start_state_bnhpr.map(|d_start_state_bnhpr| f_einsum!("bnhpr->bhpr", d_start_state_bnhpr));
     let d_da_cumsum_k4_bhnl = scatter_chunk_end(d_da_end_bhn, chunk_len);
 
     // ── K3 and K2 backwards ───────────────────────────────────────────────
@@ -188,8 +187,8 @@ pub fn combined_backward<B: Backend>(
     );
     let (d_c_k2_bntmhr, d_b_k2_bnlmhr) = k2_ssd_bmm_backward(d_cb_bnhTMLM, c_bntmhr, b_bnLMhr);
 
-    let d_c_blue_bntmhr = split_fused_axis(d_c_blue_bnhTMr, chunk_tokens);
-    let d_v_orange_bnlmhp = split_fused_axis(d_v_orange_bnhLMp, chunk_len);
+    let d_c_blue_bntmhr = split_fused_axis(d_c_blue_bnTMhr, chunk_tokens);
+    let d_v_orange_bnlmhp = split_fused_axis(d_v_orange_bnLMhp, chunk_len);
 
     // Test-only copies for the oracle of the local same-chunk `d_da`.
     // Production builds compute neither the add nor the copy.

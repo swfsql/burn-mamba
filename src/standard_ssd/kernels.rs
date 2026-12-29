@@ -123,7 +123,7 @@ pub(crate) fn k1_ssd_chunk_cumsum_backward<B: Backend>(d_da_cumsum_bhnl: F<B, 4>
     let d_da_bhnl = d_total_bhnl - prefix_shifted_bhnl;
     san(&d_da_bhnl);
 
-    d_da_bhnl.permute([0, 2, 3, 1])
+    f_einsum!("bhnl->bnlh", d_da_bhnl)
 }
 
 /// Put a per-chunk gradient at the last write position of each chunk, with
@@ -171,29 +171,21 @@ pub(crate) fn k2_ssd_bmm_backward<B: Backend>(
     let [batch, nchunks, chunk_tokens, mimo_rank, nheads, state_rank] = c_bntmhr.dims();
     let [.., fused, _, _] = b_bnLMhr.dims();
 
-    let c_bnhTMr = c_bntmhr
-        .reshape([batch, nchunks, chunk_tokens * mimo_rank, nheads, state_rank]) // c_bnTMhr
-        .swap_dims(2, 3); // c_bnhTMr
-    let b_bnhLMr = b_bnLMhr.swap_dims(2, 3);
+    let c_bnTMhr = c_bntmhr.reshape([batch, nchunks, chunk_tokens * mimo_rank, nheads, state_rank]);
+    let d_c_bnTMhr: F<B, 5> = f_einsum!("bnhTL,bnLhr->bnThr", d_cb_bnhTMLM.clone(), b_bnLMhr);
+    let d_b_bnLMhr: F<B, 5> = f_einsum!("bnThr,bnhTL->bnLhr", c_bnTMhr, d_cb_bnhTMLM);
 
-    let d_c_bnhTMr = d_cb_bnhTMLM.clone().matmul(b_bnhLMr);
-    let d_b_bnhrLM = c_bnhTMr
-        .transpose() // c_bnhrTM
-        .matmul(d_cb_bnhTMLM); // d_b_bnhrLM
-
-    let d_c_bntmhr = split_fused_axis(d_c_bnhTMr, chunk_tokens);
-    let d_b_bnlmhr = d_b_bnhrLM
-        .permute([0, 1, 4, 2, 3]) // d_b_bnLMhr
-        .reshape([batch, nchunks, fused / mimo_rank, mimo_rank, nheads, state_rank]); // d_b_bnlmhr
+    let d_c_bntmhr = split_fused_axis(d_c_bnTMhr, chunk_tokens);
+    let d_b_bnlmhr =
+        d_b_bnLMhr.reshape([batch, nchunks, fused / mimo_rank, mimo_rank, nheads, state_rank]);
     (d_c_bntmhr, d_b_bnlmhr)
 }
 
-/// Split a fused chunk axis: `[b, n, h, x·m, q]` to `[b, n, x, m, h, q]`.
+/// Split a fused chunk axis: `[b, n, x·m, h, q]` to `[b, n, x, m, h, q]`.
 /// `len` is `x`.
 pub(crate) fn split_fused_axis<B: Backend>(t: F<B, 5>, len: usize) -> F<B, 6> {
-    let [batch, nchunks, nheads, fused, last] = t.dims();
-    t.swap_dims(2, 3) // [b, n, x·m, h, q]
-        .reshape([batch, nchunks, len, fused / len, nheads, last])
+    let [batch, nchunks, fused, nheads, last] = t.dims();
+    t.reshape([batch, nchunks, len, fused / len, nheads, last])
 }
 
 /// The K3 decay of each write position to the end of its chunk, on the fused
@@ -289,52 +281,38 @@ pub(crate) fn k3_ssd_chunk_state_backward<B: Backend>(
     let [.., state_rank] = k_bnLMhr.dims();
 
     let v_bnLMhp = v_bnlmhp.reshape([batch, nchunks, chunk_len * mimo_rank, nheads, per_head_dim]);
-    let k_bnhLMr = k_bnLMhr.swap_dims(2, 3);
-    let decayed_v_bnhpLM = decayed_v_bnLMhp.permute([0, 1, 3, 4, 2]);
 
-    let d_decayed_v_bnhpLM = d_intra_chunk_state_bnhpr.clone().matmul(
-        k_bnhLMr.transpose(), // k_bnhrLM
-    ); // d_decayed_v_bnhpLM
-    let d_k_bnhLMr = decayed_v_bnhpLM
-        .transpose() // decayed_v_bnhLMp
-        .matmul(d_intra_chunk_state_bnhpr); // d_k_bnhLMr
+    let d_decayed_v_bnLMhp: F<B, 5> =
+        f_einsum!("bnhpr,bnLhr->bnLhp", d_intra_chunk_state_bnhpr.clone(), k_bnLMhr);
+    let d_k_bnLMhr: F<B, 5> =
+        f_einsum!("bnLhp,bnhpr->bnLhr", decayed_v_bnLMhp, d_intra_chunk_state_bnhpr);
 
-    let d_decayed_v_bnLMhp = d_decayed_v_bnhpLM.permute([0, 1, 4, 2, 3]);
-    let d_decay_bhnLM = (d_decayed_v_bnLMhp.clone() * v_bnLMhp)
-        .sum_dim(4) // d_decay_bnLMh1
-        .squeeze_dim::<4>(4) // d_decay_bnLMh
-        .permute([0, 3, 1, 2]); // d_decay_bhnLM
+    let d_decay_bhnLM: F<B, 4> =
+        f_einsum!("bnLhp,bnLhp->bhnL", d_decayed_v_bnLMhp.clone(), v_bnLMhp);
 
     // d_v = d_decayed_v · decay (broadcast)
-    let decay_bnLMh1 = decay_bhnLM
-        .clone()
-        .permute([0, 2, 3, 1]) // decay_bnLMh
-        .unsqueeze_dim::<5>(4); // decay_bnLMh1
-    let d_v_bnLMhp = d_decayed_v_bnLMhp * decay_bnLMh1;
+    let d_v_bnLMhp: F<B, 5> =
+        f_einsum!("bnLhp,bhnL->bnLhp", d_decayed_v_bnLMhp, decay_bhnLM.clone());
     let d_v_bnlmhp =
         d_v_bnLMhp.reshape([batch, nchunks, chunk_len, mimo_rank, nheads, per_head_dim]);
 
     // d(cumA_last − cumA) = d_decay · decay
     let d_decay_times_decay_bhnLM = d_decay_bhnLM * decay_bhnLM;
     // cumA_last gets the sum over LM (the broadcast dim).
-    let d_da_cumsum_last_bhn = d_decay_times_decay_bhnLM
-        .clone()
-        .sum_dim(3) // d_decay_times_decay_bhn1
-        .squeeze_dim::<3>(3); // d_da_cumsum_last_bhn
+    let d_da_cumsum_last_bhn: F<B, 3> = f_einsum!("bhnL->bhn", d_decay_times_decay_bhnLM.clone());
     // cumA gets the negated gradient (subtraction).
     let d_da_cumsum_bhnLM = -d_decay_times_decay_bhnLM;
 
     // The fused cumA is an expand, so the gradient sums the `mimo_rank` copies.
-    let d_da_cumsum_from_fused_bhnl = d_da_cumsum_bhnLM
-        .reshape([batch, nheads, nchunks, chunk_len, mimo_rank]) // d_da_cumsum_bhnlm
-        .sum_dim(4) // d_da_cumsum_bhnl1
-        .squeeze_dim::<4>(4); // d_da_cumsum_from_fused_bhnl
+    let d_da_cumsum_from_fused_bhnl: F<B, 4> = f_einsum!(
+        "bhnlm->bhnl",
+        d_da_cumsum_bhnLM.reshape([batch, nheads, nchunks, chunk_len, mimo_rank])
+    );
     let d_da_cumsum_from_last_bhnl = scatter_chunk_end(d_da_cumsum_last_bhn, chunk_len);
     let d_da_cumsum_bhnl = d_da_cumsum_from_fused_bhnl + d_da_cumsum_from_last_bhnl;
 
-    let d_k_bnlmhr = d_k_bnhLMr
-        .swap_dims(2, 3) // d_k_bnLMhr
-        .reshape([batch, nchunks, chunk_len, mimo_rank, nheads, state_rank]); // d_k_bnlmhr
+    let d_k_bnlmhr =
+        d_k_bnLMhr.reshape([batch, nchunks, chunk_len, mimo_rank, nheads, state_rank]);
 
     (d_v_bnlmhp, d_k_bnlmhr, d_da_cumsum_bhnl)
 }
@@ -414,17 +392,6 @@ fn start_weight<B: Backend>(keep_bn: &F<B, 2>) -> F<B, 2> {
     F::<B, 2>::full(keep_bn.dims(), 1.0, &keep_bn.device(), keep_bn.dtype()) - keep_bn.clone()
 }
 
-/// The factor of chunk `i_chunk`, broadcast over one state
-/// (`[batch, nheads, per_head_dim, state_rank]`).
-fn keep_at<B: Backend>(keep_bn: &F<B, 2>, i_chunk: usize, [nheads, per_head_dim, state_rank]: [usize; 3]) -> F<B, 4> {
-    let batch = keep_bn.dims()[0];
-    keep_bn
-        .clone()
-        .slice(s![.., i_chunk])
-        .reshape([batch, 1, 1, 1])
-        .expand([batch, nheads, per_head_dim, state_rank])
-}
-
 /// Backward of [`k4_ssd_state_passing`]: the reverse of its scalar-decay scan.
 /// It is the only part of the recompute backward that walks the chunks, as the
 /// forward K4 does.
@@ -457,8 +424,7 @@ pub(crate) fn k4_ssd_state_passing_backward<B: Backend>(
     d_final_state_bhpr: F<B, 4>,
     keep_bn: Option<F<B, 2>>,
 ) -> (F<B, 5>, F<B, 3>, F<B, 4>, Option<F<B, 5>>) {
-    let [batch, nchunks, nheads, per_head_dim, state_rank] = chunk_input_state_bnhpr.dims();
-    let state = [nheads, per_head_dim, state_rank];
+    let nchunks = chunk_input_state_bnhpr.dims()[1];
     let start_weight_bn = keep_bn.as_ref().map(start_weight);
 
     let mut d_running_state_bhpr = d_final_state_bhpr;
@@ -468,21 +434,29 @@ pub(crate) fn k4_ssd_state_passing_backward<B: Backend>(
     for i_chunk in (0..nchunks).rev() {
         d_intra_vec_bhpr.push(d_running_state_bhpr.clone());
 
-        let decay_bhpr: F<B, 4> = da_chunk_end_bhn
+        let decay_bh: F<B, 2> = da_chunk_end_bhn
             .clone()
-            .slice(s![.., .., i_chunk]) // da_chunk_end_bh1
-            .exp()
-            .unsqueeze_dim::<4>(3) // decay_bh11
-            .expand([batch, nheads, per_head_dim, state_rank]);
+            .slice(s![.., .., i_chunk])
+            .squeeze_dim::<2>(2)
+            .exp();
         let d_chunk_input_state_bhpr: F<B, 4> = d_chunk_input_state_bnhpr
             .clone()
             .slice(s![.., i_chunk, .., .., ..])
             .squeeze_dim::<4>(1);
 
-        d_running_state_bhpr = decay_bhpr * d_running_state_bhpr + d_chunk_input_state_bhpr;
+        let d_decayed_state_bhpr: F<B, 4> =
+            f_einsum!("bh,bhpr->bhpr", decay_bh, d_running_state_bhpr);
+        d_running_state_bhpr = d_decayed_state_bhpr + d_chunk_input_state_bhpr;
         if let (Some(keep_bn), Some(start_weight_bn)) = (&keep_bn, &start_weight_bn) {
-            d_start_state_vec_bhpr.push(d_running_state_bhpr.clone() * keep_at(start_weight_bn, i_chunk, state));
-            d_running_state_bhpr = d_running_state_bhpr * keep_at(keep_bn, i_chunk, state);
+            let keep_b: F<B, 1> = keep_bn.clone().slice(s![.., i_chunk]).squeeze_dim::<1>(1);
+            let start_weight_b: F<B, 1> = start_weight_bn
+                .clone()
+                .slice(s![.., i_chunk])
+                .squeeze_dim::<1>(1);
+            let d_start_state_bhpr: F<B, 4> =
+                f_einsum!("bhpr,b->bhpr", d_running_state_bhpr.clone(), start_weight_b);
+            d_start_state_vec_bhpr.push(d_start_state_bhpr);
+            d_running_state_bhpr = f_einsum!("bhpr,b->bhpr", d_running_state_bhpr, keep_b);
         }
         san(&d_running_state_bhpr);
     }
@@ -496,11 +470,11 @@ pub(crate) fn k4_ssd_state_passing_backward<B: Backend>(
         F::stack(d_start_state_vec_bhpr, 1)
     });
 
-    let d_decay_bhn: F<B, 3> = (d_intra_chunk_state_bnhpr.clone() * chunk_input_state_bnhpr)
-        .reshape([batch, nchunks, nheads, per_head_dim * state_rank])
-        .sum_dim(3) // d_decay_bnh1
-        .squeeze_dim::<3>(3) // d_decay_bnh
-        .permute([0, 2, 1]); // d_decay_bhn
+    let d_decay_bhn: F<B, 3> = f_einsum!(
+        "bnhpr,bnhpr->bhn",
+        d_intra_chunk_state_bnhpr.clone(),
+        chunk_input_state_bnhpr
+    );
     // decay = exp(da_chunk_end), so the chain rule multiplies it back in.
     let d_da_chunk_end_bhn = d_decay_bhn * da_chunk_end_bhn.exp();
     san(&d_da_chunk_end_bhn);
@@ -658,14 +632,11 @@ fn scatter_fused_read_d_da<B: Backend>(
     read_stride: usize,
 ) -> F<B, 4> {
     let [batch, n, nheads, read] = d_da_bnhTM.dims();
-    scatter_read_positions::<B, 4, 5>(
-        d_da_bnhTM
-            .reshape([batch, n, nheads, read / mimo_rank, mimo_rank]) // d_da_bnhtm
-            .sum_dim(4) // d_da_bnht1
-            .squeeze_dim::<4>(4), // d_da_bnht
-        3,
-        read_stride,
-    )
+    let d_da_bnht: F<B, 4> = f_einsum!(
+        "bnhtm->bnht",
+        d_da_bnhTM.reshape([batch, n, nheads, read / mimo_rank, mimo_rank])
+    );
+    scatter_read_positions::<B, 4, 5>(d_da_bnht, 3, read_stride)
 }
 
 /// Backward of the BLUE term of K5, for one chunk group.
@@ -675,52 +646,44 @@ fn scatter_fused_read_d_da<B: Backend>(
 /// # Returns
 /// - `d_chunk_input_state_bnhpr`: the gradient of the state that goes into each
 ///   chunk
-/// - `d_c_bnhTMr`: the BLUE part of `d_c`
+/// - `d_c_bnTMhr`: the BLUE part of `d_c`
 /// - `d_da_bnhl`: the BLUE part of `d_da_cumsum`, on the write axis
 fn k5_blue_backward<B: Backend>(
-    d_y_bnhTMp: F<B, 5>,
+    d_y_bnTMhp: F<B, 5>,
     da_cumsum_bnhTM: F<B, 4>,
-    c_bnhTMr: F<B, 5>,
+    c_bnTMhr: F<B, 5>,
     chunk_input_state_bnhpr: F<B, 5>,
     mimo_rank: usize,
     read_stride: usize,
 ) -> (F<B, 5>, F<B, 5>, F<B, 4>) {
-    let [batch, n, nheads, read, per_head_dim] = d_y_bnhTMp.dims();
-
-    // exp_da depends only on the read position TM. It broadcasts over
-    // per_head_dim.
-    let exp_da_cumsum_bnhTMp = da_cumsum_bnhTM
-        .exp()
-        .unsqueeze_dim::<5>(4) // exp_da_cumsum_bnhTM1
-        .expand([batch, n, nheads, read, per_head_dim]); // exp_da_cumsum_bnhTMp
-    let d_ch_bnhTMp = d_y_bnhTMp.clone() * exp_da_cumsum_bnhTMp.clone();
-    san(&d_ch_bnhTMp);
+    let exp_da_bnhTM = da_cumsum_bnhTM.exp();
+    let d_ch_bnTMhp: F<B, 5> = f_einsum!(
+        "bnThp,bnhT->bnThp",
+        d_y_bnTMhp.clone(),
+        exp_da_bnhTM.clone()
+    );
+    san(&d_ch_bnTMhp);
 
     // d_chunk_input_state[p, r] = Σ_TM C[TM, r] · d_ch[TM, p]
-    let d_chunk_input_state_bnhpr = c_bnhTMr
-        .clone()
-        .transpose() // c_bnhrTM
-        .matmul(d_ch_bnhTMp.clone()) // d_chunk_input_state_bnhrp
-        .transpose(); // d_chunk_input_state_bnhpr
+    let d_chunk_input_state_bnhpr: F<B, 5> =
+        f_einsum!("bnThr,bnThp->bnhpr", c_bnTMhr.clone(), d_ch_bnTMhp.clone());
     san(&d_chunk_input_state_bnhpr);
 
     // d_C[TM, r] = Σₚ d_ch[TM, p] · state[p, r]
-    let d_c_bnhTMr = d_ch_bnhTMp.matmul(chunk_input_state_bnhpr.clone());
-    san(&d_c_bnhTMr);
+    let d_c_bnTMhr: F<B, 5> =
+        f_einsum!("bnThp,bnhpr->bnThr", d_ch_bnTMhp, chunk_input_state_bnhpr.clone());
+    san(&d_c_bnTMhr);
 
     // ch[TM, p] = Σᵣ C[TM, r] · state[p, r]
     // d_da[TM] = (Σₚ d_y[TM, p] · ch[TM, p]) · exp_da[TM]
-    let ch_bnhTMp = c_bnhTMr.matmul(
-        chunk_input_state_bnhpr.transpose(), // chunk_input_state_bnhrp
-    );
-    let d_da_bnhTM = (d_y_bnhTMp * ch_bnhTMp * exp_da_cumsum_bnhTMp)
-        .sum_dim(4) // d_da_bnhTM1
-        .squeeze_dim::<4>(4); // d_da_bnhTM
+    let ch_bnTMhp: F<B, 5> = f_einsum!("bnThr,bnhpr->bnThp", c_bnTMhr, chunk_input_state_bnhpr);
+    let d_da_bnhTM: F<B, 4> =
+        f_einsum!("bnThp,bnThp,bnhT->bnhT", d_y_bnTMhp, ch_bnTMhp, exp_da_bnhTM);
     san(&d_da_bnhTM);
 
     let d_da_bnhl = scatter_fused_read_d_da(d_da_bnhTM, mimo_rank, read_stride);
 
-    (d_chunk_input_state_bnhpr, d_c_bnhTMr, d_da_bnhl)
+    (d_chunk_input_state_bnhpr, d_c_bnTMhr, d_da_bnhl)
 }
 
 /// The gradients of the K5 terms, over all the chunks.
@@ -728,11 +691,11 @@ pub(crate) struct K5Grads<B: Backend> {
     /// The BLUE gradient of the state that goes into each chunk.
     pub d_chunk_input_state_bnhpr: F<B, 5>,
     /// The BLUE part of `d_c`.
-    pub d_c_blue_bnhTMr: F<B, 5>,
+    pub d_c_blue_bnTMhr: F<B, 5>,
     /// The BLUE part of `d_da_cumsum`.
     pub d_da_blue_bhnl: F<B, 4>,
     /// The intra-chunk part of `d_v`.
-    pub d_v_intra_bnhLMp: F<B, 5>,
+    pub d_v_intra_bnLMhp: F<B, 5>,
     /// The gradient of the K2 matrix.
     pub d_cb_bnhTMLM: F<B, 5>,
     /// The intra-chunk part of `d_da_cumsum`.
@@ -763,7 +726,7 @@ pub(crate) struct K5Grads<B: Backend> {
 /// and `d_prod` is `d_w`.
 ///
 /// # Arguments
-/// - `d_y_bnhTMp`: the gradient of the terms, on the read axis
+/// - `d_y_bnTMhp`: the gradient of the terms, on the read axis
 /// - `v_bnlmhp`, `c_bntmhr`, `cb_bnhTMLM`, `chunk_input_state_bnhpr`: the K5 inputs
 /// - `da_cumsum_bhnLM`, `da_cumsum_bhnTM`: see [`k5_da_cumsum_on_chunk_axes`]
 /// - `scale_bnlh`: the scale per source position, or `None`
@@ -775,7 +738,7 @@ pub(crate) struct K5Grads<B: Backend> {
 /// `d_scale`, or `None` without a scale.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn k5_ssd_chunk_scan_backward<B: Backend>(
-    d_y_bnhTMp: F<B, 5>,
+    d_y_bnTMhp: F<B, 5>,
     v_bnlmhp: F<B, 6>,
     c_bntmhr: F<B, 6>,
     cb_bnhTMLM: F<B, 5>,
@@ -788,7 +751,7 @@ pub(crate) fn k5_ssd_chunk_scan_backward<B: Backend>(
 ) -> (K5Grads<B>, Option<F<B, 4>>) {
     let [batch, nchunks, chunk_len, mimo_rank, nheads, per_head_dim] = v_bnlmhp.dims();
     let [.., state_rank] = c_bntmhr.dims();
-    let [.., read, _] = d_y_bnhTMp.dims();
+    let [.., read, _, _] = d_y_bnTMhp.dims();
     let fused = chunk_len * mimo_rank;
 
     let neg_inf_base_tl: F<B, 2> =
@@ -796,8 +759,8 @@ pub(crate) fn k5_ssd_chunk_scan_backward<B: Backend>(
 
     let group = backward_chunk_group(nchunks);
     let chunk_groups = nchunks.div_ceil(group);
-    let mut vec_intra_d_v_bnhLMp: Vec<F<B, 5>> = Vec::with_capacity(chunk_groups);
-    let mut vec_blue_d_c_bnhTMr: Vec<F<B, 5>> = Vec::with_capacity(chunk_groups);
+    let mut vec_intra_d_v_bnLMhp: Vec<F<B, 5>> = Vec::with_capacity(chunk_groups);
+    let mut vec_blue_d_c_bnTMhr: Vec<F<B, 5>> = Vec::with_capacity(chunk_groups);
     let mut vec_d_cb_bnhTMLM: Vec<F<B, 5>> = Vec::with_capacity(chunk_groups);
     let mut vec_blue_d_da_bnhl: Vec<F<B, 4>> = Vec::with_capacity(chunk_groups);
     let mut vec_intra_d_da_bnhl: Vec<F<B, 4>> = Vec::with_capacity(chunk_groups);
@@ -810,35 +773,28 @@ pub(crate) fn k5_ssd_chunk_scan_backward<B: Backend>(
         let n = group.min(nchunks - start);
 
         // ── Group slices (fused chunk_len · mimo_rank) ─────────────────
-        let v_bnhLMp: F<B, 5> = v_bnlmhp
+        let v_bnLMhp: F<B, 5> = v_bnlmhp
             .clone()
             .narrow(1, start, n) // v_bnlmhp
-            .reshape([batch, n, fused, nheads, per_head_dim]) // v_bnLMhp
-            .swap_dims(2, 3); // v_bnhLMp
+            .reshape([batch, n, fused, nheads, per_head_dim]); // v_bnLMhp
 
-        let c_bnhTMr: F<B, 5> = c_bntmhr
+        let c_bnTMhr: F<B, 5> = c_bntmhr
             .clone()
             .narrow(1, start, n) // c_bntmhr
-            .reshape([batch, n, read, nheads, state_rank]) // c_bnTMhr
-            .swap_dims(2, 3); // c_bnhTMr
+            .reshape([batch, n, read, nheads, state_rank]); // c_bnTMhr
 
         let cb_bnhTMLM: F<B, 5> = cb_bnhTMLM.clone().narrow(1, start, n);
 
-        let da_cumsum_bnhLM: F<B, 4> = da_cumsum_bhnLM
-            .clone()
-            .narrow(2, start, n) // da_cumsum_bhnLM
-            .swap_dims(1, 2); // da_cumsum_bnhLM
-        let da_cumsum_bnhTM: F<B, 4> = da_cumsum_bhnTM
-            .clone()
-            .narrow(2, start, n) // da_cumsum_bhnTM
-            .swap_dims(1, 2); // da_cumsum_bnhTM
+        let da_cumsum_bnhLM: F<B, 4> =
+            f_einsum!("bhnL->bnhL", da_cumsum_bhnLM.clone().narrow(2, start, n));
+        let da_cumsum_bnhTM: F<B, 4> =
+            f_einsum!("bhnT->bnhT", da_cumsum_bhnTM.clone().narrow(2, start, n));
 
         // The scale of a position, broadcast over the source `m`.
         let scale_bnhLM: Option<F<B, 4>> = scale_bnlh.as_ref().map(|scale_bnlh| {
-            scale_bnlh
-                .clone()
-                .narrow(1, start, n) // scale_bnlh
-                .swap_dims(2, 3) // scale_bnhl
+            let scale_bnhl: F<B, 4> =
+                f_einsum!("bnlh->bnhl", scale_bnlh.clone().narrow(1, start, n));
+            scale_bnhl
                 .unsqueeze_dim::<5>(4) // scale_bnhl1
                 .expand([batch, n, nheads, chunk_len, mimo_rank]) // scale_bnhlm
                 .reshape([batch, n, nheads, fused]) // scale_bnhLM
@@ -848,19 +804,19 @@ pub(crate) fn k5_ssd_chunk_scan_backward<B: Backend>(
             chunk_input_state_bnhpr.clone().narrow(1, start, n);
         san(&chunk_input_state_bnhpr);
 
-        let d_y_bnhTMp: F<B, 5> = d_y_bnhTMp.clone().narrow(1, start, n);
+        let d_y_bnTMhp: F<B, 5> = d_y_bnTMhp.clone().narrow(1, start, n);
 
         // ── BLUE backward ──────────────────────────────────────────────
-        let (d_chunk_input_state_bnhpr, d_c_blue_bnhTMr, d_da_blue_bnhl) = k5_blue_backward(
-            d_y_bnhTMp.clone(),
+        let (d_chunk_input_state_bnhpr, d_c_blue_bnTMhr, d_da_blue_bnhl) = k5_blue_backward(
+            d_y_bnTMhp.clone(),
             da_cumsum_bnhTM.clone(),
-            c_bnhTMr,
+            c_bnTMhr,
             chunk_input_state_bnhpr,
             mimo_rank,
             read_stride,
         );
         vec_d_chunk_input_state_bnhpr.push(d_chunk_input_state_bnhpr);
-        vec_blue_d_c_bnhTMr.push(d_c_blue_bnhTMr);
+        vec_blue_d_c_bnTMhr.push(d_c_blue_bnTMhr);
         vec_blue_d_da_bnhl.push(d_da_blue_bnhl);
 
         // ── Intra-chunk backward ───────────────────────────────────────
@@ -877,36 +833,26 @@ pub(crate) fn k5_ssd_chunk_scan_backward<B: Backend>(
         let decay_bnhTMLM = (diff_bnhTMLM + neg_inf_bnhTMLM).exp();
         san(&decay_bnhTMLM);
 
-        let scale_col_bnhTMLM: Option<F<B, 5>> = scale_bnhLM.map(|scale_bnhLM| {
-            scale_bnhLM
-                .unsqueeze_dim::<5>(3) // scale_bnh1LMₛ
-                .expand([batch, n, nheads, read, fused]) // scale_col_bnhTMLMₛ
-        });
-
         let prod_bnhTMLM = cb_bnhTMLM.clone() * decay_bnhTMLM.clone();
-        let (w_bnhTMLM, w_factors) = match scale_col_bnhTMLM {
-            Some(scale_col_bnhTMLM) => (
-                prod_bnhTMLM.clone() * scale_col_bnhTMLM.clone(),
-                Some((prod_bnhTMLM, scale_col_bnhTMLM)),
+        let (w_bnhTMLM, w_factors) = match scale_bnhLM {
+            Some(scale_bnhLM) => (
+                f_einsum!("bnhTL,bnhL->bnhTL", prod_bnhTMLM.clone(), scale_bnhLM.clone()),
+                Some((prod_bnhTMLM, scale_bnhLM)),
             ),
             None => (prod_bnhTMLM, None),
         };
 
         // d_w = d_y @ vᵀ, and d_v = wᵀ @ d_y.
-        let d_w_bnhTMLM: F<B, 5> = d_y_bnhTMp.clone().matmul(
-            v_bnhLMp.transpose(), // v_bnhpLM
-        ); // d_w_bnhTMₜLMₛ
+        let d_w_bnhTMLM: F<B, 5> = f_einsum!("bnThp,bnLhp->bnhTL", d_y_bnTMhp.clone(), v_bnLMhp);
         san(&d_w_bnhTMLM);
-        let d_v_intra_bnhLMp: F<B, 5> = w_bnhTMLM
-            .transpose() // w_bnhLMₛTMₜ
-            .matmul(d_y_bnhTMp); // d_v_intra_bnhLMₛp
-        san(&d_v_intra_bnhLMp);
-        vec_intra_d_v_bnhLMp.push(d_v_intra_bnhLMp);
+        let d_v_intra_bnLMhp: F<B, 5> = f_einsum!("bnhTL,bnThp->bnLhp", w_bnhTMLM, d_y_bnTMhp);
+        san(&d_v_intra_bnLMhp);
+        vec_intra_d_v_bnLMhp.push(d_v_intra_bnLMhp);
 
-        let (d_prod_bnhTMLM, d_scale_at_bnhTMLM) = match w_factors {
-            Some((prod_bnhTMLM, scale_col_bnhTMLM)) => (
-                d_w_bnhTMLM.clone() * scale_col_bnhTMLM,
-                Some(d_w_bnhTMLM * prod_bnhTMLM),
+        let (d_prod_bnhTMLM, d_scale_bnhLM): (F<B, 5>, Option<F<B, 4>>) = match w_factors {
+            Some((prod_bnhTMLM, scale_bnhLM)) => (
+                f_einsum!("bnhTL,bnhL->bnhTL", d_w_bnhTMLM.clone(), scale_bnhLM),
+                Some(f_einsum!("bnhTL,bnhTL->bnhL", d_w_bnhTMLM, prod_bnhTMLM)),
             ),
             None => (d_w_bnhTMLM, None),
         };
@@ -923,49 +869,44 @@ pub(crate) fn k5_ssd_chunk_scan_backward<B: Backend>(
         // sources LMₛ, and `scatter_fused_read_d_da` scatters it onto the write
         // axis. The source term sums `d_diff` over the targets TMₜ, and it is
         // on that axis.
-        let d_da_target_bnhTM: F<B, 4> = d_diff_bnhTMLM
-            .clone()
-            .sum_dim(4) // d_diff_bnhTMₜ1
-            .squeeze_dim::<4>(4); // d_da_target_bnhTMₜ
-        let d_da_source_bnhLM: F<B, 4> = d_diff_bnhTMLM
-            .sum_dim(3) // d_diff_bnh1LMₛ
-            .squeeze_dim::<4>(3); // d_da_source_bnhLMₛ
+        let d_da_target_bnhTM: F<B, 4> = f_einsum!("bnhTL->bnhT", d_diff_bnhTMLM.clone());
+        let d_da_source_bnhLM: F<B, 4> = f_einsum!("bnhTL->bnhL", d_diff_bnhTMLM);
 
         let d_da_target_bnhl = scatter_fused_read_d_da(d_da_target_bnhTM, mimo_rank, read_stride);
-        let d_da_source_bnhl: F<B, 4> = d_da_source_bnhLM
-            .reshape([batch, n, nheads, chunk_len, mimo_rank]) // d_da_source_bnhlm
-            .sum_dim(4) // d_da_source_bnhl1
-            .squeeze_dim::<4>(4); // d_da_source_bnhl
+        let d_da_source_bnhl: F<B, 4> = f_einsum!(
+            "bnhlm->bnhl",
+            d_da_source_bnhLM.reshape([batch, n, nheads, chunk_len, mimo_rank])
+        );
         let d_da_intra_bnhl = d_da_target_bnhl - d_da_source_bnhl;
         san(&d_da_intra_bnhl);
         vec_intra_d_da_bnhl.push(d_da_intra_bnhl);
 
-        // d_scale[l] = Σ_{TMₜ, m} d_scale_at[TMₜ, LMₛ]
-        if let Some(d_scale_at_bnhTMLM) = d_scale_at_bnhTMLM {
-            let d_scale_bnhl: F<B, 4> = d_scale_at_bnhTMLM
-                .sum_dim(3) // d_scale_at_bnh1LMₛ
-                .squeeze_dim::<4>(3) // d_scale_at_bnhLMₛ
-                .reshape([batch, n, nheads, chunk_len, mimo_rank]) // d_scale_at_bnhlm
-                .sum_dim(4) // d_scale_at_bnhl1
-                .squeeze_dim::<4>(4); // d_scale_bnhl
+        // d_scale[l] = Σ_m d_scale[LM]
+        if let Some(d_scale_bnhLM) = d_scale_bnhLM {
+            let d_scale_bnhl: F<B, 4> = f_einsum!(
+                "bnhlm->bnhl",
+                d_scale_bnhLM.reshape([batch, n, nheads, chunk_len, mimo_rank])
+            );
             vec_d_scale_bnhl.push(d_scale_bnhl);
         }
     }
 
     // ── Rejoin the groups along the chunk axis ────────────────────────────
-    let d_v_intra_bnhLMp = cat_chunk_groups(vec_intra_d_v_bnhLMp, 1);
-    let d_c_blue_bnhTMr = cat_chunk_groups(vec_blue_d_c_bnhTMr, 1);
+    let d_v_intra_bnLMhp = cat_chunk_groups(vec_intra_d_v_bnLMhp, 1);
+    let d_c_blue_bnTMhr = cat_chunk_groups(vec_blue_d_c_bnTMhr, 1);
     let d_cb_bnhTMLM = cat_chunk_groups(vec_d_cb_bnhTMLM, 1);
-    let d_da_blue_bhnl = cat_chunk_groups(vec_blue_d_da_bnhl, 1).swap_dims(1, 2);
-    let d_da_intra_bhnl = cat_chunk_groups(vec_intra_d_da_bnhl, 1).swap_dims(1, 2);
-    let d_scale_bhnl = scale_bnlh.map(|_| cat_chunk_groups(vec_d_scale_bnhl, 1).swap_dims(1, 2));
+    let d_da_blue_bhnl: F<B, 4> = f_einsum!("bnhl->bhnl", cat_chunk_groups(vec_blue_d_da_bnhl, 1));
+    let d_da_intra_bhnl: F<B, 4> =
+        f_einsum!("bnhl->bhnl", cat_chunk_groups(vec_intra_d_da_bnhl, 1));
+    let d_scale_bhnl: Option<F<B, 4>> =
+        scale_bnlh.map(|_| f_einsum!("bnhl->bhnl", cat_chunk_groups(vec_d_scale_bnhl, 1)));
     let d_chunk_input_state_bnhpr = cat_chunk_groups(vec_d_chunk_input_state_bnhpr, 1);
 
     let grads = K5Grads {
         d_chunk_input_state_bnhpr,
-        d_c_blue_bnhTMr,
+        d_c_blue_bnTMhr,
         d_da_blue_bhnl,
-        d_v_intra_bnhLMp,
+        d_v_intra_bnLMhp,
         d_cb_bnhTMLM,
         d_da_intra_bhnl,
     };

@@ -166,12 +166,10 @@ pub fn combined_backward<B: Backend>(
     let (da_cumsum_bhnLM, da_cumsum_bhnTM) =
         k5_da_cumsum_on_chunk_axes(da_cumsum_bhnl, mimo_rank, read_stride);
 
-    // d_y in (batch, nchunks, nheads, chunk_tokens·mimo_rank, per_head_dim) ordering.
-    let d_y_bnhTMp = d_y_bntmhp
+    let d_y_bnTMhp = d_y_bntmhp
         .clone()
-        .reshape([batch, nchunks, read, nheads, per_head_dim])
-        .swap_dims(2, 3);
-    san(&d_y_bnhTMp);
+        .reshape([batch, nchunks, read, nheads, per_head_dim]);
+    san(&d_y_bnTMhp);
 
     // ═══════════════════════════════════════════════════════════════════════
     // DIAG BACKWARD (batched, with no recurrence, on a small m × m working set)
@@ -203,15 +201,15 @@ pub fn combined_backward<B: Backend>(
     let (
         K5Grads {
             d_chunk_input_state_bnhpr,
-            d_c_blue_bnhTMr,
+            d_c_blue_bnTMhr,
             d_da_blue_bhnl,
-            d_v_intra_bnhLMp: d_v_lower_bnhLMp,
+            d_v_intra_bnLMhp: d_v_lower_bnLMhp,
             d_cb_bnhTMLM,
             d_da_intra_bhnl: d_da_lower_bhnl,
         },
         d_scale_lower_bhnl,
     ) = k5_ssd_chunk_scan_backward(
-        d_y_bnhTMp,
+        d_y_bnTMhp,
         v_bnlmhp.clone(),
         c_bntmhr.clone(),
         cb_bnhTMLM,
@@ -263,8 +261,8 @@ pub fn combined_backward<B: Backend>(
     let b_bnLMhr = b_bnlmhr.reshape([batch, nchunks, fused, nheads, state_rank]);
     let (d_c_k2_bntmhr, d_b_k2_bnlmhr) = k2_ssd_bmm_backward(d_cb_bnhTMLM, c_bntmhr, b_bnLMhr);
 
-    let d_c_blue_bntmhr = split_fused_axis(d_c_blue_bnhTMr, chunk_tokens);
-    let d_v_lower_bnlmhp = split_fused_axis(d_v_lower_bnhLMp, chunk_len);
+    let d_c_blue_bntmhr = split_fused_axis(d_c_blue_bnTMhr, chunk_tokens);
+    let d_v_lower_bnlmhp = split_fused_axis(d_v_lower_bnLMhp, chunk_len);
 
     // ── K1 backward and the sum of the contributions ──────────────────────
     let d_da_cumsum_bhnl =

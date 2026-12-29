@@ -108,10 +108,10 @@ pub trait Mamba2BackendExt: Backend {
         // rank-tagged [`F`] primitive wrapper.
         let x_bnlhp = F::<Self, 5>::new(x_bnlhp);
         let dt_bnlh: F<Self, 4> = f_einsum!("bhnl->bnlh", F::<Self, 4>::new(dt_discretized_bhnl));
-        let a_decay_111h = F::<Self, 1>::new(a_decay_h).unsqueeze_dims::<4>(&[0, 1, 2]);
+        let a_decay_h = F::<Self, 1>::new(a_decay_h);
         let resets = resets.into_option();
 
-        let (v_bnlhp, da_bnlh) = scan_inputs(x_bnlhp.clone(), dt_bnlh, a_decay_111h);
+        let (v_bnlhp, da_bnlh) = scan_inputs(x_bnlhp.clone(), dt_bnlh, a_decay_h);
         let (y_bnl1hp, final_state_bhpr) = standard_ssd::forward::<Self>(
             v_bnlhp.unsqueeze_dim::<6>(3),
             da_bnlh,
@@ -135,10 +135,10 @@ pub trait Mamba2BackendExt: Backend {
 pub(crate) fn scan_inputs<B: Backend>(
     x_bnlhp: F<B, 5>,
     dt_bnlh: F<B, 4>,
-    a_decay_111h: F<B, 4>,
+    a_decay_h: F<B, 1>,
 ) -> (F<B, 5>, F<B, 4>) {
     let v_bnlhp: F<B, 5> = f_einsum!("bnlhp,bnlh->bnlhp", x_bnlhp, dt_bnlh.clone());
-    let da_bnlh = dt_bnlh * a_decay_111h;
+    let da_bnlh: F<B, 4> = f_einsum!("bnlh,h->bnlh", dt_bnlh, a_decay_h);
     (v_bnlhp, da_bnlh)
 }
 

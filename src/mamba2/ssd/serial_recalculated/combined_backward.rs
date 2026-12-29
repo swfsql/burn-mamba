@@ -24,6 +24,7 @@
 
 use super::serial_recalculated::scan_inputs;
 use crate::standard_ssd;
+use burn_stack::f_einsum;
 use burn_stack::utils::fprim::{F, san};
 use burn::backend::Backend;
 
@@ -77,16 +78,13 @@ pub fn combined_backward<B: Backend>(
     a_decay_h: F<B, 1>,
     resets: Option<(F<B, 2>, F<B, 4>)>,
 ) -> CombinedGrads<B> {
-    let [batch, nchunks, chunk_len, nheads, per_head_dim] = x_bnlhp.dims();
-
     san(&x_bnlhp);
     san(&dt_discretized_bhnl);
     san(&d_h);
     san(&a_decay_h);
 
-    let dt_bnlh = dt_discretized_bhnl.permute([0, 2, 3, 1]);
-    let a_decay_111h = a_decay_h.unsqueeze_dims::<4>(&[0, 1, 2]);
-    let (v_bnlhp, da_bnlh) = scan_inputs(x_bnlhp.clone(), dt_bnlh.clone(), a_decay_111h.clone());
+    let dt_bnlh: F<B, 4> = f_einsum!("bhnl->bnlh", dt_discretized_bhnl);
+    let (v_bnlhp, da_bnlh) = scan_inputs(x_bnlhp.clone(), dt_bnlh.clone(), a_decay_h.clone());
 
     let grads = standard_ssd::combined_backward::<B>(
         d_y_bnlhp.clone().unsqueeze_dim::<6>(3),
@@ -103,28 +101,20 @@ pub fn combined_backward<B: Backend>(
     let d_da_bnlh = grads.d_da_bnlh;
 
     // ── SKIP backward: y += D · x ─────────────────────────────────────────
-    let d_d_h = (d_y_bnlhp.clone() * x_bnlhp.clone())
-        .permute([3, 0, 1, 2, 4]) // _hbnlp
-        .reshape([nheads, batch * nchunks * chunk_len * per_head_dim]) // _hBNLP
-        .sum_dim(1) // _h1
-        .squeeze_dim::<1>(1); // _h
+    let d_d_h: F<B, 1> = f_einsum!("bnlhp,bnlhp->h", d_y_bnlhp.clone(), x_bnlhp.clone());
     san(&d_d_h);
-    let d_x_skip_bnlhp = d_y_bnlhp * d_h.unsqueeze_dims::<5>(&[0, 1, 2, 4]);
+    let d_x_skip_bnlhp: F<B, 5> = f_einsum!("bnlhp,h->bnlhp", d_y_bnlhp, d_h);
 
     // ── The chain rule ────────────────────────────────────────────────────
-    let d_x_bnlhp = d_v_bnlhp.clone() * dt_bnlh.clone().unsqueeze_dim::<5>(4) + d_x_skip_bnlhp;
+    let d_x_bnlhp: F<B, 5> =
+        f_einsum!("bnlhp,bnlh->bnlhp", d_v_bnlhp.clone(), dt_bnlh.clone()) + d_x_skip_bnlhp;
     san(&d_x_bnlhp);
 
-    let d_dt_discretized_bhnl = ((d_v_bnlhp * x_bnlhp).sum_dim(4).squeeze_dim::<4>(4)
-        + d_da_bnlh.clone() * a_decay_111h)
-        .permute([0, 3, 1, 2]);
+    let d_dt_discretized_bhnl: F<B, 4> = f_einsum!("bnlhp,bnlhp->bhnl", d_v_bnlhp, x_bnlhp)
+        + f_einsum!("bnlh,h->bhnl", d_da_bnlh.clone(), a_decay_h);
     san(&d_dt_discretized_bhnl);
 
-    let d_a_decay_h = (d_da_bnlh * dt_bnlh)
-        .permute([3, 0, 1, 2]) // _hbnl
-        .reshape([nheads, batch * nchunks * chunk_len]) // _hBNL
-        .sum_dim(1) // _h1
-        .squeeze_dim::<1>(1); // _h
+    let d_a_decay_h: F<B, 1> = f_einsum!("bnlh,bnlh->h", d_da_bnlh, dt_bnlh);
     san(&d_a_decay_h);
 
     CombinedGrads {
