@@ -46,8 +46,7 @@ Seams (`docs/agents/testing.md`): "Form agreement" (S-paths:
   "Tests", for a failure by tolerance).
 - [ ] `cargo test --lib -- --test-threads=1`, `./scripts/check.sh` and
   `cargo test --examples -j 1 -- --test-threads=1` pass.
-- [ ] The `cubecl` and `fusion` builds of ticket 10, "Tests", pass with no
-  warnings.
+- [ ] Run no other backend build (the user's rule, as in ticket 10).
 
 ## After this ticket
 
