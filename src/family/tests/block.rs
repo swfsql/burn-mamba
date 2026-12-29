@@ -24,7 +24,9 @@ use super::m3;
 use crate::prelude::*;
 use burn::module::{ModuleMapper, ModuleVisitor, Param};
 use burn::prelude::*;
-use burn::tensor::{Distribution, einsum};
+use burn::tensor::Distribution;
+#[cfg(all(feature = "mamba2", feature = "mamba3", feature = "optim"))]
+use burn::tensor::einsum;
 use burn_stack::modules::TensorZip;
 use burn_stack::utils::ClassCursors;
 use burn_stack::utils::test_helpers::{dtype_tol, max_abs_diff, max_rel_diff, test_device};
