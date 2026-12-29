@@ -260,8 +260,8 @@ burn_stack::impl_backend_ext_for_burn_backends!(Mamba3SingleSsdBackendExt);
 /// - **State-to-output (Y_off)**: `exp(cumA[t]) · C[t] · h'[n-1]`
 ///
 /// `cb_bnhTMLM` is the unscaled `C · Bᵀ` from K2. `b_bnlmhr` is the unscaled
-/// K/B tensor (γ-correction matmul). `T = chunk_tokens = chunk_len /
-/// read_stride` is the chunk's read axis.
+/// K/B tensor (γ-correction matmul). `t = chunk_tokens = chunk_len /
+/// read_stride` is the read axis. `cb_bnhTMLM` fuses it with the read rank.
 #[allow(clippy::too_many_arguments)]
 fn k5_single_ssd_chunk_scan<B: Backend>(
     da_cumsum_bhnl: F<B, 4>,

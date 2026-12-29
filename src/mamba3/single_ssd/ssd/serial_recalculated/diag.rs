@@ -118,7 +118,7 @@ pub fn y_diag_correction_backward<B: Backend>(
 /// SISO (`mimo_rank == 1`) backward.
 ///
 /// With `qk = Σ_r C·B` and `dyv = Σ_p dY·V` both per-`(b, n, l, h)` scalars, the
-/// five MIMO matmuls become two reductions and four broadcast multiplies:
+/// MIMO matmuls become reductions and broadcast multiplies:
 ///
 /// ```text
 ///   d_gamma   = qk · dyv
