@@ -48,6 +48,7 @@ use burn_stack::modules::sanity as san;
 use burn_stack::modules::split_into;
 use burn_stack::utils::UntiedParam;
 use burn::prelude::*;
+use burn::tensor::einsum;
 use burn::{
     module::{Module, Param},
     nn::conv::{Conv1d, Conv1dConfig},
@@ -542,35 +543,32 @@ impl Mamba1 {
 
         // A is input-independent. Section 3.5.2 "Interpretation of A" of the
         // Mamba paper tells why A is not selective.
-        let a = self.a_log.val().exp().neg();
-        assert_eq!([d_inner, state_rank], a.dims());
+        let a_ir = self.a_log.val().exp().neg();
+        assert_eq!([d_inner, state_rank], a_ir.dims());
 
         let x_dbl = self.x_proj.forward(u.clone());
         assert_eq!([batch, sequence, dt_rank + 2 * state_rank], x_dbl.dims());
 
         // ∆ (part 1/2), B and C are input-dependent.
-        let [delta, b, c] = split_into(x_dbl, [dt_rank, state_rank, state_rank], 2);
+        let [delta, b_bsr, c_bsr] = split_into(x_dbl, [dt_rank, state_rank, state_rank], 2);
         assert_eq!([batch, sequence, dt_rank], delta.dims()); // [batch, sequence, dt_rank]
-        assert_eq!([batch, sequence, state_rank], b.dims());
-        assert_eq!([batch, sequence, state_rank], c.dims());
+        assert_eq!([batch, sequence, state_rank], b_bsr.dims());
+        assert_eq!([batch, sequence, state_rank], c_bsr.dims());
 
         // ∆ (part 2/2)
-        let delta = self.dt_proj.forward(delta);
-        assert_eq!([batch, sequence, d_inner], delta.dims());
+        let delta_bsi = self.dt_proj.forward(delta);
+        assert_eq!([batch, sequence, d_inner], delta_bsi.dims());
 
-        let delta = burn::tensor::activation::softplus(delta, 1.);
-        let delta = match pad_bs {
-            Some(pad_bs) => crate::padding::fill_padded(delta, pad_bs, 0.0),
-            None => delta,
+        let delta_bsi = burn::tensor::activation::softplus(delta_bsi, 1.);
+        let delta_bsi = match pad_bs {
+            Some(pad_bs) => crate::padding::fill_padded(delta_bsi, pad_bs, 0.0),
+            None => delta_bsi,
         };
 
-        let delta = delta.swap_dims(0, 1);
-        assert_eq!([sequence, batch, d_inner], delta.dims());
+        let delta_sbi: Tensor<3> = einsum!("bsi->sbi", delta_bsi);
+        let c_sbr: Tensor<3> = einsum!("bsr->sbr", c_bsr);
 
-        let c = c.swap_dims(0, 1);
-        assert_eq!([sequence, batch, state_rank], c.dims());
-
-        Self::selective_scan(delta, a, b, c, self.d.val(), u, init_ssm)
+        Self::selective_scan(delta_sbi, a_ir, b_bsr, c_sbr, self.d.val(), u, init_ssm)
     }
 
     /// The sequential selective scan over the full sequence. See:
@@ -579,26 +577,26 @@ impl Mamba1 {
     /// - `run_SSM(A, B, C, u)` in The Annotated S4.
     ///
     /// # Shapes
-    ///   - Input delta `[sequence, batch, d_inner]`
-    ///   - Input a `[d_inner, state_rank]`
-    ///   - Input b `[batch, sequence, state_rank]`
-    ///   - Input c `[sequence, batch, state_rank]`
-    ///   - Input d `[d_inner]`
-    ///   - Input u `[batch, sequence, d_inner]`
-    ///   - Input init_ssm `[batch, d_inner, state_rank]`
+    ///   - Input delta_sbi `[sequence, batch, d_inner]`
+    ///   - Input a_ir `[d_inner, state_rank]`
+    ///   - Input b_bsr `[batch, sequence, state_rank]`
+    ///   - Input c_sbr `[sequence, batch, state_rank]`
+    ///   - Input d_i `[d_inner]`
+    ///   - Input u_bsi `[batch, sequence, d_inner]`
+    ///   - Input init_ssm_bir `[batch, d_inner, state_rank]`
     ///   - Output `[batch, sequence, d_inner]`
     ///   - Output (final state) `[batch, d_inner, state_rank]`
     pub fn selective_scan(
-        delta: Tensor<3>,
-        a: Tensor<2>,
-        b: Tensor<3>,
-        c: Tensor<3>,
-        d: Tensor<1>,
-        u: Tensor<3>,
-        init_ssm: Tensor<3>,
+        delta_sbi: Tensor<3>,
+        a_ir: Tensor<2>,
+        b_bsr: Tensor<3>,
+        c_sbr: Tensor<3>,
+        d_i: Tensor<1>,
+        u_bsi: Tensor<3>,
+        init_ssm_bir: Tensor<3>,
     ) -> (Tensor<3>, Tensor<3>) {
-        let [sequence, batch, d_inner] = delta.dims();
-        let [_d_inner, state_rank] = a.dims();
+        let [sequence, batch, d_inner] = delta_sbi.dims();
+        let [_d_inner, state_rank] = a_ir.dims();
         let outer_shape = [sequence, batch, d_inner, state_rank];
 
         // Discretize the continuous parameters (A, B):
@@ -606,41 +604,12 @@ impl Mamba1 {
         //  - B uses a simplified Euler step instead of ZOH. The authors said: "A is
         //    the more important term and the performance doesn't change much with
         //    the simplification on B".
-        let (delta_a, delta_bu) = {
-            let delta = delta.unsqueeze_dim(3);
-            assert_eq!([sequence, batch, d_inner, 1], delta.dims());
-            let delta = delta.expand(outer_shape);
-            assert_eq!(outer_shape, delta.dims());
-
-            let a = a.unsqueeze_dims(&[0, 1]);
-            assert_eq!([1, 1, d_inner, state_rank], a.dims());
-            let a = a.expand(outer_shape);
-            assert_eq!(outer_shape, a.dims());
-            let delta_a = (delta.clone() * a).exp();
-            assert_eq!(outer_shape, delta_a.dims());
-
-            let b = b.swap_dims(0, 1);
-            assert_eq!([sequence, batch, state_rank], b.dims());
-            let b = b.unsqueeze_dim(2);
-            assert_eq!([sequence, batch, 1, state_rank], b.dims());
-            let b = b.expand(outer_shape);
-            assert_eq!(outer_shape, b.dims());
-            let delta_b = delta * b;
-            assert_eq!(outer_shape, delta_b.dims());
-
-            let u = u.clone().swap_dims(0, 1);
-            assert_eq!([sequence, batch, d_inner], u.dims());
-            let u = u.unsqueeze_dim(3);
-            assert_eq!([sequence, batch, d_inner, 1], u.dims());
-            let u = u.expand(outer_shape);
-            assert_eq!(outer_shape, u.dims());
-            let delta_bu = delta_b * u;
-            assert_eq!(outer_shape, delta_bu.dims());
-
-            (delta_a, delta_bu)
-        };
-        assert_eq!(outer_shape, delta_a.dims());
-        assert_eq!(outer_shape, delta_bu.dims());
+        // The multiply order of B̄u is (Δ·B)·u.
+        let delta_a_sbir: Tensor<4> = einsum!("sbi,ir->sbir", delta_sbi.clone(), a_ir).exp();
+        assert_eq!(outer_shape, delta_a_sbir.dims());
+        let delta_bu_sbir: Tensor<4> =
+            einsum!("sbi,bsr,bsi->sbir", delta_sbi, b_bsr, u_bsi.clone());
+        assert_eq!(outer_shape, delta_bu_sbir.dims());
 
         // The selective scan (see `scan_SSM()` in The Annotated S4). This loop is
         // sequential. The official implementation uses a much faster parallel
@@ -648,48 +617,41 @@ impl Mamba1 {
 
         // unstack the time axis
 
-        let delta_a = delta_a.split(1, 0);
+        let delta_a = delta_a_sbir.split(1, 0);
         assert_eq!(delta_a.len(), sequence);
 
-        let delta_bu = delta_bu.split(1, 0);
+        let delta_bu = delta_bu_sbir.split(1, 0);
         assert_eq!(delta_bu.len(), sequence);
 
-        let c = c.unsqueeze_dim(3);
-        assert_eq!([sequence, batch, state_rank, 1], c.dims());
-        let c = c.split(1, 0);
+        let c = c_sbr.split(1, 0);
         assert_eq!(c.len(), sequence);
 
         let inner_shape = [batch, d_inner, state_rank];
-        assert_eq!(inner_shape, init_ssm.dims());
-        let mut xs: Tensor<3> = init_ssm;
+        assert_eq!(inner_shape, init_ssm_bir.dims());
+        let mut xs_bir: Tensor<3> = init_ssm_bir;
         let mut ys = Vec::with_capacity(sequence); // inner shape: [batch, d_inner]
         for ((delta_a, delta_bu), c) in delta_a.into_iter().zip(delta_bu).zip(c) {
-            let delta_a = delta_a.squeeze_dim(0);
-            assert_eq!(inner_shape, delta_a.dims());
-            let delta_bu = delta_bu.squeeze_dim(0);
-            assert_eq!(inner_shape, delta_bu.dims());
-            let c = c.squeeze_dim(0);
-            assert_eq!([batch, state_rank, 1], c.dims());
+            let delta_a_bir = delta_a.squeeze_dim(0);
+            assert_eq!(inner_shape, delta_a_bir.dims());
+            let delta_bu_bir = delta_bu.squeeze_dim(0);
+            assert_eq!(inner_shape, delta_bu_bir.dims());
+            let c_br = c.squeeze_dim(0);
+            assert_eq!([batch, state_rank], c_br.dims());
 
-            xs = (xs.clone() * delta_a) + delta_bu;
-            let y = xs.clone().matmul(c);
-            assert_eq!([batch, d_inner, 1], y.dims());
-            let y = y.squeeze_dim(2);
-            assert_eq!([batch, d_inner], y.dims());
-            ys.push(y);
+            xs_bir = (xs_bir.clone() * delta_a_bir) + delta_bu_bir;
+            let y_bi: Tensor<2> = einsum!("bir,br->bi", xs_bir.clone(), c_br);
+            assert_eq!([batch, d_inner], y_bi.dims());
+            ys.push(y_bi);
         }
 
-        let ys = Tensor::stack(ys, 1);
-        assert_eq!([batch, sequence, d_inner], ys.dims());
+        let ys_bsi = Tensor::stack(ys, 1);
+        assert_eq!([batch, sequence, d_inner], ys_bsi.dims());
 
-        let d = d.unsqueeze_dims(&[0, 1]);
-        assert_eq!([1, 1, d_inner], d.dims());
-        let d = d.expand([batch, sequence, d_inner]);
+        let skip_bsi: Tensor<3> = einsum!("i,bsi->bsi", d_i, u_bsi);
+        let ys_bsi = ys_bsi + skip_bsi;
+        assert_eq!([batch, sequence, d_inner], ys_bsi.dims());
 
-        let ys = ys + (d * u);
-        assert_eq!([batch, sequence, d_inner], ys.dims());
-
-        (ys, xs)
+        (ys_bsi, xs_bir)
     }
 }
 
