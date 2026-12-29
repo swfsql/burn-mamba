@@ -34,7 +34,7 @@
 
 use crate::softmax_attention::prelude::*;
 use burn::prelude::*;
-use burn::tensor::{DType, FloatDType};
+use burn::tensor::{DType, FloatDType, einsum};
 use burn_stack::modules::sanity as san;
 use burn_stack::modules::{CacheTensors, TensorZip};
 
@@ -179,8 +179,7 @@ pub(crate) fn inverse_frequencies(w: usize, theta: f32, plain: &Device) -> Tenso
 pub(crate) fn rotary_rows(positions_bl: Tensor<2>, inv_freq_bi: Tensor<2>) -> Tensor<4> {
     let [batch, l] = positions_bl.dims();
     let [_, i] = inv_freq_bi.dims();
-    let angle_bli = positions_bl.unsqueeze_dim::<3>(2).expand([batch, l, i])
-        * inv_freq_bi.unsqueeze_dim::<3>(1).expand([batch, l, i]);
+    let angle_bli: Tensor<3> = einsum!("bl,bi->bli", positions_bl, inv_freq_bi);
     let cos_sin_bli2: Tensor<4> = Tensor::stack(vec![angle_bli.clone().cos(), angle_bli.sin()], 3);
     cos_sin_bli2
         .unsqueeze_dim::<5>(3)

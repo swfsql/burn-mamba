@@ -12,6 +12,7 @@ use burn::module::Param;
 use burn::nn::Linear;
 use burn::prelude::*;
 use burn::tensor::FloatDType;
+use burn::tensor::einsum;
 use burn::tensor::module::attention;
 use burn::tensor::ops::AttentionModuleOptions;
 
@@ -203,7 +204,10 @@ impl SoftmaxAttentionCore {
         };
 
         // The projections, as `[batch, h, s, head_dim]`.
-        let heads = |t: Tensor<3>| t.reshape([batch, s, h, head_dim]).swap_dims(1, 2);
+        let heads = |t_bsd: Tensor<3>| -> Tensor<4> {
+            let t_bshd: Tensor<4> = t_bsd.reshape([batch, s, h, head_dim]);
+            einsum!("bshd->bhsd", t_bshd)
+        };
         let q_bhsd = heads(self.query.forward(x_bsd.clone()));
         let k_bhsd = heads(self.key.forward(x_bsd.clone()));
         let v_bhsd = heads(self.value.forward(x_bsd));
@@ -247,7 +251,8 @@ impl SoftmaxAttentionCore {
             Some(none_bs1) => context_bhsd.mask_fill(none_bs1.unsqueeze_dim::<4>(1).expand([batch, h, s, head_dim]), 0.0),
             None => context_bhsd,
         };
-        let context_bsd = context_bhsd.swap_dims(1, 2).reshape([batch, s, d_model]);
+        let context_bshd: Tensor<4> = einsum!("bhsd->bshd", context_bhsd);
+        let context_bsd = context_bshd.reshape([batch, s, d_model]);
         let y_bsd = self.output.forward(context_bsd);
         let y_bsd = match &pad_bs {
             Some(pad_bs) => fill_padded(y_bsd, pad_bs, 0.0),
