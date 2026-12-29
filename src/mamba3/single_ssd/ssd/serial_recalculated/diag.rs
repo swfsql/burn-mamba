@@ -21,6 +21,7 @@
 
 #![allow(non_snake_case)]
 
+use burn_stack::f_einsum;
 use burn_stack::utils::fprim::F;
 use burn::backend::Backend;
 
@@ -59,31 +60,39 @@ pub fn y_diag_correction<B: Backend>(
 
 /// SISO (`mimo_rank == 1`) `y_diag` on primitives: a `state_rank` reduction plus
 /// a per-`(b, n, l, h)` scalar broadcast.
+///
+/// The `qk_dot` stays `mul` + `sum_dim`, not `f_einsum!`: `f_einsum!` changes
+/// the contraction over `state_rank` into `1×r×1` matmuls, which this branch
+/// exists to prevent. Only the two scales are an `f_einsum!`.
 pub(crate) fn y_diag_correction_siso<B: Backend>(
     v_bnlmhp: F<B, 6>,
     b_bnlmhr: F<B, 6>,
     c_bnlmhr: F<B, 6>,
     gamma_bnlh: F<B, 4>,
 ) -> F<B, 6> {
-    let qk_dot_bnlmh1 = (c_bnlmhr * b_bnlmhr).sum_dim(5);
-    let gamma_bnl1h1 = gamma_bnlh.unsqueeze_dims::<6>(&[3, 5]);
-    v_bnlmhp * qk_dot_bnlmh1 * gamma_bnl1h1
+    let qk_dot_bnlmh: F<B, 5> = (c_bnlmhr * b_bnlmhr).sum_dim(5).squeeze_dim::<5>(5);
+    // γ scales the small `qk_dot` first, so that only one full-size product forms.
+    f_einsum!("bnlmh,bnlh,bnlmhp->bnlmhp", qk_dot_bnlmh, gamma_bnlh, v_bnlmhp)
 }
 
 /// General MIMO `y_diag` on primitives.
+///
+/// The subscript `m` is the read rank (`m_out`) and `M` is the write rank
+/// (`m_in`).
 pub(crate) fn y_diag_correction_mimo<B: Backend>(
     v_bnlmhp: F<B, 6>,
     b_bnlmhr: F<B, 6>,
     c_bnlmhr: F<B, 6>,
     gamma_bnlh: F<B, 4>,
 ) -> F<B, 6> {
-    let c_bnlhmr = c_bnlmhr.swap_dims(3, 4);
-    let b_bnlhrm = b_bnlmhr.permute([0, 1, 2, 4, 5, 3]);
-    let qk_dot_bnlhmM = c_bnlhmr.matmul(b_bnlhrm); // bnlhm_outm_in
-    let v_bnlhmp = v_bnlmhp.swap_dims(3, 4);
-    let y_d_bnlhmp = qk_dot_bnlhmM.matmul(v_bnlhmp); // bnlhm_outp
-    let gamma_bnlh11 = gamma_bnlh.unsqueeze_dims::<6>(&[4, 5]);
-    (y_d_bnlhmp * gamma_bnlh11).swap_dims(3, 4)
+    // γ scales the `m × M` Gram matrix before the product with V.
+    f_einsum!(
+        "bnlmhr,bnlMhr,bnlh,bnlMhp->bnlmhp",
+        c_bnlmhr,
+        b_bnlmhr,
+        gamma_bnlh,
+        v_bnlmhp
+    )
 }
 
 /// Analytic backward of [`y_diag_correction`].

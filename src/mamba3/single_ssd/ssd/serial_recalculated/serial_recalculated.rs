@@ -26,8 +26,8 @@ use crate::packing::OpResets;
 use crate::standard_ssd::kernels::{
     k1_ssd_chunk_cumsum, k2_ssd_bmm, k3_ssd_chunk_state, k4_ssd_state_passing,
 };
-use crate::standard_ssd::kernels::{expand_causal_mask, k5_da_cumsum_on_chunk_axes};
 use crate::standard_ssd::read_axis::{read_causal_mask, read_positions};
+use burn_stack::f_einsum;
 use burn_stack::utils::fprim::{F, san};
 use burn::backend::tensor::FloatTensor;
 use burn::backend::{Backend, Dispatch, ExtensionType, backend_extension};
@@ -150,8 +150,8 @@ pub trait Mamba3SingleSsdBackendExt: Backend {
         san(&cb_bnhTMLM);
 
         // K3 — chunk state on K_scaled = scaleₜ · B.
-        let scale_bnlh11 = scale_bnlh.clone().unsqueeze_dims::<6>(&[3, 5]);
-        let k_scaled_bnlmhr = b_bnlmhr.clone() * scale_bnlh11;
+        let k_scaled_bnlmhr: F<Self, 6> =
+            f_einsum!("bnlmhr,bnlh->bnlmhr", b_bnlmhr.clone(), scale_bnlh.clone());
         let intra_chunk_state_bnhpr =
             k3_ssd_chunk_state::<Self>(v_bnlmhp.clone(), k_scaled_bnlmhr, da_cumsum_bhnl.clone());
         san(&intra_chunk_state_bnhpr);
@@ -275,75 +275,49 @@ fn k5_single_ssd_chunk_scan<B: Backend>(
     read_stride: usize,
     siso_specialization: bool,
 ) -> F<B, 6> {
-    let [batch, nchunks, chunk_len, mimo_rank, nheads, per_head_dim] = v_bnlmhp.dims();
-    let [.., chunk_tokens, _, _, state_rank] = c_bntmhr.dims();
+    let [batch, nchunks, chunk_len, mimo_rank, nheads, _per_head_dim] = v_bnlmhp.dims();
+    let [.., chunk_tokens, _, _, _] = c_bntmhr.dims();
     let device = v_bnlmhp.device();
     let dtype = v_bnlmhp.dtype();
-    let fused = chunk_len * mimo_rank; // write (source) axis
-    let read = chunk_tokens * mimo_rank; // read (target) axis
 
-    // Fuse mimo_rank into the chunk axes for the SSM-style matmuls.
-    let v_bnLMhp = v_bnlmhp
-        .clone()
-        .reshape([batch, nchunks, fused, nheads, per_head_dim]);
-    let c_bnTMhr = c_bntmhr
-        .clone()
-        .reshape([batch, nchunks, read, nheads, state_rank]);
-
-    let (da_cumsum_bhnLM, da_cumsum_bhnTM) =
-        k5_da_cumsum_on_chunk_axes::<B>(da_cumsum_bhnl, mimo_rank, read_stride);
+    // The base da_cumsum at the read positions the target axis needs.
+    let da_cumsum_bhnt = read_positions::<B, 4, 5>(da_cumsum_bhnl.clone(), 3, read_stride);
 
     // ── Y_off: exp(cumA[t]) · C[t] · h'[n-1] ────────────────────────────────
-    let exp_da_bnhTMp = da_cumsum_bhnTM
-        .clone()
-        .exp()
-        .swap_dims(1, 2) // bnhTM
-        .unsqueeze_dim::<5>(4) // bnhTM1
-        .expand([batch, nchunks, nheads, read, per_head_dim]);
-    let c_bnhTMr = c_bnTMhr.swap_dims(2, 3);
-    let chunk_input_state_bnhrp = chunk_input_state_bnhpr.transpose();
-    let ch_bnhTMp = c_bnhTMr.matmul(chunk_input_state_bnhrp);
-    let y_off_bnhTMp = ch_bnhTMp * exp_da_bnhTMp;
+    let y_off_bntmhp: F<B, 6> = f_einsum!(
+        "bntmhr,bnhpr,bhnt->bntmhp",
+        c_bntmhr.clone(),
+        chunk_input_state_bnhpr,
+        da_cumsum_bhnt.clone().exp()
+    );
 
     // ── Y_lower: strict lower-tri intra-chunk with scale and decay ──────────
-    let target_da_cumsum_bnhTMLM = da_cumsum_bhnTM
-        .swap_dims(1, 2) // bnhTM
-        .unsqueeze_dim::<5>(4) // bnhTM1
-        .expand([batch, nchunks, nheads, read, fused]);
-    let source_da_cumsum_bnhTMLM = da_cumsum_bhnLM
-        .swap_dims(1, 2) // bnhLM
-        .unsqueeze_dim::<5>(3) // bnh1LM
-        .expand([batch, nchunks, nheads, read, fused]);
-    let diff_bnhTMLM = target_da_cumsum_bnhTMLM - source_da_cumsum_bnhTMLM;
+    //
+    // Strict-upper -inf mask over (read position, write source): `triu(0)`
+    // removes the same position, which the γ-correction below adds back.
+    let decay_strict_bhntl: F<B, 5> = {
+        let target_bhnt1 = da_cumsum_bhnt.unsqueeze_dim::<5>(4);
+        let source_bhn1l = da_cumsum_bhnl.unsqueeze_dim::<5>(3);
+        let neg_inf_111tl = read_causal_mask::<B>(chunk_len, read_stride, 0, &device, dtype)
+            .unsqueeze_dims::<5>(&[0, 1, 2]);
+        (target_bhnt1 - source_bhn1l + neg_inf_111tl).exp()
+    };
 
-    // Strict-upper -inf mask over (read position, write source) on the base time
-    // grid. Then interleave-expand both axes, so that the mask zeroes the MIMO
-    // same-time blocks.
-    let inf_upper_bnhTMLM = expand_causal_mask(
-        read_causal_mask::<B>(chunk_len, read_stride, 0, &device, dtype),
-        batch,
-        nchunks,
-        nheads,
-        mimo_rank,
+    // K2 gives CB in the fused layout. The split gives the target position
+    // `t`, the read rank `m`, the source position `l` and the write rank `M`.
+    let cb_bnhtmlM =
+        cb_bnhTMLM.reshape([batch, nchunks, nheads, chunk_tokens, mimo_rank, chunk_len, mimo_rank]);
+    // The decay and the per-column scale go first, so that they multiply
+    // before they meet CB. The product with V sums over `l` and `M`.
+    let y_lower_bntmhp: F<B, 6> = f_einsum!(
+        "bhntl,bnlh,bnhtmlM,bnlMhp->bntmhp",
+        decay_strict_bhntl,
+        scale_bnlh,
+        cb_bnhtmlM,
+        v_bnlmhp.clone()
     );
-    let decay_strict_bnhTMLM = (diff_bnhTMLM + inf_upper_bnhTMLM).exp();
 
-    // Per-column scale: `scale[t2]` lives on the source axis (column).
-    let scale_bnhLM = scale_bnlh
-        .transpose() // bnhl
-        .unsqueeze_dim::<5>(4) // bnhl1
-        .expand([batch, nchunks, nheads, chunk_len, mimo_rank])
-        .reshape([batch, nchunks, nheads, fused]);
-    let scale_col_bnhTMLM = scale_bnhLM
-        .unsqueeze_dim::<5>(3) // bnh1LM
-        .expand([batch, nchunks, nheads, read, fused]);
-
-    let kernel_bnhTMLM = decay_strict_bnhTMLM * scale_col_bnhTMLM;
-    let masked_cb_bnhTMLM = cb_bnhTMLM * kernel_bnhTMLM;
-    let v_bnhLMp = v_bnLMhp.swap_dims(2, 3);
-    let y_lower_bnhTMp = masked_cb_bnhTMLM.matmul(v_bnhLMp);
-
-    // ── Y_diag: γ-weighted diagonal correction, at the read positions ────────────
+    // ── Y_diag: γ-weighted diagonal correction, at the read positions ───────
     let y_diag_bntmhp = y_diag_correction::<B>(
         read_positions::<B, 6, 7>(v_bnlmhp, 2, read_stride),
         read_positions::<B, 6, 7>(b_bnlmhr, 2, read_stride),
@@ -351,11 +325,7 @@ fn k5_single_ssd_chunk_scan<B: Backend>(
         gamma_bnth,
         siso_specialization,
     );
-    let y_diag_bnTMhp = y_diag_bntmhp.reshape([batch, nchunks, read, nheads, per_head_dim]);
-    let y_diag_bnhTMp = y_diag_bnTMhp.swap_dims(2, 3);
 
-    // ── Combine and reshape ─────────────────────────────────────────────────
-    let y_bnhTMp = y_off_bnhTMp + y_lower_bnhTMp + y_diag_bnhTMp;
-    let y_bnTMhp = y_bnhTMp.swap_dims(2, 3);
-    y_bnTMhp.reshape([batch, nchunks, chunk_tokens, mimo_rank, nheads, per_head_dim])
+    // ── Combine ─────────────────────────────────────────────────────────────
+    y_off_bntmhp + y_lower_bntmhp + y_diag_bntmhp
 }
