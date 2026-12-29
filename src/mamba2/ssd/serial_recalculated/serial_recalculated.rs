@@ -18,6 +18,7 @@
 use crate::mamba2::prelude::*;
 use crate::packing::OpResets;
 use crate::standard_ssd;
+use burn_stack::f_einsum;
 use burn_stack::utils::fprim::{F, san};
 use burn::backend::tensor::FloatTensor;
 use burn::backend::{Backend, Dispatch, backend_extension};
@@ -106,7 +107,7 @@ pub trait Mamba2BackendExt: Backend {
         // (pinned to `Dispatch`) is not available. So the math uses the
         // rank-tagged [`F`] primitive wrapper.
         let x_bnlhp = F::<Self, 5>::new(x_bnlhp);
-        let dt_bnlh = F::<Self, 4>::new(dt_discretized_bhnl).permute([0, 2, 3, 1]);
+        let dt_bnlh: F<Self, 4> = f_einsum!("bhnl->bnlh", F::<Self, 4>::new(dt_discretized_bhnl));
         let a_decay_111h = F::<Self, 1>::new(a_decay_h).unsqueeze_dims::<4>(&[0, 1, 2]);
         let resets = resets.into_option();
 
@@ -122,7 +123,7 @@ pub trait Mamba2BackendExt: Backend {
         );
 
         // ── SKIP: D[h] · x[l,p] ─────────────────────────────────────────────────
-        let skip_bnlhp = x_bnlhp * F::<Self, 1>::new(d_h).unsqueeze_dims::<5>(&[0, 1, 2, 4]);
+        let skip_bnlhp: F<Self, 5> = f_einsum!("h,bnlhp->bnlhp", F::<Self, 1>::new(d_h), x_bnlhp);
         let y_bnlhp = y_bnl1hp.squeeze_dim::<5>(3) + skip_bnlhp;
         san(&y_bnlhp);
 
@@ -136,7 +137,7 @@ pub(crate) fn scan_inputs<B: Backend>(
     dt_bnlh: F<B, 4>,
     a_decay_111h: F<B, 4>,
 ) -> (F<B, 5>, F<B, 4>) {
-    let v_bnlhp = x_bnlhp * dt_bnlh.clone().unsqueeze_dim::<5>(4);
+    let v_bnlhp: F<B, 5> = f_einsum!("bnlhp,bnlh->bnlhp", x_bnlhp, dt_bnlh.clone());
     let da_bnlh = dt_bnlh * a_decay_111h;
     (v_bnlhp, da_bnlh)
 }

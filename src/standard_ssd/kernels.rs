@@ -20,6 +20,7 @@
 
 use super::read_axis::{read_causal_mask, read_positions, scatter_read_positions};
 use super::{backward_chunk_group, chunk_tokens};
+use burn_stack::f_einsum;
 use burn_stack::utils::fprim::{F, san};
 use burn::backend::Backend;
 use burn::tensor::s;
@@ -90,7 +91,7 @@ pub fn forward<B: Backend>(
 /// Returns the intra-chunk cumsum `da_cumsum_bhnl` and the per-chunk last value
 /// `da_chunk_end_bhn`.
 pub(crate) fn k1_ssd_chunk_cumsum<B: Backend>(da_bnlh: F<B, 4>) -> (F<B, 4>, F<B, 3>) {
-    let da_bhnl = da_bnlh.permute([0, 3, 1, 2]);
+    let da_bhnl: F<B, 4> = f_einsum!("bnlh->bhnl", da_bnlh);
     let da_cumsum_bhnl = da_bhnl.cumsum(3);
     let da_chunk_end_bhn = da_cumsum_bhnl
         .clone()
@@ -150,9 +151,7 @@ pub(crate) fn k2_ssd_bmm<B: Backend>(c_bntmhr: F<B, 6>, b_bnlmhr: F<B, 6>) -> F<
     let [.., chunk_len, _, _, _] = b_bnlmhr.dims();
     let c_bnTMhr = c_bntmhr.reshape([batch, nchunks, chunk_tokens * mimo_rank, nheads, state_rank]);
     let b_bnLMhr = b_bnlmhr.reshape([batch, nchunks, chunk_len * mimo_rank, nheads, state_rank]);
-    let c_bnhTMr = c_bnTMhr.swap_dims(2, 3);
-    let b_bnhrLM = b_bnLMhr.permute([0, 1, 3, 4, 2]);
-    c_bnhTMr.matmul(b_bnhrLM)
+    f_einsum!("bnThr,bnLhr->bnhTL", c_bnTMhr, b_bnLMhr)
 }
 
 /// Backward of [`k2_ssd_bmm`].
@@ -228,12 +227,9 @@ pub(crate) fn k3_ssd_chunk_state<B: Backend>(
 
     let decay_bhnLM = k3_decay(da_cumsum_bhnl, mimo_rank);
 
-    let decay_bnLMh1 = decay_bhnLM.permute([0, 2, 3, 1]).unsqueeze_dim::<5>(4); // decay_bnLMh1
-    let decayed_v_bnLMhp = decay_bnLMh1 * v_bnLMhp;
-
-    let decayed_v_bnhpLM = decayed_v_bnLMhp.permute([0, 1, 3, 4, 2]);
-    let b_bnhLMr = b_bnLMhr.swap_dims(2, 3);
-    let intra_chunk_state_bnhpr = decayed_v_bnhpLM.matmul(b_bnhLMr);
+    // Decay goes first, so that no `(L, p, r)` product forms.
+    let intra_chunk_state_bnhpr: F<B, 5> =
+        f_einsum!("bhnL,bnLhp,bnLhr->bnhpr", decay_bhnLM, v_bnLMhp, b_bnLMhr);
     assert_eq!(
         [batch, nchunks, nheads, per_head_dim, state_rank],
         intra_chunk_state_bnhpr.dims()
@@ -244,7 +240,7 @@ pub(crate) fn k3_ssd_chunk_state<B: Backend>(
 /// The K3 kernel `k3_ssd_chunk_state`, with the intermediates of the backward:
 /// - `intra_chunk_state_bnhpr`: the chunk-end state from a zero initial state
 /// - `decay_bhnLM`: the fused-length K3 decay factor `exp(cumA_last − cumA_fused)`
-/// - `decayed_v_bnLMhp`: `v` already scaled by `decay_bnLMh1`
+/// - `decayed_v_bnLMhp`: `v` already scaled by `decay_bhnLM`
 pub fn k3_ssd_chunk_state_extended<B: Backend>(
     v_bnlmhp: F<B, 6>,
     b_bnlmhr: F<B, 6>,
@@ -259,16 +255,11 @@ pub fn k3_ssd_chunk_state_extended<B: Backend>(
     let decay_bhnLM = k3_decay(da_cumsum_bhnl, mimo_rank);
     san(&decay_bhnLM);
 
-    let decay_bnLMh1 = decay_bhnLM
-        .clone()
-        .permute([0, 2, 3, 1])
-        .unsqueeze_dim::<5>(4);
-    let decayed_v_bnLMhp = decay_bnLMh1 * v_bnLMhp;
+    let decayed_v_bnLMhp: F<B, 5> = f_einsum!("bhnL,bnLhp->bnLhp", decay_bhnLM.clone(), v_bnLMhp);
     san(&decayed_v_bnLMhp);
 
-    let decayed_v_bnhpLM = decayed_v_bnLMhp.clone().permute([0, 1, 3, 4, 2]);
-    let b_bnhLMr = b_bnLMhr.swap_dims(2, 3);
-    let intra_chunk_state_bnhpr = decayed_v_bnhpLM.matmul(b_bnhLMr);
+    let intra_chunk_state_bnhpr: F<B, 5> =
+        f_einsum!("bnLhp,bnLhr->bnhpr", decayed_v_bnLMhp.clone(), b_bnLMhr);
     san(&intra_chunk_state_bnhpr);
 
     (intra_chunk_state_bnhpr, decay_bhnLM, decayed_v_bnLMhp)
@@ -364,8 +355,7 @@ pub(crate) fn k4_ssd_state_passing<B: Backend>(
     resets: Option<(F<B, 2>, F<B, 4>)>,
     seed_bnhpr: Option<F<B, 5>>,
 ) -> (F<B, 5>, F<B, 4>) {
-    let [batch, nchunks, nheads, per_head_dim, state_rank] = intra_chunk_state_bnhpr.dims();
-    let state = [nheads, per_head_dim, state_rank];
+    let [_batch, nchunks, _nheads, _per_head_dim, _state_rank] = intra_chunk_state_bnhpr.dims();
     let resets = resets.map(|(keep_bn, origin_bhpr)| {
         let start_weight_bn = start_weight(&keep_bn);
         (keep_bn, start_weight_bn, origin_bhpr)
@@ -389,21 +379,28 @@ pub(crate) fn k4_ssd_state_passing<B: Backend>(
         // A chunk that starts a segment takes its start state
         // (`origin + seedᶜ`, or `origin`) in place of the carry.
         if let Some((keep_bn, start_weight_bn, origin_bhpr)) = &resets {
-            running_state_bhpr = running_state_bhpr * keep_at(keep_bn, i_chunk, state)
-                + start_state(origin_bhpr, i_chunk) * keep_at(start_weight_bn, i_chunk, state);
+            let keep_b: F<B, 1> = keep_bn.clone().slice(s![.., i_chunk]).squeeze_dim::<1>(1);
+            let start_weight_b: F<B, 1> = start_weight_bn
+                .clone()
+                .slice(s![.., i_chunk])
+                .squeeze_dim::<1>(1);
+            let carry_bhpr: F<B, 4> = f_einsum!("bhpr,b->bhpr", running_state_bhpr, keep_b);
+            let reset_bhpr: F<B, 4> =
+                f_einsum!("bhpr,b->bhpr", start_state(origin_bhpr, i_chunk), start_weight_b);
+            running_state_bhpr = carry_bhpr + reset_bhpr;
             *chunk_input_state_vec_bhpr.last_mut().unwrap() = running_state_bhpr.clone();
         }
         let intra_state_bhpr = intra_chunk_state_bnhpr
             .clone()
             .slice(s![.., i_chunk, .., .., ..])
             .squeeze_dim::<4>(1);
-        let decay_bhpr = da_chunk_end_bhn
+        let decay_bh: F<B, 2> = da_chunk_end_bhn
             .clone()
             .slice(s![.., .., i_chunk])
-            .unsqueeze_dim::<4>(3)
-            .exp()
-            .expand([batch, nheads, per_head_dim, state_rank]);
-        running_state_bhpr = decay_bhpr * running_state_bhpr + intra_state_bhpr;
+            .squeeze_dim::<2>(2)
+            .exp();
+        let decayed_state_bhpr: F<B, 4> = f_einsum!("bh,bhpr->bhpr", decay_bh, running_state_bhpr);
+        running_state_bhpr = decayed_state_bhpr + intra_state_bhpr;
         chunk_input_state_vec_bhpr.push(running_state_bhpr.clone());
     }
 
@@ -612,24 +609,20 @@ fn k5_ssd_chunk_scan<B: Backend>(
         k5_da_cumsum_on_chunk_axes::<B>(da_cumsum_bhnl, mimo_rank, read_stride);
 
     // ── BLUE (Y_off): exp(cumA[i]) · C[i] · h[n-1] ─────────────────────
-    let exp_da_bnhTMp = da_cumsum_bhnTM
-        .clone()
-        .exp()
-        .swap_dims(1, 2) // exp_da_bnhTM
-        .unsqueeze_dim::<5>(4) // exp_da_bnhTM1
-        .expand([batch, nchunks, nheads, read, per_head_dim]);
-    let c_bnhTMr = c_bnTMhr.swap_dims(2, 3);
-    let chunk_input_state_bnhrp = chunk_input_state_bnhpr.transpose();
-    let ch_bnhTMp = c_bnhTMr.matmul(chunk_input_state_bnhrp);
-    let blue_bnhTMp = ch_bnhTMp * exp_da_bnhTMp;
+    let blue_bnTMhp: F<B, 5> = f_einsum!(
+        "bnThr,bnhpr,bhnT->bnThp",
+        c_bnTMhr,
+        chunk_input_state_bnhpr,
+        da_cumsum_bhnTM.clone().exp()
+    );
 
     // ── ORANGE (Y_diag): MIMO causal decay matrix · CB @ V ────────────────────
-    let target_da_cumsum_bnhTMLM = da_cumsum_bhnTM
-        .swap_dims(1, 2) // da_cumsum_bnhTM
+    let da_cumsum_bnhTM: F<B, 4> = f_einsum!("bhnT->bnhT", da_cumsum_bhnTM);
+    let da_cumsum_bnhLM: F<B, 4> = f_einsum!("bhnL->bnhL", da_cumsum_bhnLM);
+    let target_da_cumsum_bnhTMLM = da_cumsum_bnhTM
         .unsqueeze_dim::<5>(4) // da_cumsum_bnhTM1
         .expand([batch, nchunks, nheads, read, fused]);
-    let source_da_cumsum_bnhTMLM = da_cumsum_bhnLM
-        .swap_dims(1, 2) // da_cumsum_bnhLM
+    let source_da_cumsum_bnhTMLM = da_cumsum_bnhLM
         .unsqueeze_dim::<5>(3) // da_cumsum_bnh1LM
         .expand([batch, nchunks, nheads, read, fused]);
     let diff_da_cumsum_bnhTMLM = target_da_cumsum_bnhTMLM - source_da_cumsum_bnhTMLM;
@@ -647,14 +640,12 @@ fn k5_ssd_chunk_scan<B: Backend>(
 
     let decay_bnhTMLM = (diff_da_cumsum_bnhTMLM + neg_inf_bnhTMLM).exp();
 
-    let v_bnhLMp = v_bnLMhp.swap_dims(2, 3);
-    let orange_bnhTMp = (cb_bnhTMLM * decay_bnhTMLM).matmul(v_bnhLMp);
+    let orange_bnTMhp: F<B, 5> =
+        f_einsum!("bnhTL,bnhTL,bnLhp->bnThp", cb_bnhTMLM, decay_bnhTMLM, v_bnLMhp);
 
     // ── Combine and reshape ────────────────────────────────────────────────────
-    let y_bntmhp = (blue_bnhTMp + orange_bnhTMp)
-        .swap_dims(2, 3) // y_bnTMhp
-        .reshape([batch, nchunks, chunk_tokens, mimo_rank, nheads, per_head_dim]); // y_bntmhp
-    y_bntmhp
+    (blue_bnTMhp + orange_bnTMhp)
+        .reshape([batch, nchunks, chunk_tokens, mimo_rank, nheads, per_head_dim])
 }
 
 /// Bring a `d_da` on the fused read axis to the write axis.
