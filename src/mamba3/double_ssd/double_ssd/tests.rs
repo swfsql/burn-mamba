@@ -170,12 +170,12 @@ fn run_with_grads(
     heads: &Heads,
     forward: impl FnOnce(&Mamba3, Tensor<3>) -> (Tensor<3>, Mamba3Cache),
 ) -> RunGrads {
-    let (out, cache) = forward(model, input.val());
-    let out_inner = out.clone().inner();
-    let ssm = cache.ssm_bhpr;
+    let (out_bsd, cache) = forward(model, input.val());
+    let out_inner = out_bsd.clone().inner();
+    let ssm_bhpr = cache.ssm_bhpr;
     let (k, v) = cache.frame.tap_fifo.map(|f| (f.b_bumhr, f.x_buhp)).unzip();
     let angle = cache.frame.rotation.angles_bha;
-    let final_ssm = ssm.clone().inner();
+    let final_ssm = ssm_bhpr.clone().inner();
     let final_k = k.clone().map(|k| k.inner());
     let final_v = v.clone().map(|v| v.inner());
     let final_angle = angle.clone().map(|a| a.inner());
@@ -183,25 +183,25 @@ fn run_with_grads(
     // Loss couples the output and every final cache field (each via its own
     // random head) so parameter gradients reflect both output and state.
     // A field the pattern does not keep has no head and contributes no term.
-    let out_head = Tensor::from_inner(heads.out.clone());
-    let ssm_head = Tensor::from_inner(heads.ssm.clone());
+    let out_head_bsd = Tensor::from_inner(heads.out.clone());
+    let ssm_head_bhpr = Tensor::from_inner(heads.ssm.clone());
     let k_term = k
         .zip(heads.k.clone())
-        .map(|(k, head)| (k * Tensor::from_inner(head)).sum());
+        .map(|(k_bumhr, head_bumhr)| einsum!("bumhr,bumhr->", k_bumhr, Tensor::from_inner(head_bumhr)));
     let v_term = v
         .zip(heads.v.clone())
-        .map(|(v, head)| (v * Tensor::from_inner(head)).sum());
+        .map(|(v_buhp, head_buhp)| einsum!("buhp,buhp->", v_buhp, Tensor::from_inner(head_buhp)));
     // `Real1D` has no accumulator, hence no head and no term.
-    let angle_term = angle.map(|a| {
-        let angle_head = Tensor::from_inner(
+    let angle_term = angle.map(|angle_bha| {
+        let angle_head_bha = Tensor::from_inner(
             heads
                 .angle
                 .clone()
                 .expect("a rotating kind needs an angle head"),
         );
-        (a * angle_head).sum()
+        einsum!("bha,bha->", angle_bha, angle_head_bha)
     });
-    let loss = (out * out_head).sum() + (ssm * ssm_head).sum();
+    let loss = einsum!("bsd,bsd->", out_bsd, out_head_bsd) + einsum!("bhpr,bhpr->", ssm_bhpr, ssm_head_bhpr);
     let loss = [k_term, v_term, angle_term]
         .into_iter()
         .flatten()

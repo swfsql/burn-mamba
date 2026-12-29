@@ -186,10 +186,10 @@ fn run_with_grads(
     head: &Tensor<3>,
     forward: impl FnOnce(&Mamba3, Tensor<3>) -> Tensor<3>,
 ) -> RunGrads {
-    let out = forward(model, input.val());
-    let out_inner = out.clone().inner();
-    let head = Tensor::from_inner(head.clone());
-    let loss = (out * head).sum();
+    let out_bsd = forward(model, input.val());
+    let out_inner = out_bsd.clone().inner();
+    let head_bsd = Tensor::from_inner(head.clone());
+    let loss = einsum!("bsd,bsd->", out_bsd, head_bsd);
     let grads = loss.backward();
     RunGrads {
         out: out_inner,
@@ -267,12 +267,12 @@ struct Heads {
 /// attach a head to.
 fn add_angle_loss(loss: Tensor<1>, angle: Option<Tensor<3>>, heads: &Heads) -> Tensor<1> {
     match angle {
-        Some(a) => {
-            let head = heads
+        Some(angle_bha) => {
+            let head_bha = heads
                 .angle
                 .clone()
                 .expect("a rotating kind needs an angle head");
-            loss + (a * Tensor::from_inner(head)).sum()
+            loss + einsum!("bha,bha->", angle_bha, Tensor::from_inner(head_bha))
         }
         None => loss,
     }
@@ -296,25 +296,28 @@ fn run_with_grads_single_ssd(
     heads: &Heads,
     runner: impl FnOnce(&Mamba3, Tensor<3>) -> (Tensor<3>, Mamba3Cache),
 ) -> SingleSsdRun {
-    let (out, cache) = runner(model, input.val());
-    let out_inner = out.clone().inner();
-    let ssm = cache.ssm_bhpr;
+    let (out_bsd, cache) = runner(model, input.val());
+    let out_inner = out_bsd.clone().inner();
+    let ssm_bhpr = cache.ssm_bhpr;
     // These tests all run a β tap. `TapPattern::None` never reaches this
     // pathway (`forward_single_ssd` delegates to the double-SSD form for it).
-    let TapFifo { b_bumhr: k, x_buhp: v } =
+    let TapFifo { b_bumhr: k_bumhr, x_buhp: v_buhp } =
         cache.frame.tap_fifo.expect("a β tap keeps its tap FIFO");
     let angle = cache.frame.rotation.angles_bha;
-    let final_ssm = ssm.clone().inner();
-    let final_k = k.clone().inner();
-    let final_v = v.clone().inner();
+    let final_ssm = ssm_bhpr.clone().inner();
+    let final_k = k_bumhr.clone().inner();
+    let final_v = v_buhp.clone().inner();
     let final_angle = angle.clone().map(|a| a.inner());
 
-    let out_head = Tensor::from_inner(heads.out.clone());
-    let ssm_head = Tensor::from_inner(heads.ssm.clone());
-    let k_head = Tensor::from_inner(heads.k.clone());
-    let v_head = Tensor::from_inner(heads.v.clone());
+    let out_head_bsd = Tensor::from_inner(heads.out.clone());
+    let ssm_head_bhpr = Tensor::from_inner(heads.ssm.clone());
+    let k_head_bumhr = Tensor::from_inner(heads.k.clone());
+    let v_head_buhp = Tensor::from_inner(heads.v.clone());
     let loss = add_angle_loss(
-        (out * out_head).sum() + (ssm * ssm_head).sum() + (k * k_head).sum() + (v * v_head).sum(),
+        einsum!("bsd,bsd->", out_bsd, out_head_bsd)
+            + einsum!("bhpr,bhpr->", ssm_bhpr, ssm_head_bhpr)
+            + einsum!("bumhr,bumhr->", k_bumhr, k_head_bumhr)
+            + einsum!("buhp,buhp->", v_buhp, v_head_buhp),
         angle,
         heads,
     );
@@ -886,19 +889,22 @@ fn run_cache_fields_with_grads(
         Tensor<3>, // cum_angle_bha
     ),
 ) -> SingleSsdRun {
-    let (out, ssm, k, v, angle) = runner(model, input.val());
-    let out_inner = out.clone().inner();
-    let final_ssm = ssm.clone().inner();
-    let final_k = k.clone().inner();
-    let final_v = v.clone().inner();
+    let (out_bsd, ssm_bhpr, k_bumhr, v_buhp, angle) = runner(model, input.val());
+    let out_inner = out_bsd.clone().inner();
+    let final_ssm = ssm_bhpr.clone().inner();
+    let final_k = k_bumhr.clone().inner();
+    let final_v = v_buhp.clone().inner();
     let final_angle = Some(angle.clone().inner());
 
-    let out_head = Tensor::from_inner(heads.out.clone());
-    let ssm_head = Tensor::from_inner(heads.ssm.clone());
-    let k_head = Tensor::from_inner(heads.k.clone());
-    let v_head = Tensor::from_inner(heads.v.clone());
+    let out_head_bsd = Tensor::from_inner(heads.out.clone());
+    let ssm_head_bhpr = Tensor::from_inner(heads.ssm.clone());
+    let k_head_bumhr = Tensor::from_inner(heads.k.clone());
+    let v_head_buhp = Tensor::from_inner(heads.v.clone());
     let loss = add_angle_loss(
-        (out * out_head).sum() + (ssm * ssm_head).sum() + (k * k_head).sum() + (v * v_head).sum(),
+        einsum!("bsd,bsd->", out_bsd, out_head_bsd)
+            + einsum!("bhpr,bhpr->", ssm_bhpr, ssm_head_bhpr)
+            + einsum!("bumhr,bumhr->", k_bumhr, k_head_bumhr)
+            + einsum!("buhp,buhp->", v_buhp, v_head_buhp),
         Some(angle),
         heads,
     );

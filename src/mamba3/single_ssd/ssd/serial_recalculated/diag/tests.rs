@@ -8,7 +8,7 @@ use burn_stack::utils::test_helpers::{dtype_tol, max_abs_diff, max_rel_diff};
 use burn::backend::Dispatch;
 use burn::module::Param;
 use burn::prelude::*;
-use burn::tensor::{Distribution, FloatDType};
+use burn::tensor::{Distribution, FloatDType, einsum};
 use burn_stack::utils::test_helpers::test_device;
 
 type Dev = burn::prelude::Device;
@@ -288,7 +288,7 @@ fn analytic_backward_matches_autodiff() {
             &device,
         );
         // With `loss = Σ (y ⊙ head)`, the upstream gradient `d_y` *is* `head`.
-        let head = Tensor::<6>::random(
+        let head_bnlmhp = Tensor::<6>::random(
             [batch, nchunks, chunk_len, mimo_rank, nheads, per_head_dim],
             Distribution::Normal(0.0, 1.0),
             &device,
@@ -306,11 +306,12 @@ fn analytic_backward_matches_autodiff() {
             let pb = Param::from_tensor(Tensor::from_inner(b.clone()));
             let pc = Param::from_tensor(Tensor::from_inner(c.clone()));
             let pgamma = Param::from_tensor(Tensor::from_inner(gamma.clone()));
-            let y = diag::y_diag_correction(pv.val(), pb.val(), pc.val(), pgamma.val(), siso);
-            let grads = (y * Tensor::from_inner(head.clone())).sum().backward();
+            let y_bnlmhp = diag::y_diag_correction(pv.val(), pb.val(), pc.val(), pgamma.val(), siso);
+            let grads =
+                einsum!("bnlmhp,bnlmhp->", y_bnlmhp, Tensor::from_inner(head_bnlmhp.clone())).backward();
 
             let analytic = y_diag_correction_backward::<Dispatch>(
-                to_prim(head.clone()),
+                to_prim(head_bnlmhp.clone()),
                 to_prim(v.clone()),
                 to_prim(b.clone()),
                 to_prim(c.clone()),

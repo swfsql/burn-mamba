@@ -1,6 +1,6 @@
 use super::*;
 use burn::module::Param;
-use burn::tensor::Distribution;
+use burn::tensor::{Distribution, einsum};
 use burn_stack::utils::test_helpers::{dtype_tol, test_device};
 
 type Device = burn::prelude::Device;
@@ -177,12 +177,12 @@ fn scatter_reads<const D: usize>(t: Tensor<D>, dim: usize, stride: usize) -> Ten
 fn loss_from_outputs(
     y_bnlmhp: Tensor<6>,
     final_state_bhpr: Tensor<4>,
-    y_head: Tensor<6>,
-    s_head: Tensor<4>,
+    y_head_bnlmhp: Tensor<6>,
+    s_head_bhpr: Tensor<4>,
 ) -> Tensor<1> {
-    let y_head = Tensor::from_inner(y_head);
-    let s_head = Tensor::from_inner(s_head);
-    (y_bnlmhp * y_head).sum() + (final_state_bhpr * s_head).sum()
+    let y_head_bnlmhp = Tensor::from_inner(y_head_bnlmhp);
+    let s_head_bhpr = Tensor::from_inner(s_head_bhpr);
+    einsum!("bnlmhp,bnlmhp->", y_bnlmhp, y_head_bnlmhp) + einsum!("bhpr,bhpr->", final_state_bhpr, s_head_bhpr)
 }
 
 fn run_path(

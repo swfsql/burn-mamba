@@ -66,18 +66,18 @@ fn run(
     b: Tensor<6>,
     c: Tensor<6>,
     gamma: Tensor<4>,
-    head: Tensor<6>,
+    head_bnlmhp: Tensor<6>,
 ) -> Run {
     let v = Param::from_tensor(Tensor::from_inner(v));
     let b = Param::from_tensor(Tensor::from_inner(b));
     let c = Param::from_tensor(Tensor::from_inner(c));
     let gamma = Param::from_tensor(Tensor::from_inner(gamma));
 
-    let y = f(v.val(), b.val(), c.val(), gamma.val());
-    let y_inner = y.clone().inner();
+    let y_bnlmhp = f(v.val(), b.val(), c.val(), gamma.val());
+    let y_inner = y_bnlmhp.clone().inner();
     // A random head makes the loss sensitive to every output element (a plain
     // `sum()` would hide sign-symmetric errors).
-    let loss = (y * Tensor::from_inner(head)).sum();
+    let loss = einsum!("bnlmhp,bnlmhp->", y_bnlmhp, Tensor::from_inner(head_bnlmhp));
     let grads = loss.backward();
 
     Run {
