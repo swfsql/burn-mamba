@@ -35,6 +35,7 @@ use crate::standard_ssd::kernels::{
     scatter_chunk_end, split_fused_axis,
 };
 use crate::standard_ssd::read_axis::{read_positions, scatter_read_positions};
+use burn_stack::f_einsum;
 use burn_stack::utils::fprim::{F, san};
 use burn::backend::Backend;
 
@@ -145,8 +146,8 @@ pub fn combined_backward<B: Backend>(
     san(&cb_bnhTMLM);
 
     // K3: the chunk state from K_scaled = scaleₜ·B.
-    let scale_bnlh11 = scale_bnlh.clone().unsqueeze_dims::<6>(&[3, 5]);
-    let k_scaled_bnlmhr = b_bnlmhr.clone() * scale_bnlh11.clone();
+    let k_scaled_bnlmhr: F<B, 6> =
+        f_einsum!("bnlmhr,bnlh->bnlmhr", b_bnlmhr.clone(), scale_bnlh.clone());
     let (intra_chunk_state_bnhpr, k3_decay_bhnLM, k3_decayed_v_bnLMhp) =
         k3_ssd_chunk_state_extended(
             v_bnlmhp.clone(),
@@ -216,7 +217,7 @@ pub fn combined_backward<B: Backend>(
         da_cumsum_bhnLM,
         da_cumsum_bhnTM,
         chunk_input_state_bnhpr.clone(),
-        Some(scale_bnlh),
+        Some(scale_bnlh.clone()),
         0, // `triu(0)`: the strict lower triangle excludes the same position.
         read_stride,
     );
@@ -233,9 +234,9 @@ pub fn combined_backward<B: Backend>(
         );
     // The start state of a chunk `c` with a reset is `origin + seedᶜ`. So the
     // origin gets the sum over the chunks, and each seed gets its own chunk.
-    let d_origin_bhpr = d_start_state_bnhpr
+    let d_origin_bhpr: Option<F<B, 4>> = d_start_state_bnhpr
         .clone()
-        .map(|d_start_state_bnhpr| d_start_state_bnhpr.sum_dim(1).squeeze_dim::<4>(1));
+        .map(|d_start_state_bnhpr| f_einsum!("bnhpr->bhpr", d_start_state_bnhpr));
     let d_seed_bnhpr = d_start_state_bnhpr.filter(|_| seeded);
     let d_da_cumsum_k4_bhnl = scatter_chunk_end(d_da_end_bhn, chunk_len);
 
@@ -250,12 +251,10 @@ pub fn combined_backward<B: Backend>(
     );
 
     // Split d_K_scaled into d_b_k3 (·scale) and d_scale_k3 (Σ_{m,r} ·B).
-    let d_b_k3_bnlmhr: F<B, 6> = d_k_scaled_bnlmhr.clone() * scale_bnlh11;
-    let d_scale_k3_bnlh: F<B, 4> = (d_k_scaled_bnlmhr * b_bnlmhr.clone())
-        .sum_dim(5) // sum over state_rank → [b,n,l,m,h,1]
-        .squeeze_dim::<5>(5) // [b,n,l,m,h]
-        .sum_dim(3) // sum over mimo_rank → [b,n,l,1,h]
-        .squeeze_dim::<4>(3); // [b,n,l,h]
+    let d_b_k3_bnlmhr: F<B, 6> =
+        f_einsum!("bnlmhr,bnlh->bnlmhr", d_k_scaled_bnlmhr.clone(), scale_bnlh);
+    let d_scale_k3_bnlh: F<B, 4> =
+        f_einsum!("bnlmhr,bnlmhr->bnlh", d_k_scaled_bnlmhr, b_bnlmhr.clone());
 
     // ── K2 backward: cb = C @ Bᵀ ──────────────────────────────────────────
     let b_bnLMhr = b_bnlmhr.reshape([batch, nchunks, fused, nheads, state_rank]);
@@ -273,7 +272,8 @@ pub fn combined_backward<B: Backend>(
     let d_v_bnlmhp = d_v_k3_bnlmhp + d_v_lower_bnlmhp + d_v_diag_bnlmhp;
     let d_b_bnlmhr = d_b_k2_bnlmhr + d_b_k3_bnlmhr + d_b_diag_bnlmhr;
     let d_c_bntmhr = d_c_k2_bntmhr + d_c_blue_bntmhr + d_c_diag_bntmhr;
-    let d_scale_bnlh = d_scale_lower_bhnl.permute([0, 2, 3, 1]) + d_scale_k3_bnlh;
+    let d_scale_lower_bnlh: F<B, 4> = f_einsum!("bhnl->bnlh", d_scale_lower_bhnl);
+    let d_scale_bnlh = d_scale_lower_bnlh + d_scale_k3_bnlh;
 
     san(&d_v_bnlmhp);
     san(&d_da_bnlh);

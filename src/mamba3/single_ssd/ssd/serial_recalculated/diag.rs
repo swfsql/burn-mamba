@@ -127,6 +127,11 @@ pub fn y_diag_correction_backward<B: Backend>(
 ///   d_c[r]    = d_qk_dot · B[r]
 ///   d_b[r]    = d_qk_dot · C[r]
 /// ```
+///
+/// The `qk_dot` and `dyv` dots stay `mul` + `sum_dim`, and `d_gamma` stays an
+/// elementwise product with `squeeze_dim`. Contracting those axes with
+/// `f_einsum!` would give `1×K×1` matmuls, which this branch prevents. Only
+/// the broadcast scales use `f_einsum!`.
 pub(crate) fn y_diag_correction_backward_siso<B: Backend>(
     d_y_bnlmhp: F<B, 6>,
     v_bnlmhp: F<B, 6>,
@@ -134,19 +139,22 @@ pub(crate) fn y_diag_correction_backward_siso<B: Backend>(
     c_bnlmhr: F<B, 6>,
     gamma_bnlh: F<B, 4>,
 ) -> DiagGrads<B> {
-    let qk_dot_bnlmh1 = (c_bnlmhr.clone() * b_bnlmhr.clone()).sum_dim(5);
-    let dyv_bnlmh1 = (d_y_bnlmhp.clone() * v_bnlmhp).sum_dim(5);
-    let gamma_bnl1h1 = gamma_bnlh.unsqueeze_dims::<6>(&[3, 5]);
+    let qk_dot_bnlmh: F<B, 5> = (c_bnlmhr.clone() * b_bnlmhr.clone())
+        .sum_dim(5)
+        .squeeze_dim::<5>(5);
+    let dyv_bnlmh: F<B, 5> = (d_y_bnlmhp.clone() * v_bnlmhp)
+        .sum_dim(5)
+        .squeeze_dim::<5>(5);
 
     // d_gamma[b,n,l,h] = Σ_p dY · (qk_dot · V) = qk_dot · Σ_p dY·V
-    let d_gamma_bnlh: F<B, 4> = (qk_dot_bnlmh1.clone() * dyv_bnlmh1.clone())
-        .squeeze_dim::<5>(5) // bnlmh
-        .squeeze_dim::<4>(3); // bnlh  (mimo_rank == 1)
+    let d_gamma_bnlh: F<B, 4> = (qk_dot_bnlmh.clone() * dyv_bnlmh.clone()).squeeze_dim::<4>(3);
 
-    let d_qk_dot_bnlmh1 = dyv_bnlmh1 * gamma_bnl1h1.clone();
-    let d_v_bnlmhp = d_y_bnlmhp * (qk_dot_bnlmh1 * gamma_bnl1h1);
-    let d_c_bnlmhr = b_bnlmhr * d_qk_dot_bnlmh1.clone();
-    let d_b_bnlmhr = c_bnlmhr * d_qk_dot_bnlmh1;
+    let d_qk_dot_bnlmh: F<B, 5> = f_einsum!("bnlmh,bnlh->bnlmh", dyv_bnlmh, gamma_bnlh.clone());
+    // γ scales the small `qk_dot` first, so that only one full-size product forms.
+    let d_v_bnlmhp: F<B, 6> =
+        f_einsum!("bnlmh,bnlh,bnlmhp->bnlmhp", qk_dot_bnlmh, gamma_bnlh, d_y_bnlmhp);
+    let d_c_bnlmhr: F<B, 6> = f_einsum!("bnlmhr,bnlmh->bnlmhr", b_bnlmhr, d_qk_dot_bnlmh.clone());
+    let d_b_bnlmhr: F<B, 6> = f_einsum!("bnlmhr,bnlmh->bnlmhr", c_bnlmhr, d_qk_dot_bnlmh);
 
     DiagGrads {
         d_v_bnlmhp,
@@ -157,6 +165,9 @@ pub(crate) fn y_diag_correction_backward_siso<B: Backend>(
 }
 
 /// General MIMO backward.
+///
+/// The subscript `m` is the read rank (`m_out`) and `M` is the write rank
+/// (`m_in`).
 pub(crate) fn y_diag_correction_backward_mimo<B: Backend>(
     d_y_bnlmhp: F<B, 6>,
     v_bnlmhp: F<B, 6>,
@@ -164,46 +175,38 @@ pub(crate) fn y_diag_correction_backward_mimo<B: Backend>(
     c_bnlmhr: F<B, 6>,
     gamma_bnlh: F<B, 4>,
 ) -> DiagGrads<B> {
-    let c_bnlhmr = c_bnlmhr.swap_dims(3, 4); // [b,n,l,h,m_out,r]
-    let b_bnlhmr = b_bnlmhr.swap_dims(3, 4); // [b,n,l,h,m_in,r]
-    let v_bnlhmp = v_bnlmhp.swap_dims(3, 4); // [b,n,l,h,m_in,p]
-    let d_y_bnlhmp = d_y_bnlmhp.swap_dims(3, 4); // [b,n,l,h,m_out,p]
-
-    // qk_dot[m_out, m_in] = Σ_r C[m_out,r] · B[m_in,r]
-    let qk_dot_bnlhmM = c_bnlhmr.clone().matmul(b_bnlhmr.clone().transpose());
+    // qk_dot[m_out, m_in] = Σ_r C[m_out, r] · B[m_in, r]
+    let qk_dot_bnlhmM: F<B, 6> =
+        f_einsum!("bnlmhr,bnlMhr->bnlhmM", c_bnlmhr.clone(), b_bnlmhr.clone());
     // y_d_unweighted[m_out, p] = Σ_{m_in} qk_dot · V[m_in, p]
-    let y_d_unw_bnlhmp = qk_dot_bnlhmM.clone().matmul(v_bnlhmp.clone());
+    let y_d_unw_bnlmhp: F<B, 6> =
+        f_einsum!("bnlhmM,bnlMhp->bnlmhp", qk_dot_bnlhmM.clone(), v_bnlmhp.clone());
 
     // d_gamma[b,n,l,h] = Σ_{m_out,p} d_y · y_d_unweighted
-    let d_gamma_bnlh: F<B, 4> = (d_y_bnlhmp.clone() * y_d_unw_bnlhmp)
-        .sum_dim(5) // bnlhm1
-        .squeeze_dim::<5>(5) // bnlhm
-        .sum_dim(4) // bnlh1
-        .squeeze_dim::<4>(4); // bnlh
+    let d_gamma_bnlh: F<B, 4> =
+        f_einsum!("bnlmhp,bnlmhp->bnlh", d_y_bnlmhp.clone(), y_d_unw_bnlmhp);
 
-    // d_y_d_unweighted = γ · d_y  (γ broadcast over m_out, p)
-    let gamma_bnlh11 = gamma_bnlh.unsqueeze_dims::<6>(&[4, 5]);
-    let d_y_d_unw_bnlhmp = d_y_bnlhmp * gamma_bnlh11;
+    // d_y_d_unweighted = γ · d_y
+    let d_y_d_unw_bnlmhp: F<B, 6> = f_einsum!("bnlmhp,bnlh->bnlmhp", d_y_bnlmhp, gamma_bnlh);
 
     // d_qk_dot[m_out, m_in] = Σ_p d_y_d_unweighted[m_out, p] · V[m_in, p]
-    let d_qk_dot_bnlhmM = d_y_d_unw_bnlhmp.clone().matmul(v_bnlhmp.transpose()); // [b,n,l,h,m_out,m_in]
+    let d_qk_dot_bnlhmM: F<B, 6> =
+        f_einsum!("bnlmhp,bnlMhp->bnlhmM", d_y_d_unw_bnlmhp.clone(), v_bnlmhp);
 
     // d_v[m_in, p] = Σ_{m_out} qk_dot[m_out, m_in] · d_y_d_unweighted[m_out, p]
-    let d_v_bnlhmp = qk_dot_bnlhmM
-        .transpose() // qk_dotᵀ: [b,n,l,h,m_in,m_out]
-        .matmul(d_y_d_unw_bnlhmp); // [b,n,l,h,m_in,p]
+    let d_v_bnlmhp: F<B, 6> =
+        f_einsum!("bnlhmM,bnlmhp->bnlMhp", qk_dot_bnlhmM, d_y_d_unw_bnlmhp);
 
     // d_C[m_out, r] = Σ_{m_in} d_qk_dot[m_out, m_in] · B[m_in, r]
-    let d_c_bnlhmr = d_qk_dot_bnlhmM.clone().matmul(b_bnlhmr); // [b,n,l,h,m_out,r]
+    let d_c_bnlmhr: F<B, 6> =
+        f_einsum!("bnlhmM,bnlMhr->bnlmhr", d_qk_dot_bnlhmM.clone(), b_bnlmhr);
     // d_B[m_in, r] = Σ_{m_out} d_qk_dot[m_out, m_in] · C[m_out, r]
-    let d_b_bnlhmr = d_qk_dot_bnlhmM
-        .transpose() // d_qk_dotᵀ: [b,n,l,h,m_in,m_out]
-        .matmul(c_bnlhmr); // [b,n,l,h,m_in,r]
+    let d_b_bnlmhr: F<B, 6> = f_einsum!("bnlhmM,bnlmhr->bnlMhr", d_qk_dot_bnlhmM, c_bnlmhr);
 
     DiagGrads {
-        d_v_bnlmhp: d_v_bnlhmp.swap_dims(3, 4),
-        d_c_bnlmhr: d_c_bnlhmr.swap_dims(3, 4),
-        d_b_bnlmhr: d_b_bnlhmr.swap_dims(3, 4),
+        d_v_bnlmhp,
+        d_c_bnlmhr,
+        d_b_bnlmhr,
         d_gamma_bnlh,
     }
 }
