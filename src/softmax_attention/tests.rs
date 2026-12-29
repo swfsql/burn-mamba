@@ -672,13 +672,13 @@ fn the_fast_path_gives_exact_zeros_at_padding() {
     let mut zeros = Vec::new();
     for (what, block) in &blocks {
         let x_bsd = randn([BATCH, s, D_MODEL], &device).require_grad();
-        let (y, _) = block.forward(x_bsd.clone(), None, fast_path(), Some(pad_bs.clone()));
-        zeros.push((*what, x_bsd, y));
+        let (y_bsd, _) = block.forward(x_bsd.clone(), None, fast_path(), Some(pad_bs.clone()));
+        zeros.push((*what, x_bsd, y_bsd));
     }
     let block = SoftmaxAttentionConfig::new(settings(16)).init(&device);
     let x_bsd = randn([BATCH, s, D_MODEL], &device).require_grad();
-    let (y, _) = block.forward(x_bsd.clone(), None, fast_path(), Some(pad_bs));
-    zeros.push(("`SoftmaxAttention`", x_bsd, y));
+    let (y_bsd, _) = block.forward(x_bsd.clone(), None, fast_path(), Some(pad_bs));
+    zeros.push(("`SoftmaxAttention`", x_bsd, y_bsd));
 
     for (what, x_bsd, y_bsd) in zeros {
         let padded = y_bsd.clone().mask_fill(real_bsd.clone(), 0.0).abs().max().into_scalar::<f32>();

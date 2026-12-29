@@ -283,7 +283,7 @@ pub fn score(
             let mut sums = vec![near_b1, far_b1];
             if let Some(mask_bmc) = &mask_bmc {
                 // `b` is the row, `m` is the mark set and `c` is the character.
-                sums.push(einsum!("bc,bmc->bm", nll_bc, mask_bmc.clone()));
+                sums.push(einsum!("bc,bmc->bm", nll_bc, mask_bmc));
             }
             Tensor::cat(sums, 1)
         };

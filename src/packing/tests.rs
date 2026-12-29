@@ -599,6 +599,8 @@ fn origin_heads_gradient_sums_over_the_chunks() {
     let x = Tensor::<3>::zeros([1, 2, len], &device);
     // Chunks 0 and 2 have a reset, chunk 1 does not.
     let reset_bn = Tensor::<2, Bool>::from_data(TensorData::new(vec![true, false, true], [1, nchunks]), &device);
+    // The layout is the conv layout of Mamba-2 (`xbc_bvs`): `v` is the channel
+    // (`v` in the host check below) and `s` is the position.
     let y_bvs = crate::packing::origin_heads(x, 2, head.clone(), &reset_bn, chunk_len);
     let w_bvs = Tensor::<3>::random([1, 2, len], Distribution::Normal(0.0, 1.0), &device);
     let grads = einsum!("bvs,bvs->", y_bvs, &w_bvs).backward();

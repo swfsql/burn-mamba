@@ -84,7 +84,8 @@ pub fn unpatchify(x_bnp: Tensor<3>, patch: usize, height: usize, width: usize) -
     let [b, _np, _pp] = x_bnp.dims();
     let (n_h, n_w) = (height / patch, width / patch);
     let tiles_bnmpq = x_bnp.reshape([b, n_h, n_w, patch, patch]);
-    // The subscripts of [`patchify`].
+    // `n`, `m`, `p` and `q` are the letters of `patchify`. In `x_bnp`, `n` and
+    // `p` are the patch and the pixel of a patch.
     let tiles_bnpmq: Tensor<5> = einsum!("bnmpq->bnpmq", tiles_bnmpq);
     tiles_bnpmq.reshape([b, height * width]) // [b, height*width]
 }

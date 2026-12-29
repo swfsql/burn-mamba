@@ -193,7 +193,6 @@ fn check_each_row_alone<C: CacheTensors, M: Module>(
     let (y_bsd, cache) = forward(x.clone(), Some(cache0.clone()), Some(pad_mask(&LENS, padded, &device)));
     let fields_padded = fields(&cache);
     let weight_y_bsd = Tensor::<3>::random([1, padded, D_MODEL], normal, &device);
-    // In the loss seeds, the subscript `i` is the flattened axis of a cache field.
     let weights_c: Vec<Tensor<2>> = fields_padded
         .iter()
         .map(|f| Tensor::random([1, f.dims()[1]], normal, &device))
@@ -218,8 +217,9 @@ fn check_each_row_alone<C: CacheTensors, M: Module>(
         };
         let fields_b = fields(&cache_b);
         assert_eq!(fields_padded.len(), fields_b.len());
-        for (k, ((f, f_b_bi), w_bi)) in fields_padded.iter().zip(fields_b).zip(&weights_c).enumerate() {
-            let f_own_bi = f.clone().narrow(0, b, 1);
+        // The subscript `i` is the flattened axis of a cache field.
+        for (k, ((f_bi, f_b_bi), w_bi)) in fields_padded.iter().zip(fields_b).zip(&weights_c).enumerate() {
+            let f_own_bi = f_bi.clone().narrow(0, b, 1);
             assert_close(f_own_bi.clone(), f_b_bi.clone(), VAL_TOL, &format!("row {b}'s cache field {k}"));
             assert_eq!(
                 f_own_bi.is_autodiff(),

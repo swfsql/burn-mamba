@@ -2193,11 +2193,11 @@ fn a_tiny_generator_keeps_the_gradient_finite() {
                 .reshape([scales.len(), 3])
                 .cast(dtype),
         );
-        let q = quat_from_scaled_axis::<2>(bound_rotation_vector::<2>(g.val(), 1.0));
-        let got = row(q.clone().cast(DType::F32));
-        let grads = (q * Tensor::<1>::from_floats([0.3f32, -0.7, 0.5, 1.1], &ad).cast(dtype).unsqueeze())
-            .sum()
-            .backward();
+        let q_n4 = quat_from_scaled_axis::<2>(bound_rotation_vector::<2>(g.val(), 1.0));
+        let got = row(q_n4.clone().cast(DType::F32));
+        let head_4 = Tensor::<1>::from_floats([0.3f32, -0.7, 0.5, 1.1], &ad).cast(dtype);
+        // `n` is the sample and `q` is the quaternion component (the `4` of the suffix).
+        let grads = einsum!("nq,q->", q_n4, head_4).backward();
         let d_g = row(g.val().grad(&grads).expect("grad g").cast(DType::F32));
         assert!(d_g.iter().all(|v| v.is_finite()), "{dtype:?}: the generator gradient: {d_g:?}");
         // `bound_rotation_vector` is `tanh(n)·r/n ≈ r` here, so `‖g‖ ≈ s·‖dir‖`.
@@ -2474,8 +2474,6 @@ fn mixed_rotate_bc_matches_independent_slices_values_and_grads() {
     let head_c_bsmhr = Tensor::<5>::random([batch, sequence, mimo_rank, nheads, state_rank], normal, &device);
     let head_st_q_bhk4 = Tensor::<4>::random([batch, nheads, total_stack, 4], normal, &device);
     let head_st_a_bha = Tensor::<3>::random([batch, nheads, c_blocks], normal, &device);
-    // In the loss seeds, `k` is the quaternion block and `q` is the quaternion
-    // component (the `4` of the suffix).
 
     // Packed segment starts: row 0 resets at pos 4, and row 1 resets at pos 2 and 6.
     let start_bs = Tensor::<2, Int>::from_data(
@@ -2546,6 +2544,8 @@ fn mixed_rotate_bc_matches_independent_slices_values_and_grads() {
         let st_mix_q_bhk4 = st_mix.quats_bhk4.clone().unwrap();
         let st_mix_a_bha = st_mix.angles_bha.clone().unwrap();
 
+        // In the loss seeds, `k` is the quaternion block and `q` is the
+        // quaternion component (the `4` of the suffix).
         let loss_mix = einsum!("bsmhr,bsmhr->", &b_mix_bsmhr, &head_b_bsmhr)
             + einsum!("bsmhr,bsmhr->", &c_mix_bsmhr, &head_c_bsmhr)
             + einsum!("bhkq,bhkq->", &st_mix_q_bhk4, &head_st_q_bhk4)
@@ -2625,6 +2625,7 @@ fn mixed_rotate_bc_matches_independent_slices_values_and_grads() {
         let st_sep_q_bhk4 = Tensor::cat(vec![st_r.quats(), st_q.quats()], 2);
         let st_sep_a_bha = st_c.angle();
 
+        // The subscripts are those of `loss_mix`.
         let loss_sep = einsum!("bsmhr,bsmhr->", &b_sep_bsmhr, &head_b_bsmhr)
             + einsum!("bsmhr,bsmhr->", &c_sep_bsmhr, &head_c_bsmhr)
             + einsum!("bhkq,bhkq->", &st_sep_q_bhk4, &head_st_q_bhk4)

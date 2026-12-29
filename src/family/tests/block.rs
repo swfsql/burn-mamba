@@ -529,7 +529,7 @@ fn hnet_chunk_cap_truncates_and_matches_mamba_prefix() {
     }
 
     // `forward_opened` respects the default cap and `forward_opened_with_caps(..., &[None])` disables it.
-    let (opened_bsd, _, r_open_cap) = net.forward_opened(x.clone(), scan_options.clone(), None);
+    let (opened_cap_bsd, _, r_open_cap) = net.forward_opened(x.clone(), scan_options.clone(), None);
     assert_eq!(r_open_cap[0].pad_bs.as_ref().expect("opened cap pads tail").dims(), [BATCH, SEQ + 2]);
     let (_, _, r_open_uncap) = net.forward_opened_with_caps(x.clone(), scan_options.clone(), None, &[None]);
     assert!(r_open_uncap[0].pad_bs.is_none(), "override &[None] disables cap");
@@ -552,7 +552,7 @@ fn hnet_chunk_cap_truncates_and_matches_mamba_prefix() {
     let plan = config.muon_plan();
     let mut optim = plan.build(&FallbackConfig::AdamW(AdamWConfig::new()), &muon_config(0.0));
     let real_bs = r_open_cap[0].pad_bs.clone().unwrap().bool_not().float();
-    let loss = einsum!("bsd,bs->", opened_bsd, real_bs) + r_open_cap[0].ratio_loss(3.0).sum();
+    let loss = einsum!("bsd,bs->", opened_cap_bsd, real_bs) + r_open_cap[0].ratio_loss(3.0).sum();
     let grads = GradientsParams::from_grads(loss.backward(), &net);
     let _net = optim.step(1e-3, net, grads);
 }

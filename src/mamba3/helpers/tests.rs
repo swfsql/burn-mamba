@@ -381,7 +381,7 @@ fn prefix_sum_gradient_matches_the_definition() {
             .try_into_vec_as()
             .unwrap();
 
-        // Reverse-inclusive sum of `w` along the scanned axis.
+        // Reverse-inclusive sum of `w_bjc` along the scanned axis.
         for b in 0..batch {
             for c in 0..channels {
                 let (mut acc, mut peak) = (0.0f32, 0.0f32);
