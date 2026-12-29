@@ -356,17 +356,22 @@ fn prefix_sum_gradient_matches_the_definition() {
         Distribution::Normal(0.0, 1.0),
         &device,
     );
-    let w = Tensor::<3>::random(
+    // The suffix letters are the indices of the host check below: `j` is the
+    // scanned position and `c` is the channel.
+    let w_bjc = Tensor::<3>::random(
         [batch, len, channels],
         Distribution::Normal(0.0, 1.0),
         &device,
     );
-    let w_host: Vec<f32> = w.to_data().try_into_vec_as().unwrap();
+    let w_host: Vec<f32> = w_bjc.to_data().try_into_vec_as().unwrap();
 
     for period in [None, Some(std::f32::consts::TAU)] {
         let p = Param::from_tensor(Tensor::from_inner(raw.clone()));
-        let loss =
-            (prefix_sum::<3, 4>(p.val(), 1, None, period) * Tensor::from_inner(w.clone())).sum();
+        let loss = einsum!(
+            "bjc,bjc->",
+            prefix_sum::<3, 4>(p.val(), 1, None, period),
+            Tensor::from_inner(w_bjc.clone())
+        );
         let grads = loss.backward();
         let got: Vec<f32> = p
             .val()

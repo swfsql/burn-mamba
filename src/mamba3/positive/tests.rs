@@ -39,7 +39,7 @@ use crate::ssd_path::SsdPath;
 use burn::module::Param;
 use burn::nn::Linear;
 use burn::prelude::*;
-use burn::tensor::{DType, Distribution};
+use burn::tensor::{DType, Distribution, einsum};
 use burn_stack::utils::test_helpers::{dtype_tol, max_abs_diff, max_rel_diff};
 use burn_stack::utils::test_helpers::test_device;
 
@@ -123,7 +123,7 @@ fn prefix_matches_fold_in_gradients() {
     let dims = [2, 11, 3];
     let lift = |t: Tensor<3>| Param::from_tensor(Tensor::<3>::from_inner(t).to_device(&ad));
     let raw = random_mobius(dims, &device);
-    let head = Tensor::<3>::from_inner(uniform(dims, -1.0, 1.0, &device)).to_device(&ad);
+    let head_bsh = Tensor::<3>::from_inner(uniform(dims, -1.0, 1.0, &device)).to_device(&ad);
     let carry = Tensor::<2>::from_inner(uniform([2, 3], -2.0, 2.0, &device)).to_device(&ad);
 
     let run = |scanner: fn(Mobius) -> Mobius| {
@@ -134,7 +134,7 @@ fn prefix_matches_fold_in_gradients() {
             m10: p[2].val(),
             m11: p[3].val(),
         };
-        let grads = (scanner(m).apply(carry.clone()) * head.clone()).sum().backward();
+        let grads = einsum!("bsh,bsh->", scanner(m).apply(carry.clone()), &head_bsh).backward();
         p.map(|p| p.val().grad(&grads).unwrap())
     };
     let by_prefix = run(|m| scan::prefix(m));
@@ -653,12 +653,12 @@ fn forward_and_step_gradients_agree() {
         let model = exercised(config.init(&ad), &ad);
         let (batch, tokens) = (2, 4);
         let input = uniform([batch, tokens, config.d_model], -1.5, 1.5, &device);
-        let head = Tensor::<3>::from_inner(uniform([batch, tokens, config.d_model], -1.0, 1.0, &device))
+        let head_bsd = Tensor::<3>::from_inner(uniform([batch, tokens, config.d_model], -1.0, 1.0, &device))
             .to_device(&ad);
 
         let p_fwd = Param::from_tensor(Tensor::<3>::from_inner(input.clone()).to_device(&ad));
-        let (out, _) = model.forward(p_fwd.val(), None, Mamba3ScanOptions::new(SsdPath::Minimal), None);
-        let g_fwd = (out * head.clone()).sum().backward();
+        let (out_bsd, _) = model.forward(p_fwd.val(), None, Mamba3ScanOptions::new(SsdPath::Minimal), None);
+        let g_fwd = einsum!("bsd,bsd->", out_bsd, &head_bsd).backward();
 
         let p_step = Param::from_tensor(Tensor::<3>::from_inner(input).to_device(&ad));
         let mut cache: Option<Mamba3Cache> = None;
@@ -668,7 +668,7 @@ fn forward_and_step_gradients_agree() {
             outs.push(o.unsqueeze_dim::<3>(1));
             cache = Some(c);
         }
-        let g_step = (Tensor::cat(outs, 1) * head).sum().backward();
+        let g_step = einsum!("bsd,bsd->", Tensor::cat(outs, 1), head_bsd).backward();
 
         let check = |name: &str, a: Option<Tensor<3>>, b: Option<Tensor<3>>| {
             let d = max_rel_diff(b.expect(name), a.expect(name));
@@ -870,9 +870,9 @@ fn the_join_has_live_gradients_at_init() {
         .config();
         let model = config.init(&ad);
         let input = Tensor::<3>::from_inner(uniform([2, 8, 16], -1.5, 1.5, &device)).to_device(&ad);
-        let head = Tensor::<3>::from_inner(uniform([2, 8, 16], -1.0, 1.0, &device)).to_device(&ad);
-        let (out, _) = model.forward(input, None, Mamba3ScanOptions::default(), None);
-        let grads = (out * head).sum().backward();
+        let head_bsd = Tensor::<3>::from_inner(uniform([2, 8, 16], -1.0, 1.0, &device)).to_device(&ad);
+        let (out_bsd, _) = model.forward(input, None, Mamba3ScanOptions::default(), None);
+        let grads = einsum!("bsd,bsd->", out_bsd, head_bsd).backward();
         let live = |name: &str, g: Option<f32>| {
             let g = g.unwrap_or_else(|| panic!("norm {norm}, {name}: no gradient"));
             assert!(g > 0.0, "norm {norm}, {name}: dead gradient at init");

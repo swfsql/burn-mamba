@@ -604,7 +604,7 @@ fn cumprod_parallel_matches_sequential_grads() {
         Distribution::Normal(0.0, 1.0),
         &device,
     );
-    let head = Tensor::<5>::random(
+    let head_bshj4 = Tensor::<5>::random(
         [batch, sequence, nheads, blocks, 4],
         Distribution::Normal(0.0, 1.0),
         &device,
@@ -615,12 +615,14 @@ fn cumprod_parallel_matches_sequential_grads() {
     let grad_for = |parallel: bool| -> Tensor<5> {
         let p = Param::from_tensor(Tensor::from_inner(q_raw.clone()));
         let q = quat_normalize(p.val());
-        let (cum, _final) = if parallel {
+        let (cum_bshj4, _final) = if parallel {
             quat_cumprod(q, None)
         } else {
             quat_cumprod_sequential(q, None)
         };
-        let loss = (cum * Tensor::from_inner(head.clone())).sum();
+        // `j` is the quaternion block and `q` is the quaternion component (the
+        // `4` of the suffix).
+        let loss = einsum!("bshjq,bshjq->", cum_bshj4, Tensor::from_inner(head_bshj4.clone()));
         let grads = loss.backward();
         p.val().grad(&grads).expect("grad q_raw")
     };
@@ -1214,15 +1216,15 @@ fn quaternion_forward_step_grad_parity_kind(kind: RotationKind) {
 
     let (batch, seq) = (2, 4);
     let input = Tensor::<3>::random([batch, seq, 32], Distribution::Normal(0.0, 1.0), &device);
-    let head = Tensor::<3>::random([batch, seq, 32], Distribution::Normal(0.0, 1.0), &device);
+    let head_bsd = Tensor::<3>::random([batch, seq, 32], Distribution::Normal(0.0, 1.0), &device);
 
     // Fresh autodiff leaves per path.
     let p_fwd = Param::from_tensor(Tensor::from_inner(input.clone()));
     let p_step = Param::from_tensor(Tensor::from_inner(input));
 
     // Chunked forward.
-    let (out_fwd, _) = model.forward(p_fwd.val(), None, Mamba3ScanOptions::new(SsdPath::Minimal), None);
-    let loss_fwd = (out_fwd * Tensor::from_inner(head.clone())).sum();
+    let (out_fwd_bsd, _) = model.forward(p_fwd.val(), None, Mamba3ScanOptions::new(SsdPath::Minimal), None);
+    let loss_fwd = einsum!("bsd,bsd->", out_fwd_bsd, Tensor::from_inner(head_bsd.clone()));
     let g_fwd = loss_fwd.backward();
     let d_in_fwd = p_fwd.val().grad(&g_fwd).expect("grad input (forward)");
     let d_w_fwd = model
@@ -1241,8 +1243,8 @@ fn quaternion_forward_step_grad_parity_kind(kind: RotationKind) {
         outs.push(o.unsqueeze_dim::<3>(1));
         cache = Some(c);
     }
-    let out_step = Tensor::cat(outs, 1);
-    let loss_step = (out_step * Tensor::from_inner(head)).sum();
+    let out_step_bsd = Tensor::cat(outs, 1);
+    let loss_step = einsum!("bsd,bsd->", out_step_bsd, Tensor::from_inner(head_bsd));
     let g_step = loss_step.backward();
     let d_in_step = p_step.val().grad(&g_step).expect("grad input (step)");
     let d_w_step = model
@@ -1351,7 +1353,7 @@ fn complex_angle_scan_forward_step_parity() {
             .init(&device.clone().autodiff());
 
         let x = Tensor::<3>::random([2, tokens, 32], Distribution::Normal(0.0, 1.0), &device);
-        let head = Tensor::<3>::random([2, tokens, 32], Distribution::Normal(0.0, 1.0), &device);
+        let head_bsd = Tensor::<3>::random([2, tokens, 32], Distribution::Normal(0.0, 1.0), &device);
         // Fresh autodiff leaves per path, so the two backwards are independent.
         let p_fwd = Param::from_tensor(Tensor::from_inner(x.clone()));
         let p_step = Param::from_tensor(Tensor::from_inner(x));
@@ -1379,8 +1381,8 @@ fn complex_angle_scan_forward_step_parity() {
         assert_cache_parity(&label, cache_fwd, cache_step);
 
         // ── Gradients ────────────────────────────────────────────────────────
-        let grads_of = |out: Tensor<3>, p: &Param<Tensor<3>>| {
-            let g = (out * Tensor::from_inner(head.clone())).sum().backward();
+        let grads_of = |out_bsd: Tensor<3>, p: &Param<Tensor<3>>| {
+            let g = einsum!("bsd,bsd->", out_bsd, Tensor::from_inner(head_bsd.clone())).backward();
             (
                 p.val().grad(&g).expect("grad input"),
                 model.in_proj.weight.val().grad(&g).expect("grad in_proj"),
@@ -1432,7 +1434,7 @@ fn complex_angle_scan_split_prefill_parity() {
         .init(&device.clone().autodiff());
 
     let x = Tensor::<3>::random([2, tokens, 32], Distribution::Normal(0.0, 1.0), &device);
-    let head = Tensor::<3>::random([2, tokens, 32], Distribution::Normal(0.0, 1.0), &device);
+    let head_bsd = Tensor::<3>::random([2, tokens, 32], Distribution::Normal(0.0, 1.0), &device);
     // Fresh autodiff leaves per path, so the two backwards are independent.
     let p_whole = Param::from_tensor(Tensor::from_inner(x.clone()));
     let p_split = Param::from_tensor(Tensor::from_inner(x));
@@ -1454,8 +1456,8 @@ fn complex_angle_scan_split_prefill_parity() {
     assert!(d < dtype_tol(VAL_TOL), "split prefill output: {d:.3e}");
     assert_cache_parity("split prefill", cache_whole, cache_split);
 
-    let grads_of = |out: Tensor<3>, p: &Param<Tensor<3>>| {
-        let g = (out * Tensor::from_inner(head.clone())).sum().backward();
+    let grads_of = |out_bsd: Tensor<3>, p: &Param<Tensor<3>>| {
+        let g = einsum!("bsd,bsd->", out_bsd, Tensor::from_inner(head_bsd.clone())).backward();
         (
             p.val().grad(&g).expect("grad input"),
             model.in_proj.weight.val().grad(&g).expect("grad in_proj"),
@@ -1644,10 +1646,10 @@ struct Grads {
     d_init: Tensor<3>,
 }
 
-fn run_grads(p: &Params, head: Tensor<3>, factored: bool) -> Grads {
+fn run_grads(p: &Params, head_bsh: Tensor<3>, factored: bool) -> Grads {
     // Normalise inside the graph so q_raw gets a gradient through the unit map.
     let q = quat_normalize(p.q_raw.val());
-    let y = if factored {
+    let y_bsh = if factored {
         factored_recurrence(
             q,
             p.alpha.val(),
@@ -1666,7 +1668,7 @@ fn run_grads(p: &Params, head: Tensor<3>, factored: bool) -> Grads {
             p.init.val(),
         )
     };
-    let loss = (y * Tensor::from_inner(head)).sum();
+    let loss = einsum!("bsh,bsh->", y_bsh, Tensor::from_inner(head_bsh));
     let grads = loss.backward();
     Grads {
         d_q: p.q_raw.val().grad(&grads).expect("grad q_raw"),
@@ -1689,7 +1691,7 @@ fn factored_matches_explicit_grads() {
         Distribution::Normal(0.0, 1.0),
         &device,
     );
-    let head = Tensor::<3>::random(
+    let head_bsh = Tensor::<3>::random(
         [batch, sequence, nheads],
         Distribution::Normal(0.0, 1.0),
         &device,
@@ -1697,8 +1699,8 @@ fn factored_matches_explicit_grads() {
 
     let p_exp = Params::from_inner(&inp, q_raw.clone());
     let p_fac = Params::from_inner(&inp, q_raw);
-    let g_exp = run_grads(&p_exp, head.clone(), false);
-    let g_fac = run_grads(&p_fac, head, true);
+    let g_exp = run_grads(&p_exp, head_bsh.clone(), false);
+    let g_fac = run_grads(&p_fac, head_bsh, true);
 
     let pairs = [
         ("q", max_rel_diff(g_fac.d_q, g_exp.d_q)),
@@ -2468,10 +2470,12 @@ fn mixed_rotate_bc_matches_independent_slices_values_and_grads() {
     let orig_q_raw = quat_normalize(Tensor::<4>::random([batch, nheads, q_blocks, 4], normal, &device));
     let orig_c_raw = Tensor::<3>::random([batch, nheads, c_blocks], normal, &device);
 
-    let head_b = Tensor::<5>::random([batch, sequence, mimo_rank, nheads, state_rank], normal, &device);
-    let head_c = Tensor::<5>::random([batch, sequence, mimo_rank, nheads, state_rank], normal, &device);
-    let head_st_q = Tensor::<4>::random([batch, nheads, total_stack, 4], normal, &device);
-    let head_st_a = Tensor::<3>::random([batch, nheads, c_blocks], normal, &device);
+    let head_b_bsmhr = Tensor::<5>::random([batch, sequence, mimo_rank, nheads, state_rank], normal, &device);
+    let head_c_bsmhr = Tensor::<5>::random([batch, sequence, mimo_rank, nheads, state_rank], normal, &device);
+    let head_st_q_bhk4 = Tensor::<4>::random([batch, nheads, total_stack, 4], normal, &device);
+    let head_st_a_bha = Tensor::<3>::random([batch, nheads, c_blocks], normal, &device);
+    // In the loss seeds, `k` is the quaternion block and `q` is the quaternion
+    // component (the `4` of the suffix).
 
     // Packed segment starts: row 0 resets at pos 4, and row 1 resets at pos 2 and 6.
     let start_bs = Tensor::<2, Int>::from_data(
@@ -2528,7 +2532,7 @@ fn mixed_rotate_bc_matches_independent_slices_values_and_grads() {
         ])
         .resolve(state_rank, range);
 
-        let (b_mix, c_mix, st_mix) = rotate_bc_forward(
+        let (b_mix_bsmhr, c_mix_bsmhr, st_mix) = rotate_bc_forward(
             Some(rot_mix),
             p_dt.clone(),
             prev_mix,
@@ -2539,13 +2543,13 @@ fn mixed_rotate_bc_matches_independent_slices_values_and_grads() {
             spec_mix,
             seg_mix,
         );
-        let st_mix_q = st_mix.quats_bhk4.clone().unwrap();
-        let st_mix_a = st_mix.angles_bha.clone().unwrap();
+        let st_mix_q_bhk4 = st_mix.quats_bhk4.clone().unwrap();
+        let st_mix_a_bha = st_mix.angles_bha.clone().unwrap();
 
-        let loss_mix = (b_mix.clone() * head_b.clone()).sum()
-            + (c_mix.clone() * head_c.clone()).sum()
-            + (st_mix_q.clone() * head_st_q.clone()).sum()
-            + (st_mix_a.clone() * head_st_a.clone()).sum();
+        let loss_mix = einsum!("bsmhr,bsmhr->", &b_mix_bsmhr, &head_b_bsmhr)
+            + einsum!("bsmhr,bsmhr->", &c_mix_bsmhr, &head_c_bsmhr)
+            + einsum!("bhkq,bhkq->", &st_mix_q_bhk4, &head_st_q_bhk4)
+            + einsum!("bha,bha->", &st_mix_a_bha, &head_st_a_bha);
         let g_mix = loss_mix.backward();
 
         // ── Four independent single-kind calls ───────────────────────────────
@@ -2616,23 +2620,23 @@ fn mixed_rotate_bc_matches_independent_slices_values_and_grads() {
             use_packed.then(|| (&start_bs, RotationState::real())),
         );
 
-        let b_sep = Tensor::cat(vec![br_out, bq_out, bc_out, bd_out], 4);
-        let c_sep = Tensor::cat(vec![cr_out, cq_out, cc_out, cd_out], 4);
-        let st_sep_q = Tensor::cat(vec![st_r.quats(), st_q.quats()], 2);
-        let st_sep_a = st_c.angle();
+        let b_sep_bsmhr = Tensor::cat(vec![br_out, bq_out, bc_out, bd_out], 4);
+        let c_sep_bsmhr = Tensor::cat(vec![cr_out, cq_out, cc_out, cd_out], 4);
+        let st_sep_q_bhk4 = Tensor::cat(vec![st_r.quats(), st_q.quats()], 2);
+        let st_sep_a_bha = st_c.angle();
 
-        let loss_sep = (b_sep.clone() * head_b.clone()).sum()
-            + (c_sep.clone() * head_c.clone()).sum()
-            + (st_sep_q.clone() * head_st_q.clone()).sum()
-            + (st_sep_a.clone() * head_st_a.clone()).sum();
+        let loss_sep = einsum!("bsmhr,bsmhr->", &b_sep_bsmhr, &head_b_bsmhr)
+            + einsum!("bsmhr,bsmhr->", &c_sep_bsmhr, &head_c_bsmhr)
+            + einsum!("bhkq,bhkq->", &st_sep_q_bhk4, &head_st_q_bhk4)
+            + einsum!("bha,bha->", &st_sep_a_bha, &head_st_a_bha);
         let g_sep = loss_sep.backward();
 
         // Values must agree tightly.
         for (name, d) in [
-            ("B", max_abs_diff(b_mix, b_sep)),
-            ("C", max_abs_diff(c_mix, c_sep)),
-            ("final quats", max_abs_diff(st_mix_q, st_sep_q)),
-            ("final angles", max_abs_diff(st_mix_a, st_sep_a)),
+            ("B", max_abs_diff(b_mix_bsmhr, b_sep_bsmhr)),
+            ("C", max_abs_diff(c_mix_bsmhr, c_sep_bsmhr)),
+            ("final quats", max_abs_diff(st_mix_q_bhk4, st_sep_q_bhk4)),
+            ("final angles", max_abs_diff(st_mix_a_bha, st_sep_a_bha)),
         ] {
             assert!(d < dtype_tol(VAL_TOL), "{label} {name}: diff = {d:.3e}");
         }
@@ -2708,7 +2712,7 @@ fn mixed_rotation_block_full_parity() {
 
         let (batch, tokens) = (2, 5);
         let x = Tensor::<3>::random([batch, tokens, 32], Distribution::Normal(0.0, 1.0), &device);
-        let head = Tensor::<3>::random([batch, tokens, 32], Distribution::Normal(0.0, 1.0), &device);
+        let head_bsd = Tensor::<3>::random([batch, tokens, 32], Distribution::Normal(0.0, 1.0), &device);
 
         let single_opts = Mamba3ScanOptions::new(SsdPath::SerialRecalculated)
             .with_chunk_len(Some(4 * micro_steps))
@@ -2719,8 +2723,8 @@ fn mixed_rotation_block_full_parity() {
         let p_d = Param::from_tensor(Tensor::from_inner(x.clone()));
         let p_t = Param::from_tensor(Tensor::from_inner(x));
 
-        let (y_s, _) = model.forward(p_s.val(), None, single_opts, None);
-        let (y_d, _) = model.forward(p_d.val(), None, double_opts, None);
+        let (y_single_bsd, _) = model.forward(p_s.val(), None, single_opts, None);
+        let (y_double_bsd, _) = model.forward(p_d.val(), None, double_opts, None);
 
         let mut cache = None;
         let mut outs = Vec::with_capacity(tokens);
@@ -2729,20 +2733,20 @@ fn mixed_rotation_block_full_parity() {
             outs.push(o.unsqueeze_dim::<3>(1));
             cache = Some(c);
         }
-        let y_t = Tensor::cat(outs, 1);
+        let y_step_bsd = Tensor::cat(outs, 1);
 
         assert!(
-            max_abs_diff(y_s.clone(), y_d.clone()) < dtype_tol(1e-3),
+            max_abs_diff(y_single_bsd.clone(), y_double_bsd.clone()) < dtype_tol(1e-3),
             "{label}: single vs double output mismatch"
         );
         assert!(
-            max_abs_diff(y_s.clone(), y_t.clone()) < dtype_tol(1e-3),
+            max_abs_diff(y_single_bsd.clone(), y_step_bsd.clone()) < dtype_tol(1e-3),
             "{label}: single vs step output mismatch"
         );
 
-        let g_s = (y_s * Tensor::from_inner(head.clone())).sum().backward();
-        let g_d = (y_d * Tensor::from_inner(head.clone())).sum().backward();
-        let g_t = (y_t * Tensor::from_inner(head)).sum().backward();
+        let g_s = einsum!("bsd,bsd->", y_single_bsd, Tensor::from_inner(head_bsd.clone())).backward();
+        let g_d = einsum!("bsd,bsd->", y_double_bsd, Tensor::from_inner(head_bsd.clone())).backward();
+        let g_t = einsum!("bsd,bsd->", y_step_bsd, Tensor::from_inner(head_bsd)).backward();
 
         let dw_s = model.in_proj.weight.val().grad(&g_s).unwrap();
         let dw_d = model.in_proj.weight.val().grad(&g_d).unwrap();
@@ -2969,7 +2973,7 @@ fn rotation_sharing_parity_and_replicated_equivalence() {
             .with_rotation_sharing(sharing);
         let model = cfg.init(&device.clone().autodiff());
         let x = Tensor::<3>::random([batch, seq, d_model], Distribution::Normal(0.0, 1.0), &device);
-        let head = Tensor::<3>::random([batch, seq, d_model], Distribution::Normal(0.0, 1.0), &device);
+        let head_bsd = Tensor::<3>::random([batch, seq, d_model], Distribution::Normal(0.0, 1.0), &device);
 
         let single_opts = Mamba3ScanOptions::new(SsdPath::SerialRecalculated)
             .with_chunk_len(Some(4))
@@ -2980,8 +2984,8 @@ fn rotation_sharing_parity_and_replicated_equivalence() {
         let p_d = Param::from_tensor(Tensor::from_inner(x.clone()));
         let p_t = Param::from_tensor(Tensor::from_inner(x));
 
-        let (y_s, _) = model.forward(p_s.val(), None, single_opts, None);
-        let (y_d, _) = model.forward(p_d.val(), None, double_opts, None);
+        let (y_single_bsd, _) = model.forward(p_s.val(), None, single_opts, None);
+        let (y_double_bsd, _) = model.forward(p_d.val(), None, double_opts, None);
         let mut cache = None;
         let mut steps = Vec::with_capacity(seq);
         for t in 0..seq {
@@ -2990,20 +2994,20 @@ fn rotation_sharing_parity_and_replicated_equivalence() {
             steps.push(o.unsqueeze_dim::<3>(1));
             cache = Some(c);
         }
-        let y_t = Tensor::cat(steps, 1);
+        let y_step_bsd = Tensor::cat(steps, 1);
 
         assert!(
-            max_abs_diff(y_s.clone(), y_d.clone()) < dtype_tol(1e-3),
+            max_abs_diff(y_single_bsd.clone(), y_double_bsd.clone()) < dtype_tol(1e-3),
             "{label}: single vs double output mismatch"
         );
         assert!(
-            max_abs_diff(y_s.clone(), y_t.clone()) < dtype_tol(1e-3),
+            max_abs_diff(y_single_bsd.clone(), y_step_bsd.clone()) < dtype_tol(1e-3),
             "{label}: single vs step output mismatch"
         );
 
-        let g_s = (y_s * Tensor::from_inner(head.clone())).sum().backward();
-        let g_d = (y_d * Tensor::from_inner(head.clone())).sum().backward();
-        let g_t = (y_t * Tensor::from_inner(head)).sum().backward();
+        let g_s = einsum!("bsd,bsd->", y_single_bsd, Tensor::from_inner(head_bsd.clone())).backward();
+        let g_d = einsum!("bsd,bsd->", y_double_bsd, Tensor::from_inner(head_bsd.clone())).backward();
+        let g_t = einsum!("bsd,bsd->", y_step_bsd, Tensor::from_inner(head_bsd)).backward();
         let dw_s = model.in_proj.weight.val().grad(&g_s).unwrap();
         let dw_d = model.in_proj.weight.val().grad(&g_d).unwrap();
         let dw_t = model.in_proj.weight.val().grad(&g_t).unwrap();

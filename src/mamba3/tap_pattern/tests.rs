@@ -6,7 +6,7 @@ use crate::mamba3::rotation::RotationKind;
 use crate::mamba3::scan_options::Mamba3ScanOptions;
 use crate::ssd_path::SsdPath;
 use burn::prelude::*;
-use burn::tensor::Distribution;
+use burn::tensor::{Distribution, einsum};
 use burn_stack::utils::test_helpers::{dtype_tol, max_abs_diff, max_rel_diff};
 use burn_stack::utils::test_helpers::test_device;
 
@@ -208,10 +208,10 @@ fn none_grads_match_step() {
         let config = cfg_none(kind, 2);
         let model: Mamba3 = config.init(&device.clone().autodiff());
         let x = input(&config, 4);
-        let head = Tensor::random(x.dims(), Distribution::Normal(0.0, 1.0), &device);
+        let head_bsd = Tensor::random(x.dims(), Distribution::Normal(0.0, 1.0), &device);
 
-        let grads = |out: Tensor<3>| {
-            let loss = (out * Tensor::from_inner(head.clone())).sum();
+        let grads = |out_bsd: Tensor<3>| {
+            let loss = einsum!("bsd,bsd->", out_bsd, Tensor::from_inner(head_bsd.clone()));
             let grads = loss.backward();
             (
                 model
@@ -477,10 +477,10 @@ fn vertical_grads_match_step() {
         let config = cfg_vertical(kind, 2);
         let model: Mamba3 = config.init(&device.clone().autodiff());
         let x = input(&config, 4);
-        let head = Tensor::random(x.dims(), Distribution::Normal(0.0, 1.0), &device);
+        let head_bsd = Tensor::random(x.dims(), Distribution::Normal(0.0, 1.0), &device);
 
-        let grads = |out: Tensor<3>| {
-            let loss = (out * Tensor::from_inner(head.clone())).sum();
+        let grads = |out_bsd: Tensor<3>| {
+            let loss = einsum!("bsd,bsd->", out_bsd, Tensor::from_inner(head_bsd.clone()));
             let grads = loss.backward();
             (
                 model
@@ -721,10 +721,10 @@ fn lattice_grads_match_step() {
         let config = cfg_for(pattern, RotationKind::Complex2D, 2);
         let model: Mamba3 = config.init(&device.clone().autodiff());
         let x = input(&config, 4);
-        let head = Tensor::random(x.dims(), Distribution::Normal(0.0, 1.0), &device);
+        let head_bsd = Tensor::random(x.dims(), Distribution::Normal(0.0, 1.0), &device);
 
-        let grads = |out: Tensor<3>| {
-            let loss = (out * Tensor::from_inner(head.clone())).sum();
+        let grads = |out_bsd: Tensor<3>| {
+            let loss = einsum!("bsd,bsd->", out_bsd, Tensor::from_inner(head_bsd.clone()));
             let grads = loss.backward();
             (
                 model

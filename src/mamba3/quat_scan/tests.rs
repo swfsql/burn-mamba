@@ -9,7 +9,7 @@ use crate::mamba3::rotation::{quat_cumprod, quat_normalize};
 use burn_stack::utils::test_helpers::{dtype_tol, max_abs_diff};
 use burn::module::Param;
 use burn::prelude::*;
-use burn::tensor::Distribution;
+use burn::tensor::{Distribution, einsum};
 use burn_stack::utils::test_helpers::test_device;
 
 const VAL_TOL: f32 = 1e-4;
@@ -59,7 +59,7 @@ fn recalculated_matches_quat_cumprod_grads() {
         Distribution::Normal(0.0, 1.0),
         &device,
     );
-    let head = Tensor::<5>::random(
+    let head_bshj4 = Tensor::<5>::random(
         [batch, sequence, nheads, blocks, 4],
         Distribution::Normal(0.0, 1.0),
         &device,
@@ -74,12 +74,15 @@ fn recalculated_matches_quat_cumprod_grads() {
         let pi = Param::from_tensor(Tensor::from_inner(init_raw.clone()));
         let q = quat_normalize(pq.val());
         let init = quat_normalize(pi.val());
-        let (cum, final_carry) = if recalc {
+        let (cum_bshj4, final_carry) = if recalc {
             quat_cumprod_recalculated(q, Some(init))
         } else {
             quat_cumprod(q, Some(init))
         };
-        let loss = (cum * Tensor::from_inner(head.clone())).sum() + final_carry.sum();
+        // `j` is the quaternion block and `q` is the quaternion component (the
+        // `4` of the suffix).
+        let loss = einsum!("bshjq,bshjq->", cum_bshj4, Tensor::from_inner(head_bshj4.clone()))
+            + final_carry.sum();
         let grads = loss.backward();
         let d_q = pq.val().grad(&grads).expect("grad q");
         let d_init = pi.val().grad(&grads).expect("grad init");

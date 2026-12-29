@@ -4,7 +4,7 @@ use crate::mamba3::mamba3::{Mamba3, Mamba3Config};
 use crate::mamba3::rotation::RotationKind;
 use crate::mamba3::scan_options::Mamba3ScanOptions;
 use crate::ssd_path::SsdPath;
-use burn::tensor::Distribution;
+use burn::tensor::{Distribution, einsum};
 use burn_stack::utils::test_helpers::{dtype_tol, max_abs_diff};
 use burn_stack::utils::test_helpers::test_device;
 
@@ -284,7 +284,7 @@ fn forward_step_grad_parity(kind: RotationKind, micro_steps: usize) {
         Distribution::Normal(0.0, 1.0),
         &device,
     );
-    let head = Tensor::<3>::random(
+    let head_bsd = Tensor::<3>::random(
         [batch, tokens, config.d_model],
         Distribution::Normal(0.0, 1.0),
         &device,
@@ -294,8 +294,8 @@ fn forward_step_grad_parity(kind: RotationKind, micro_steps: usize) {
     let p_fwd = burn::module::Param::from_tensor(Tensor::from_inner(input.clone()));
     let p_step = burn::module::Param::from_tensor(Tensor::from_inner(input));
 
-    let (out_fwd, _) = model.forward(p_fwd.val(), None, Mamba3ScanOptions::new(SsdPath::Minimal), None);
-    let g_fwd = (out_fwd * Tensor::from_inner(head.clone())).sum().backward();
+    let (out_fwd_bsd, _) = model.forward(p_fwd.val(), None, Mamba3ScanOptions::new(SsdPath::Minimal), None);
+    let g_fwd = einsum!("bsd,bsd->", out_fwd_bsd, Tensor::from_inner(head_bsd.clone())).backward();
 
     let mut cache: Option<Mamba3Cache> = None;
     let mut outs = Vec::with_capacity(tokens);
@@ -304,9 +304,7 @@ fn forward_step_grad_parity(kind: RotationKind, micro_steps: usize) {
         outs.push(o.unsqueeze_dim::<3>(1));
         cache = Some(c);
     }
-    let g_step = (Tensor::cat(outs, 1) * Tensor::from_inner(head))
-        .sum()
-        .backward();
+    let g_step = einsum!("bsd,bsd->", Tensor::cat(outs, 1), Tensor::from_inner(head_bsd)).backward();
 
     let label = format!("{kind:?} u={micro_steps}");
     let d_in = max_abs_diff(
