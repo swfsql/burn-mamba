@@ -700,15 +700,9 @@ mod step {
                 let conv1d = self.conv1d.weight.val();
                 // [channels_out, channels_in / groups, kernel_size]
                 assert_eq!([d_inner, 1, conv_kernel], conv1d.dims());
-                let conv1d = conv1d.swap_dims(0, 1);
-                assert_eq!([1, d_inner, conv_kernel], conv1d.dims());
-                let conv1d = conv1d.expand([batch, d_inner, conv_kernel]);
-                assert_eq!([batch, d_inner, conv_kernel], conv1d.dims());
+                let conv1d_ik: Tensor<2> = conv1d.squeeze_dim(1);
 
-                let xs = cache.conv_bik.clone() * conv1d;
-                let xs = xs.sum_dim(2);
-                assert_eq!([batch, d_inner, 1], xs.dims());
-                let xs = xs.squeeze_dim(2);
+                let xs: Tensor<2> = einsum!("bik,ik->bi", cache.conv_bik.clone(), conv1d_ik);
                 assert_eq!([batch, d_inner], xs.dims());
 
                 // conv1d bias (absent when `has_conv_bias` is false)
@@ -760,102 +754,65 @@ mod step {
             // Compute ∆ A B C D, the state space parameters.
 
             // A is input-independent (see `Mamba1::ssm`).
-            let a = self.a_log.val().exp().neg();
-            assert_eq!([d_inner, state_rank], a.dims());
+            let a_ir = self.a_log.val().exp().neg();
+            assert_eq!([d_inner, state_rank], a_ir.dims());
 
             let x_dbl = self.x_proj.forward(u.clone());
             assert_eq!([batch, dt_rank + 2 * state_rank], x_dbl.dims());
 
             // ∆ (part 1/2), B and C are input-dependent.
-            let [delta, b, c] = split_into(x_dbl, [dt_rank, state_rank, state_rank], 1);
+            let [delta, b_br, c_br] = split_into(x_dbl, [dt_rank, state_rank, state_rank], 1);
             assert_eq!([batch, dt_rank], delta.dims()); // [batch, dt_rank]
-            assert_eq!([batch, state_rank], b.dims());
-            assert_eq!([batch, state_rank], c.dims());
+            assert_eq!([batch, state_rank], b_br.dims());
+            assert_eq!([batch, state_rank], c_br.dims());
 
             // ∆ (part 2/2)
-            let delta = self.dt_proj.forward(delta);
-            assert_eq!([batch, d_inner], delta.dims());
-            let delta = burn::tensor::activation::softplus(delta, 1.);
+            let delta_bi = self.dt_proj.forward(delta);
+            assert_eq!([batch, d_inner], delta_bi.dims());
+            let delta_bi = burn::tensor::activation::softplus(delta_bi, 1.);
 
-            Self::selective_scan_step(delta, a, b, c, self.d.val(), u, cache)
+            Self::selective_scan_step(delta_bi, a_ir, b_br, c_br, self.d.val(), u, cache)
         }
 
         /// One token of [`Mamba1::selective_scan`]: advances `cache.ssm_bir` by
         /// one token and reads it out.
         ///
         /// # Shapes
-        ///   - Input delta `[batch, d_inner]`
-        ///   - Input a `[d_inner, state_rank]`
-        ///   - Input b `[batch, state_rank]`
-        ///   - Input c `[batch, state_rank]`
-        ///   - Input d `[d_inner]`
-        ///   - Input u `[batch, d_inner]`
+        ///   - Input delta_bi `[batch, d_inner]`
+        ///   - Input a_ir `[d_inner, state_rank]`
+        ///   - Input b_br `[batch, state_rank]`
+        ///   - Input c_br `[batch, state_rank]`
+        ///   - Input d_i `[d_inner]`
+        ///   - Input u_bi `[batch, d_inner]`
         ///   - Output `[batch, d_inner]`
         pub fn selective_scan_step(
-            delta: Tensor<2>,
-            a: Tensor<2>,
-            b: Tensor<2>,
-            c: Tensor<2>,
-            d: Tensor<1>,
-            u: Tensor<2>,
+            delta_bi: Tensor<2>,
+            a_ir: Tensor<2>,
+            b_br: Tensor<2>,
+            c_br: Tensor<2>,
+            d_i: Tensor<1>,
+            u_bi: Tensor<2>,
             mut cache: Mamba1Cache,
         ) -> (Tensor<2>, Mamba1Cache) {
             let [batch, d_inner, state_rank] = cache.ssm_bir.dims();
             let outer_shape = [batch, d_inner, state_rank];
 
             // Discretize the continuous parameters (A, B) as in
-            // `Mamba1::selective_scan`: ZOH for A, Euler for B.
-            let (delta_a, delta_bu) = {
-                let delta = delta.unsqueeze_dim(2);
-                assert_eq!([batch, d_inner, 1], delta.dims());
-                let delta = delta.expand(outer_shape);
-                assert_eq!(outer_shape, delta.dims());
+            // `Mamba1::selective_scan`: ZOH for A, Euler for B, with the
+            // multiply order (Δ·B)·u.
+            let delta_a_bir: Tensor<3> = einsum!("bi,ir->bir", delta_bi.clone(), a_ir).exp();
+            assert_eq!(outer_shape, delta_a_bir.dims());
+            let delta_bu_bir: Tensor<3> = einsum!("bi,br,bi->bir", delta_bi, b_br, u_bi.clone());
+            assert_eq!(outer_shape, delta_bu_bir.dims());
 
-                let a = a.unsqueeze();
-                assert_eq!([1, d_inner, state_rank], a.dims());
-                let a = a.expand(outer_shape);
-                assert_eq!(outer_shape, a.dims());
-                let delta_a = (delta.clone() * a).exp();
-                assert_eq!(outer_shape, delta_a.dims());
+            cache.ssm_bir = (cache.ssm_bir.clone() * delta_a_bir) + delta_bu_bir;
 
-                let b = b.unsqueeze_dim(1);
-                assert_eq!([batch, 1, state_rank], b.dims());
-                let b = b.expand(outer_shape);
-                assert_eq!(outer_shape, b.dims());
-                let delta_b = delta * b;
-                assert_eq!(outer_shape, delta_b.dims());
+            let y_bi: Tensor<2> = einsum!("bir,br->bi", cache.ssm_bir.clone(), c_br);
+            let skip_bi: Tensor<2> = einsum!("i,bi->bi", d_i, u_bi);
+            let y_bi = y_bi + skip_bi;
+            assert_eq!([batch, d_inner], y_bi.dims());
 
-                let u = u.clone().unsqueeze_dim(2);
-                assert_eq!([batch, d_inner, 1], u.dims());
-                let u = u.expand(outer_shape);
-                assert_eq!(outer_shape, u.dims());
-                let delta_bu = delta_b * u;
-                assert_eq!(outer_shape, delta_bu.dims());
-
-                (delta_a, delta_bu)
-            };
-            assert_eq!(outer_shape, delta_a.dims());
-            assert_eq!(outer_shape, delta_bu.dims());
-
-            cache.ssm_bir = (cache.ssm_bir.clone() * delta_a) + delta_bu;
-
-            let c = c.unsqueeze_dim(2);
-            assert_eq!([batch, state_rank, 1], c.dims());
-
-            let y = cache.ssm_bir.clone().matmul(c);
-            assert_eq!([batch, d_inner, 1], y.dims());
-            let y = y.squeeze_dim(2);
-            assert_eq!([batch, d_inner], y.dims());
-
-            let d = d.unsqueeze();
-            assert_eq!([1, d_inner], d.dims());
-            let d = d.expand([batch, d_inner]);
-            assert_eq!([batch, d_inner], d.dims());
-
-            let y = y + (d * u);
-            assert_eq!([batch, d_inner], y.dims());
-
-            (y, cache)
+            (y_bi, cache)
         }
     }
 }
