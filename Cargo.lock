@@ -1058,11 +1058,12 @@ dependencies = [
 [[package]]
 name = "burn-stack"
 version = "0.54.0"
-source = "git+https://github.com/swfsql/burn-stack.git?rev=c7619eab7d2e5e21e823abd556e92d61cd6f42bf#c7619eab7d2e5e21e823abd556e92d61cd6f42bf"
+source = "git+https://github.com/swfsql/burn-stack.git?rev=e09fe2e78d9af6718ffad5ce1e4a7828c34f510a#e09fe2e78d9af6718ffad5ce1e4a7828c34f510a"
 dependencies = [
  "burn",
  "burn-cubecl",
  "burn-dataset",
+ "burn-einsum",
  "burn-flex",
  "burn-fusion",
  "dirs 7.0.0",
