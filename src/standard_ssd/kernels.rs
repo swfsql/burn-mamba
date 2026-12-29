@@ -333,7 +333,7 @@ pub(crate) fn k4_ssd_state_passing<B: Backend>(
     resets: Option<(F<B, 2>, F<B, 4>)>,
     seed_bnhpr: Option<F<B, 5>>,
 ) -> (F<B, 5>, F<B, 4>) {
-    let [_batch, nchunks, _nheads, _per_head_dim, _state_rank] = intra_chunk_state_bnhpr.dims();
+    let nchunks = intra_chunk_state_bnhpr.dims()[1];
     let resets = resets.map(|(keep_bn, origin_bhpr)| {
         let start_weight_bn = start_weight(&keep_bn);
         (keep_bn, start_weight_bn, origin_bhpr)
