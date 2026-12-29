@@ -491,14 +491,14 @@ impl Mamba1 {
             assert_eq!([batch, d_inner, sequence], xs_bis.dims());
 
             // restore original positioning as per before the layer 2
-            let xs: Tensor<3> = einsum!("bis->bsi", xs_bis);
-            assert_eq!([batch, sequence, d_inner], xs.dims());
+            let xs_bsi: Tensor<3> = einsum!("bis->bsi", xs_bis);
+            assert_eq!([batch, sequence, d_inner], xs_bsi.dims());
 
             // activation
-            let xs = Silu::new().with_bias(self.spec.activation_bias).forward(xs);
-            assert_eq!([batch, sequence, d_inner], xs.dims());
+            let xs_bsi = Silu::new().with_bias(self.spec.activation_bias).forward(xs_bsi);
+            assert_eq!([batch, sequence, d_inner], xs_bsi.dims());
 
-            xs
+            xs_bsi
         };
         assert_eq!([batch, sequence, d_inner], xs_bsi.dims());
 
@@ -523,18 +523,18 @@ impl Mamba1 {
     /// `ΔBu = 0`, so the state goes through that position unchanged.
     ///
     /// # Shapes
-    ///   - Input u `[batch, sequence, d_inner]`
-    ///   - Input init_ssm `[batch, d_inner, state_rank]`
+    ///   - Input u_bsi `[batch, sequence, d_inner]`
+    ///   - Input init_ssm_bir `[batch, d_inner, state_rank]`
     ///   - Input pad_bs `[batch, sequence]`
     ///   - Output `[batch, sequence, d_inner]`
     ///   - Output (final state) `[batch, d_inner, state_rank]`
     pub fn ssm(
         &self,
-        u: Tensor<3>,
-        init_ssm: Tensor<3>,
+        u_bsi: Tensor<3>,
+        init_ssm_bir: Tensor<3>,
         pad_bs: Option<&Tensor<2, Bool>>,
     ) -> (Tensor<3>, Tensor<3>) {
-        let [batch, sequence, d_inner] = u.dims();
+        let [batch, sequence, d_inner] = u_bsi.dims();
         self.check_a_log();
         self.check_dt_proj();
         let (state_rank, dt_rank) = (self.spec.state_rank, self.spec.dt_rank);
@@ -546,7 +546,7 @@ impl Mamba1 {
         let a_ir = self.a_log.val().exp().neg();
         assert_eq!([d_inner, state_rank], a_ir.dims());
 
-        let x_dbl = self.x_proj.forward(u.clone());
+        let x_dbl = self.x_proj.forward(u_bsi.clone());
         assert_eq!([batch, sequence, dt_rank + 2 * state_rank], x_dbl.dims());
 
         // ∆ (part 1/2), B and C are input-dependent.
@@ -566,9 +566,11 @@ impl Mamba1 {
         };
 
         let delta_sbi: Tensor<3> = einsum!("bsi->sbi", delta_bsi);
+        assert_eq!([sequence, batch, d_inner], delta_sbi.dims());
         let c_sbr: Tensor<3> = einsum!("bsr->sbr", c_bsr);
+        assert_eq!([sequence, batch, state_rank], c_sbr.dims());
 
-        Self::selective_scan(delta_sbi, a_ir, b_bsr, c_sbr, self.d.val(), u, init_ssm)
+        Self::selective_scan(delta_sbi, a_ir, b_bsr, c_sbr, self.d.val(), u_bsi, init_ssm_bir)
     }
 
     /// The sequential selective scan over the full sequence. See:
@@ -604,7 +606,8 @@ impl Mamba1 {
         //  - B uses a simplified Euler step instead of ZOH. The authors said: "A is
         //    the more important term and the performance doesn't change much with
         //    the simplification on B".
-        // The multiply order of B̄u is (Δ·B)·u.
+        // The operand order keeps the multiply order (Δ·B)·u of the step, so
+        // that the scan and the step round the same way.
         let delta_a_sbir: Tensor<4> = einsum!("sbi,ir->sbir", delta_sbi.clone(), a_ir).exp();
         assert_eq!(outer_shape, delta_a_sbir.dims());
         let delta_bu_sbir: Tensor<4> =
@@ -648,6 +651,7 @@ impl Mamba1 {
         assert_eq!([batch, sequence, d_inner], ys_bsi.dims());
 
         let skip_bsi: Tensor<3> = einsum!("i,bsi->bsi", d_i, u_bsi);
+        assert_eq!([batch, sequence, d_inner], skip_bsi.dims());
         let ys_bsi = ys_bsi + skip_bsi;
         assert_eq!([batch, sequence, d_inner], ys_bsi.dims());
 
@@ -701,28 +705,29 @@ mod step {
                 // [channels_out, channels_in / groups, kernel_size]
                 assert_eq!([d_inner, 1, conv_kernel], conv1d.dims());
                 let conv1d_ik: Tensor<2> = conv1d.squeeze_dim(1);
+                assert_eq!([d_inner, conv_kernel], conv1d_ik.dims());
 
-                let xs: Tensor<2> = einsum!("bik,ik->bi", cache.conv_bik.clone(), conv1d_ik);
-                assert_eq!([batch, d_inner], xs.dims());
+                let xs_bi: Tensor<2> = einsum!("bik,ik->bi", cache.conv_bik.clone(), conv1d_ik);
+                assert_eq!([batch, d_inner], xs_bi.dims());
 
                 // conv1d bias (absent when `has_conv_bias` is false)
-                let xs = match &self.conv1d.bias {
+                let xs_bi = match &self.conv1d.bias {
                     Some(conv1d_bias) => {
                         let conv1d_bias = conv1d_bias.val();
                         // [channels_out]
                         assert_eq!([d_inner], conv1d_bias.dims());
                         let conv1d_bias = conv1d_bias.unsqueeze();
                         assert_eq!([1, d_inner], conv1d_bias.dims());
-                        xs + conv1d_bias
+                        xs_bi + conv1d_bias
                     }
-                    None => xs,
+                    None => xs_bi,
                 };
 
                 // activation
-                let xs = Silu::new().with_bias(self.spec.activation_bias).forward(xs);
-                assert_eq!([batch, d_inner], xs.dims());
+                let xs_bi = Silu::new().with_bias(self.spec.activation_bias).forward(xs_bi);
+                assert_eq!([batch, d_inner], xs_bi.dims());
 
-                xs
+                xs_bi
             };
             assert_eq!([batch, d_inner], xs_bi.dims());
 
@@ -744,9 +749,9 @@ mod step {
         /// recurrence by one token via [`Self::selective_scan_step`].
         ///
         /// # Shapes
-        ///   - Input u `[batch, d_inner]`
+        ///   - Input u_bi `[batch, d_inner]`
         ///   - Output `[batch, d_inner]`
-        pub fn ssm_step(&self, u: Tensor<2>, cache: Mamba1Cache) -> (Tensor<2>, Mamba1Cache) {
+        pub fn ssm_step(&self, u_bi: Tensor<2>, cache: Mamba1Cache) -> (Tensor<2>, Mamba1Cache) {
             let [batch, d_inner, state_rank] = cache.ssm_bir.dims();
             self.check_dt_proj();
             let dt_rank = self.spec.dt_rank;
@@ -757,7 +762,7 @@ mod step {
             let a_ir = self.a_log.val().exp().neg();
             assert_eq!([d_inner, state_rank], a_ir.dims());
 
-            let x_dbl = self.x_proj.forward(u.clone());
+            let x_dbl = self.x_proj.forward(u_bi.clone());
             assert_eq!([batch, dt_rank + 2 * state_rank], x_dbl.dims());
 
             // ∆ (part 1/2), B and C are input-dependent.
@@ -771,7 +776,7 @@ mod step {
             assert_eq!([batch, d_inner], delta_bi.dims());
             let delta_bi = burn::tensor::activation::softplus(delta_bi, 1.);
 
-            Self::selective_scan_step(delta_bi, a_ir, b_br, c_br, self.d.val(), u, cache)
+            Self::selective_scan_step(delta_bi, a_ir, b_br, c_br, self.d.val(), u_bi, cache)
         }
 
         /// One token of [`Mamba1::selective_scan`]: advances `cache.ssm_bir` by
@@ -799,7 +804,7 @@ mod step {
 
             // Discretize the continuous parameters (A, B) as in
             // `Mamba1::selective_scan`: ZOH for A, Euler for B, with the
-            // multiply order (Δ·B)·u.
+            // multiply order (Δ·B)·u of the scan.
             let delta_a_bir: Tensor<3> = einsum!("bi,ir->bir", delta_bi.clone(), a_ir).exp();
             assert_eq!(outer_shape, delta_a_bir.dims());
             let delta_bu_bir: Tensor<3> = einsum!("bi,br,bi->bir", delta_bi, b_br, u_bi.clone());
@@ -808,7 +813,9 @@ mod step {
             cache.ssm_bir = (cache.ssm_bir.clone() * delta_a_bir) + delta_bu_bir;
 
             let y_bi: Tensor<2> = einsum!("bir,br->bi", cache.ssm_bir.clone(), c_br);
+            assert_eq!([batch, d_inner], y_bi.dims());
             let skip_bi: Tensor<2> = einsum!("i,bi->bi", d_i, u_bi);
+            assert_eq!([batch, d_inner], skip_bi.dims());
             let y_bi = y_bi + skip_bi;
             assert_eq!([batch, d_inner], y_bi.dims());
 
