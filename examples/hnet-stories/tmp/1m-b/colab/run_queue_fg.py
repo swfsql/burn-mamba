@@ -227,6 +227,30 @@ def restore_corpus(lines):
         say(f"corpus: parquet {os.path.getsize(pq) // (1024 * 1024)} MB")
 
 
+def restore_sources(job):
+    """Extract the source runs that qpush.py left out of the payload
+    (`drive_sources`: run -> Drive archive of the batch that made it) into
+    WS/runs. One download per archive. The runs exist before the queue
+    starts, so they are not packed as new runs."""
+    by_archive = {}
+    for run_name, archive in (job.get("drive_sources") or {}).items():
+        by_archive.setdefault(archive, []).append(run_name)
+    for archive, names in by_archive.items():
+        local = "/content/src-" + os.path.basename(archive)
+        dcall(f"get {archive}", _drive.get, archive, local)
+        if not os.path.exists(local):
+            raise SystemExit(f"source runs {names}: could not get {archive} from Drive")
+        with tarfile.open(local) as tar:
+            members = [m for m in tar.getmembers()
+                       if any(m.name == f"runs/{n}" or m.name.startswith(f"runs/{n}/") for n in names)]
+            tar.extractall(WS, members=members, filter="data")
+        os.remove(local)
+        for n in names:
+            if not os.path.isdir(os.path.join(WS, "runs", n)):
+                raise SystemExit(f"source run {n} is not in {archive}")
+            say(f"source: runs/{n} from Drive ({archive})")
+
+
 def save_corpus():
     """Put the text caches and the parquet that the Drive cache does not hold
     yet into it."""
@@ -339,6 +363,7 @@ def run(job):
     lines = [line for line in open(os.path.join(WS, "queue.txt")).read().splitlines() if line.strip()]
     restore_corpus(lines)
     os.makedirs(os.path.join(WS, "runs"), exist_ok=True)
+    restore_sources(job)
     runs_before = set(os.listdir(os.path.join(WS, "runs")))
     cfg_before = set(os.listdir(os.path.join(WS, "cfg")))
     host_txt = host()

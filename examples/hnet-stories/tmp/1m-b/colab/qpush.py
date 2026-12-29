@@ -137,6 +137,21 @@ def marker(lines, key):
     return values[-1] if values else None
 
 
+def drive_sources(srcs):
+    """{run: Drive archive} for each source run that a pulled batch made:
+    colab/out/<batch>/runs/<run> with the manifest of that batch. The latest
+    such batch wins."""
+    import glob
+
+    found = {}
+    for s in srcs:
+        for d in sorted(glob.glob(os.path.join(HERE, "out", "*", "runs", s))):
+            manifest = os.path.join(os.path.dirname(os.path.dirname(d)), "manifest.json")
+            if os.path.exists(manifest):
+                found[s] = json.load(open(manifest))["archive"]
+    return found
+
+
 def drive_here():
     """Stop unless Drive works from this host (a token refresh and the app
     root)."""
@@ -211,6 +226,11 @@ def main():
             sys.exit(f"missing source run: runs/{s}")
     if use_drive:
         drive_here()
+    # A source run that a pulled Drive batch holds stays out of the payload:
+    # the VM extracts it from that batch archive (fast inside Google), so a
+    # 100 MB checkpoint does not go up in 4 MB parts.
+    drive_srcs = drive_sources(srcs) if use_drive else {}
+    packed = [s for s in srcs if s not in drive_srcs]
     tag = next(line[5:].strip() for line in open(os.path.join(WS, "bin", "hn-cuda.txt")) if line.startswith("tag: "))
     batch = f"{time.strftime('%Y%m%d-%H%M%S')}-{session}"
     stage = f"/tmp/colab-push-{batch}"
@@ -224,15 +244,16 @@ def main():
             if name.endswith((".sh", ".py")):
                 tar.add(os.path.join(WS, name), arcname=name)
         tar.add(os.path.join(WS, "cfg"), arcname="cfg")
-        for s in srcs:
+        for s in packed:
             tar.add(os.path.join(WS, "runs", s), arcname=f"runs/{s}")
         tar.add(os.path.join(stage, "queue.txt"), arcname="queue.txt")
-    say(f"batch {batch}, tag {tag}, light payload {os.path.getsize(light) // 1024} KB, sources: {srcs or 'none'}")
+    say(f"batch {batch}, tag {tag}, light payload {os.path.getsize(light) // 1024} KB, sources: {srcs or 'none'}"
+        + (f" (from Drive: {', '.join(sorted(drive_srcs))})" if drive_srcs else ""))
     upload_parts(session, light, f"/content/qpay-{batch}-light")
     if use_drive:
         upload_drive_client(session)
 
-    job = {"batch": batch, "tag": tag, "phase": "probe", "drive": use_drive}
+    job = {"batch": batch, "tag": tag, "phase": "probe", "drive": use_drive, "drive_sources": drive_srcs}
     probe, rc = exec_job(session, stage, job, stream=True)
     need = marker(probe, "NEED_BIN")
     if rc != 0 or need is None:

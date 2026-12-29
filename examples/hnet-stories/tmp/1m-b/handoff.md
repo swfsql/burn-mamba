@@ -4,6 +4,16 @@ Read `ORIENTATION.md` (goals, constraints, tooling) and `notes.md` (full experim
 
 ---
 
+## 0. Season 3 state (2026-12-28, in progress; details in `notes.md` "Season 3")
+
+- **Goal now:** Fig 11. A model must first split a new word at its first mention and keep common words whole (`wclass.py`: Cartesia 9% common words cut, selectivity 25×, new-word cuts 2.33 → 0 over 5 mentions). Then the cuts must fall over the mentions.
+- **Limits (user, 2026-12-28):** up to 10–20M params, no VRAM test, every run on Colab T4, each Colab run ≤ 30 min (extend good arms in pieces), sub-agents allowed.
+- **Done:** `-h` (the champion recipe on the new binary, +0.032 behind the champion: cause open), `att-mirror`, `att-cartesia` (best loss 0.8788 @3230, eager, no Fig 11), 9 runs at 12.5M (routers, weak `α`, 3× batch, the synthetic mix). No run shows Fig 11. The best word-level shape: `r2-dmlp-weak` (selectivity 3.7×, new-word cuts 3.00 → 2.60 at 287 steps).
+- **Running when this was written** (`tmp/season3/chain.log`, one T4 session each, ~27 min): `r2-dmlp-weak-e1` → `c20-mlp` (18.9M, the Cartesia proportions: 4+4 Mamba Stage 0, attention + 4+4 Mamba Stage 1, Main with 4 attention layers, `N=4/2`, `MlpPredictor`) → `r2-dmlp-weak-e2` → `c20-mlp-e1`. Each batch lands in `runs/` through `colab/qpull.py` at the end of its push. Process each with `summ.py <run>-d`, `bclass.py`, `wclass.py` and `pgrade.py` on `runs/<run>-d/cprobe.txt`.
+- **Next:** extend the arm whose selectivity rises and whose new-word cuts fall. Open causes to test: Main strength against the outer stages (Cartesia's Main is a 40-layer Transformer, so Main can model unfamiliar strings better than the outer stages and the router spends Main tokens inside new words), attention in the outer decoders for copying, the training horizon, and the `-h` regression of the new binary.
+
+---
+
 ## 1. Where Season 2 Ended (Committed & Verified)
 
 - **Code state**:
@@ -13,12 +23,16 @@ Read `ORIENTATION.md` (goals, constraints, tooling) and `notes.md` (full experim
   - Exposed via `cargo run --example hnet-stories -- --stages 1`.
   - 2-seed mean valid bpc (whole valid 256 cased stories, `primary + case`): `0.8605` (3230) → `0.8009` (5630) → `0.7441` (9600) → **`0.7169`** (14,400).
   - Beats flat Mamba-3 `h16-V7u` (`0.7197`) by **`-0.0028`** and matches old LH-Net `R-N125` (`0.7169`) at **`-387 MB` less VRAM**.
-- **Goal (2) — 2-Stage Eager Leader (`s2-n32-a003-mlp-s1enc2-dec2`, 2 stages, 984,479 params, 2333 MB peak)**:
+- **Goal (2) — 2-Stage Eager-Shape Leader, failing the context-based goal (`s2-n32-a003-mlp-s1enc2-dec2`, 2 stages, 984,479 params, 2333 MB peak)**:
   - Now the default of `cargo run --example hnet-stories`.
   - Valid bpc (seed 0): `0.9232` (3230) → `0.8441` (5630) → **`0.7792`** (9600, ~73.2M chars / ~16M BPE-eq tokens, 34.8% of 1 epoch) — `+0.035` behind the 1-stage leader, `+0.017` behind the best-loss 2-stage `s2-heavy-s0-v3` (`0.7620` @9600 / `0.7320` @14.4k).
   - Post-season probes at 9600: `--long-stories` `0..1024 = 0.8955`, `1024..2048 = 0.9080`, `2048.. = 0.8868` per char (`-0.0347 ± 0.0188` per-story tail vs. start); `--context-use -n 2048` far gain `+0.1646 ± 0.0020`, **name re-mention `letters` gain `+0.8760 ± 0.0129`** (`+1.4168 ± 0.0178` vs. swapped story, matching/exceeding the 14.4k 1-stage leader's `+0.8565`).
   - **Fig 9 (early Stage-1 collapse & recovery)**: reproduced (short 10–40 step window across `α₀=0.03` arms and `m15`, sitting inside the 128-step LR warmup).
-  - **Eager `word␣│` boundaries**: **reproduced** — `97.1%` Stage-1 eager, `0.2%` lookahead, `0.7%` mid-word at 9600 (holding flat from 3230). Verified not to be a blind whitespace regex: on 82-char length-matched English vs. gibberish (16 words, 15 spaces), Stage 1 cuts `10/15` spaces on English (merging phrases like `The little │`, `a sweet song │`) vs. `15/15` on gibberish, and `21.7%` of all Stage-1 chunks across the 13 standard probes are multi-word phrases; it also segments the OOD H-Net paper abstract with 0 mid-word Stage-1 cuts and splits contractions (`Don'│t `, `I'│ll `).
+  - **Eager `word␣│` boundaries: the shape is there, the behavior fails.** `97.1%` Stage-1 eager, `0.2%` lookahead, `0.7%` mid-word at 9600 (holding flat from 3230). Stage 1 chooses which spaces to keep: on 82-char length-matched English vs. gibberish (16 words, 15 spaces), it cuts `10/15` spaces on English (merging phrases like `The little │`, `a sweet song │`) vs. `15/15` on gibberish, and `21.7%` of all Stage-1 chunks across the 13 standard probes are multi-word phrases. It also segments the OOD H-Net paper abstract with 0 mid-word Stage-1 cuts and splits contractions (`Don'│t `, `I'│ll `). **But the cuts are whitespace-based, not context-based, so this is a failing model for the Cartesia behavior:**
+    - Cartesia's H-Net splits a new word into several chunks at its first mention, as a tokenizer splits an unknown string (`borv│ex┆ila`), and merges it over the next mentions (Fig 11, "New concepts"). The champion keeps a new word whole from its first mention: lowercase `borvexila` has 0 cuts inside it at all 5 mentions, at both stages.
+    - The router probabilities inside a name do not move over the mentions (Borvexila interior mean `p0` `0.235–0.256` at 9600, no trend; `pgrade.py`).
+    - On text with no spaces (`Onceuponatime...`), Stage 1 makes 0 cuts (§3, item 1).
+    - So the champion learned which spaces to keep. Fig 11 cannot appear in it, because no first mention is split.
   - **Fig 11 (in-context merging of repeated novel names / phrases)**: **not reproduced** on any pure-Mamba-3 run (1 or 2 stages, up to 14.4k steps, including a repeated 3-word entity `New Borvexila Bay` staying 3 Stage-1 chunks ×5, and on the `17.8M`-param Colab diagnostic `m15-s2-n42-a003-mlp`, which reached `0.7886` @3230 with zero in-context merging).
 
 ---
@@ -29,7 +43,7 @@ Before designing Season 3 experiments, do not re-test hypotheses already settled
 
 - **Naive scaling of an `N=4/2` pure-Mamba-3 layout**: `m15-s2-n42-a003-mlp` (`17.8M` params, `enc=4/3 dec=4/3`, 512d Main + SwiGLU, `N=4/2`, `α=0.03/0.01`, 3,230 steps) showed zero Fig-11 merging and drifted into lookahead cuts (`25.5%` S1 / `37.7%` S0). *(Caveat: `m15` ran before `n32-s1enc2-dec2` was discovered and only for 3,230 steps — testing the `n32-s1enc2-dec2` eager shape at ~15–20M and longer horizons remains open in Track C.)*
 - **Not just training horizon at `< 1M`**: `asymdec` to `14,400` steps and `n32-s1enc2-dec2` to `9,600` steps showed flat per-mention splits with no emerging downward trend.
-- **Not just `Start` vs. `End` or proxy supervision**: `End` + pure end-to-end training decisively beat `Start` and CAB/surprisal proxy losses, while `MlpPredictor` + 2-layer `Encoder₁` (`enc=1/2`) cleanly solved eager boundaries without any auxiliary loss.
+- **Not just `Start` vs. `End` or proxy supervision**: `End` + pure end-to-end training decisively beat `Start` and CAB/surprisal proxy losses, while `MlpPredictor` + 2-layer `Encoder₁` (`enc=1/2`) gave the eager boundary shape without any auxiliary loss. It did not give context-based boundaries (§1): its cuts follow the spaces.
 - **Not `Encoder₀` depth alone**: adding a 2nd real layer to `Encoder₀` (`s0enc2`, `enc2dec2`) improved loss (`0.8998` @3230 on `n32-enc2dec2`) but did not trigger eager cuts or Fig-11 merging.
 
 ---
@@ -62,8 +76,8 @@ Post-season stress testing and sampling exposed six failure modes that the statu
 ## 4. Recommended Next Experiments (Season 3 / `hybrid` Branch)
 
 ### Track A — Cracking Fig-11 In-Context Tokenization (Highest Priority)
-1. **Fix probe saturation at `N=3/2` first**:
-   - Because `n32-s1enc2-dec2` produces `97.1%` word-level Stage-1 cuts, single-word novel names (`Borvexila`, `Mipralune`, `Krixel`, `Bartholomew`) are *already* 1 Stage-1 chunk on mention #1 (`s1_splits = 0`).
+1. **Get a router that splits a new word at its first mention**:
+   - Because `n32-s1enc2-dec2` cuts by whitespace, single-word novel names (`Borvexila`, `Mipralune`, `Krixel`, `Bartholomew`) are *already* 1 Stage-1 chunk on mention #1 (`s1_splits = 0`). This is not a probe problem: it is the failure of §1. A Cartesia-like model splits the first mention.
    - Add multi-word repeated entities / compound phrases guaranteed to span `≥ 3` Stage-1 chunks on first mention to `--chunk-probe`, and track both Stage-0 sub-word splits (`B┆orvexila`) and Stage-1 phrase chunks across mentions.
 2. **Attention / SWA layer in `Encoder₁` (and/or `Encoder₀`) once `hybrid` lands**:
    - `Router₁` reads *only* `Encoder₁`; recognizing that a novel string appeared 100+ chars earlier and suppressing internal cuts is an exact-match induction-head lookup (classic weakness of pure fixed-state SSMs, and why Cartesia's 2-stage model includes sliding-window attention in Stage 1).

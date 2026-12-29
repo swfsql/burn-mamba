@@ -12,13 +12,17 @@
 # SMOKE_MOVE_WEIGHTS=<dir>: after the run, move model.bpk and optim.bpk out
 # of the run directory into <dir>/<cfg>-smoke/ (not deleted), so a remote
 # output archive stays small (a ~15M model saves ~150 MB at the end).
+# SMOKE_SUFFIX=<s>: the run directory is runs/<cfg>-<s> (default `smoke`),
+# so two smokes of one cfg (for example a `--bucket-probe` VRAM smoke and a
+# normal smoke) do not collide.
 set -uo pipefail
 cd "$(dirname "$0")"
 source ./args.sh
 cfg=$1 steps=$2; shift 2
 split_args -- "${@:2}"
 [ "${1-}" = "--" ] || [ $# -eq 0 ] || { echo "usage: smoke.sh <cfg> <steps> [-- <example args>]"; exit 2; }
-dir=runs/$cfg-smoke
+name=$cfg-${SMOKE_SUFFIX:-smoke}
+dir=runs/$name
 [ -e "$dir" ] && { echo "exists: $dir (skipped)"; exit 1; }
 mkdir -p "$dir"
 stamp "$dir"
@@ -30,11 +34,11 @@ bin/hn-cuda --training -a "$dir" -c "cfg/$cfg/training_config.json" -m "cfg/$cfg
 rc=$?
 echo "=== DONE smoke $cfg rc=$rc $(date -Is)"
 if [ -n "${SMOKE_MOVE_WEIGHTS-}" ]; then
-  mkdir -p "$SMOKE_MOVE_WEIGHTS/$cfg-smoke"
+  mkdir -p "$SMOKE_MOVE_WEIGHTS/$name"
   for f in model.bpk optim.bpk; do
-    [ -e "$dir/$f" ] && mv "$dir/$f" "$SMOKE_MOVE_WEIGHTS/$cfg-smoke/"
+    [ -e "$dir/$f" ] && mv "$dir/$f" "$SMOKE_MOVE_WEIGHTS/$name/"
   done
-  echo "    weights moved to $SMOKE_MOVE_WEIGHTS/$cfg-smoke/"
+  echo "    weights moved to $SMOKE_MOVE_WEIGHTS/$name/"
 fi
 grep -m1 'Number of parameters' "$dir/stdout.log" || true
 peak=$(grep -o 'peak [0-9.]*' "$dir/stdout.log" | awk '$2 > m { m = $2 } END { print m + 0 }')

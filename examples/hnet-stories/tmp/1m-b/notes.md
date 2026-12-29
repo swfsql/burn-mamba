@@ -701,15 +701,15 @@ Valid bits per character (whole valid 256, `primary + case`):
 | 2 stages `v3` (`N=2/2`, `DeltaMlp`) | 996,683 | 0.8979 | 0.8267 | 0.7620 | **0.7320** | Fig 9, S1 eager 61–65% |
 | 2 stages `asymdec` (`N=4/2`, `MlpPredictor`) | 980,831 | 0.9371 | 0.8640 | 0.7987 | 0.7664 | Fig 9, S1 pre-space 71% |
 | 2 stages `n32-enc2dec2` (`N=3/2`) | 993,247 | 0.8998 | 0.8353 | **0.7743** | – | Fig 9, mid-word cuts |
-| **2 stages `n32-s1enc2-dec2`** (`N=3/2`, the default) | 984,479 | 0.9232 | 0.8441 | 0.7792 | – | Fig 9, **S1 eager 97.1%**, lookahead 0.2% |
+| **2 stages `n32-s1enc2-dec2`** (`N=3/2`, the default) | 984,479 | 0.9232 | 0.8441 | 0.7792 | – | Fig 9, S1 eager 97.1%, lookahead 0.2%, by a whitespace rule (a new word stays whole at mention 1: fails) |
 | m15 diagnostic (`N=4/2`, 17.8M, not `< 1M`) | 17.8M | 0.7886 | – | – | – | Fig 9, lookahead cuts |
 
 - **Goal (1), loss: met by 1 stage only, by a small margin.** The 1-stage H-Net ties the old LH-Net (0.7169) and beats flat by 0.0028 at 14.4k. No 2-stage H-Net beats flat at any milestone. The best one (`v3`) is +0.012 behind flat at 14.4k, and every `MlpPredictor` 2-stage is +0.03 or more behind at 9600. With this recipe, the `< 1M` pure-Mamba-3 ceiling sits at ~0.717 bits at 14.4k. A second stage costs ≥ 0.012 bits, and its eager word cuts cost ~0.035 more (at 9600: `n32-s1enc2-dec2` 0.7792 against the 1-stage 0.7444).
-- **Goal (2), Cartesia behaviors: two of three.**
+- **Goal (2), Cartesia behaviors: one of three.**
   - Fig 9 (early Stage-1 collapse and recovery): met in almost every `α₀=0.03` arm and at 17.8M. The `< 1M` windows are short (10–40 steps), not the long collapse of the blog plot.
-  - Eager `word␣│` cuts: met. `n32-s1enc2-dec2` holds 96–97% from 3230 to 9600 at 6×. `s1enc2-me1` gets 88% / 82% (Stage 1 / Stage 0) at 8×, at a large loss cost.
+  - Eager `word␣│` cuts: the shape is met, the behavior is not. `n32-s1enc2-dec2` holds 96–97% eager Stage-1 cuts from 3230 to 9600 at 6×. `s1enc2-me1` gets 88% / 82% (Stage 1 / Stage 0) at 8×, at a large loss cost. But the cuts follow the spaces, not the context. Cartesia's H-Net splits a new word at its first mention (`borv│ex┆ila`) and merges it later. `n32-s1enc2-dec2` keeps a new word whole from its first mention (lowercase `borvexila`: 0 cuts at all 5 mentions, both stages), its router probabilities inside a name do not change over the mentions, and it makes 0 Stage-1 cuts on text with no spaces. So it is a failing model for the context-based behavior.
   - Fig 11 (in-context merging of a repeated new name): **not met** by any run, 1 or 2 stages, up to 14.4k, nor by m15. Earlier notes report `v3` hints (`Krixel 1→0`, `Mipralune 3→2→1`). No later probe repeats a clear trend. The reprobe of `v3` with `bclass.py` found 61–65% eager Stage-1 cuts, not the 100% of the earlier note (that note counted another measure).
-- **Verdict.** Under `< 1M` and pure Mamba-3, an H-Net can learn Cartesia-style word tokens and the Fig-9 dynamics. It pays in loss for them, and it does not learn in-context merging. A 1-stage H-Net at 1.25× is the loss choice. A 2-stage H-Net at 6× is the tokenization choice.
+- **Verdict.** Under `< 1M` and pure Mamba-3, an H-Net learns the Fig-9 dynamics and cuts at word ends. It pays in loss for the cuts. Its cuts are a whitespace rule, not Cartesia's context-based chunking: it never splits a new word at its first mention, so it cannot learn in-context merging. A 1-stage H-Net at 1.25× is the loss choice. No 2-stage arm of the season passes the tokenization goal.
 
 ### 2. Transferable lessons (for sibling projects, also sequence, music and MIDI)
 
@@ -736,7 +736,7 @@ Valid bits per character (whole valid 256, `primary + case`):
   3. Keep `n32-s1enc2-dec2` as the control arm, and reuse the batch format: a 150-step smoke, 3230-step screens, then a ladder of the winners.
 - **Without new code:**
   - The `n32-s1enc2-dec2` ladder to 14.4k (`extend.sh` from the 8000-step trunk, `4000 2400`) and a second seed. At the 9600 → 14400 gain of `v3` and `asymdec` (~0.03), it would land at ~0.748 (an estimate).
-  - Probe texts with longer new names (3+ Stage-1 chunks at the first mention), so that a Fig-11 trend has room to show at `N=3/2`.
+  - Probe texts with longer new names (3+ Stage-1 chunks at the first mention), so that a Fig-11 trend has room to show at `N=3/2`. A probe alone does not fix the failure: the router must split a new word at its first mention, as Cartesia's H-Net does.
   - A 15M H-Net with the `n32-s1enc2-dec2` shape (`N=3/2`, a deep `Encoder₁`, a shallow `Decoder₀`), to separate capacity from shape in the m15 lookahead result.
 - **Other modalities (music, MIDI event streams):**
   - Pick `Nˢ` from the units of the domain: events per onset group for Stage 0, onset groups per beat or bar for Stage 1. Check the cuts against the time-shift tokens, as `bclass.py` checks them against spaces.
@@ -788,3 +788,64 @@ If you are picking up this research once **`origin/hybrid`** (SWA / attention) l
    - Always pack balanced 2-GPU Kaggle queues (`kqueue.txt`) so neither T4 sits idle (~2.2 h for 4 screens, ~2.85 h for dual `9600` ladders, ~4.7 h for `14,400` + 4 screens).
    - Keep the 150-step local VRAM + `chunks@` smoke gate before every cloud push — it caught every VRAM, Fig-9, and LR-multiplier issue cheaply.
    - Screen at `3,230` steps first: every ranking established at `3,230` in this season held cleanly at `5,630` and `9,600`.
+
+## Season 3 (2026-12-28): hybrid H-Net (Mamba-3 + causal softmax attention) on Colab T4 (Claude Opus 5.5)
+
+All runs: binary `v0.101.0-79042b769` (burn-mamba `79042b769`, burn-stack `c7619ea`), Colab T4 (1.32 CU/h, one GPU session at a time), Drive mode (`colab/qpush.py`). The scratch log with every number is `tmp/season3/results.md`.
+
+### 1. The champion recipe on the new binary (`-h`) and the 1.3M attention screens (2630 + 600)
+
+| run | params | valid@2630 | valid@3230 | S1 eager | peak | ms/step (T4) |
+|---|---:|---:|---:|---:|---:|---:|
+| champion (`v0.94.0`, Kaggle T4) | 984,479 | 1.0589 | 0.9232 | 96.8% | 2333 MB | 1237 |
+| `-h` (same config, new format and binary) | 984,479 | 1.0967 | **0.9551** | 92.3% | 2333 MB | 1520 |
+| `att-mirror` (attention last in each encoder, first in each decoder, one in Main) | 1,316,659 | 1.0616 | 0.9291 | **2.7%** | 5579 MB | ~2000 |
+| **`att-cartesia`** (attention first in each encoder, last in each decoder, one in Main) | 1,316,659 | 0.9937 | **0.8788** | 94.3% | 6143 MB | ~1930 |
+
+- **`-h` is +0.032 behind the champion at 3230** with the same seed and the same data order (step-1 loss 5.884 against 5.883, and `-h` was ahead at step 150). A code or format change between `c083c350` and `79042b769` costs it. The cause is open (a candidate: the rotation mapping of ticket 05). Compare the attention arms with `-h`: `att-cartesia` −0.076, `att-mirror` −0.026.
+- The attention arms need more than 3.6 GiB (global attention in Stage 0 is quadratic in length). The ceiling was relaxed for this A/B.
+- `att-mirror` routers read the attention output directly, and the chunking inverts: frequent words are cut into 1–2 char pieces and new spans stay whole (`New Borvexila Bay.` is one Stage-0 chunk at its first mention).
+- `att-cartesia` keeps the eager cuts. It makes a multi-word entity one Stage-1 chunk from its first mention (`New Borvexila Bay`: Stage-1 splits `[0,1,0,0,0,0]`, the champion has 2 on each mention). This is a static phrase chunk, not in-context merging: later mentions do not split less.
+- No arm shows Fig 11. The Mamba controls (`ctl-mirror`, `ctl-cartesia`, 1,317,571 params) did not run, by decision: no control while Fig 11 is missing.
+
+### 2. The champion is a failing model for the Cartesia behavior
+
+Cartesia's H-Net splits a new word into several chunks at its first mention (`borv│ex┆ila`) and merges it over the next mentions. The champion and `-h` keep a new word whole from its first mention, their router probabilities inside a name do not change over the mentions (`pgrade.py`), and Stage 1 makes 0 cuts on text with no spaces. So their eager cuts are a whitespace rule. ORIENTATION §1, the handoff, the closing remarks above and the example README now say so.
+
+`wclass.py` (new) is the word-level test, calibrated on Cartesia's `New words` block. Cartesia: 9% of common words have a cut inside, new words have 2.33 → 1.33 → 0.67 → 0 → 0 cuts inside over 5 mentions, selectivity (new word at mention 1 / common word) 25×. Cartesia also cuts after the first letter of some later mentions (`b│orvexila`) and of a few common words, so a lookahead share (`bclass.py`) alone is not a failure sign.
+
+### 3. Larger models (relaxed to ≤ 20M params), 20-min Colab runs
+
+Cartesia's Fig-9 data (`papers/hnet/cartesia/data/train-dynamics.json`): 9.33M bytes per step (~1250× our 7450-char step). Stage 1 collapses at steps 48–93, Stage 0 nearly collapses at steps 259–509 (33–36 bytes per chunk), both recover at ~1000, the eager word chunks are there at ~2300, and stems split off later (`model┆s`). The compression floats far from its final value for ~1000 steps.
+
+The c10 shape (~12.5M): S0 d=128 2+2 Mamba, no attention; S1 d=192 2+2 Mamba with attention first in the encoder and last in the decoder; Main d=384 4 Mamba+SwiGLU + 2 attention; `N=3/2`, `α=0.03/0.03`, LR 1.5e-3. 16 min trunk + 4 min decay.
+
+| run | steps | valid | common words cut | new-word cuts, mention 1 → 6 | selectivity |
+|---|---:|---:|---:|---|---:|
+| Cartesia H-Net | – | – | 9% | 2.33 → 0 | 25× |
+| `-h` (3230) | 3230 | 0.9551 | 17% | 0 → 0 (never split) | 0× |
+| `att-cartesia` (3230) | 3230 | 0.8788 | 22% | 1.14 flat | 4.4× |
+| `c10-mlp` | 677 | 1.2727 | 85% | 4.57 → 4.40 | 3.1× |
+| `c10-cos` | 622 | 1.2344 | 92% | 3.14 → 3.60 | 2.1× |
+| `c10-dmlp` | 540 | 1.1963 | 71% | 2.00 → 1.80 | 2.3× |
+| `r2-dmlp-weak` (`α=0.003`, 3× batch) | 287 | 1.2830 | 55% | 3.00 → 2.60 | 3.7× |
+| `r2-cos-weak` (`α=0.003`, 3× batch) | 327 | 1.3183 | 93% | 2.00 flat | 1.8× |
+| `r2-dmlp-synth` (synthetic mix, 3× batch) | 248 | 1.3359 | 93% | 3.57 flat | 2.2× |
+| `c10-dmlp-syn` (synthetic mix) | 561 | 1.2343 | 91% | 2.29 flat | 1.5× |
+| `c10-dmlp-e1` (extension) | 969 | 1.0446 | 66% | 1.86 → 1.60 | 2.3× |
+| `c10-dmlp-syn-e1` (extension) | 983 | 1.0901 | 92% | 2.43 flat | 1.6× |
+
+- A 3× batch costs 2.3× per step on the T4 (0.44 → 0.24 steps/s at 12.5M), so it gives only 1.6× the characters per minute and less than half the steps.
+- A weak ratio weight (`α=0.003`) does not give Cartesia's coarse phase: the routers cut more (Stage 0 floats to ~0.5 kept, target 0.33). With `Cosine` it gives the longest Stage-1 collapse so far (steps 30–90).
+- `synth.py` (new) writes `train-282144-cased.txt` on the VM: TinyStories + 20,000 synthetic stories that repeat made-up names, nouns, places, titles and things 4–8 times. On `DeltaMlp`, both synthetic arms lock into lookahead cuts (`t│h┆e`, `b│o┆rv│exila`).
+- `c10-dmlp` and `c10-dmlp-syn` differ only in the data, yet at ~550 steps one is 62% eager and the other 0%: the router state at this horizon varies a lot between runs. Judge an arm after its extensions.
+- `c10-dmlp` grows into the whitespace rule by 969 steps (`b┆orvexila` whole). No arm merges.
+
+### 4. Tooling of the season
+
+- `smoke.sh`: `SMOKE_SUFFIX=<s>` names the run directory `runs/<cfg>-<s>`.
+- `colab/qpush.py` + `colab/run_queue_fg.py`: a source run of a queue that a pulled Drive batch holds is extracted on the VM from that batch archive (`drive_sources`), not uploaded in 4 MB parts (~17 min for a 100 MB checkpoint).
+- `pgrade.py`: the mean Stage-0 boundary probability inside each mention of each repeated name.
+- `wclass.py`: the word-level Fig-11 test above.
+- `synth.py`: the synthetic repeated-word mix.
+- `tmp/season3/chain2.sh <pid> <name>...`: waits for a process (zombie-safe), then runs `colab/s3-scr-<name>-queue.txt` on new T4 sessions one after the other. `tail --pid` waits forever on a zombie `qpush.py`.
