@@ -457,7 +457,7 @@ impl Mamba1 {
         // layer 2 (conv1d) — causal, with the cache window threaded as left context
         let xs_bsi = {
             assert!(conv_kernel > 0);
-            let conv_in_bis = xs_bsi.transpose();
+            let conv_in_bis: Tensor<3> = einsum!("bsi->bis", xs_bsi);
             assert_eq!([batch, d_inner, sequence], conv_in_bis.dims());
 
             // Update the conv window: the last conv_kernel columns of the
@@ -487,11 +487,11 @@ impl Mamba1 {
             );
             cache.conv_bik = new_conv_bik;
 
-            let xs = self.conv1d.forward(conv_in_padded);
-            assert_eq!([batch, d_inner, sequence], xs.dims());
+            let xs_bis = self.conv1d.forward(conv_in_padded);
+            assert_eq!([batch, d_inner, sequence], xs_bis.dims());
 
             // restore original positioning as per before the layer 2
-            let xs = xs.transpose();
+            let xs: Tensor<3> = einsum!("bis->bsi", xs_bis);
             assert_eq!([batch, sequence, d_inner], xs.dims());
 
             // activation
