@@ -1,6 +1,6 @@
 use super::*;
 use burn::module::Param;
-use burn::tensor::Distribution;
+use burn::tensor::{Distribution, einsum};
 use burn_stack::utils::test_helpers::{dtype_tol, test_device};
 
 type Device = burn::prelude::Device;
@@ -139,12 +139,12 @@ struct PathRun {
 fn loss_from_outputs(
     y_bnlhp: Tensor<5>,
     final_state_bhpr: Tensor<4>,
-    y_head: Tensor<5>,
-    s_head: Tensor<4>,
+    y_head_bnlhp: Tensor<5>,
+    s_head_bhpr: Tensor<4>,
 ) -> Tensor<1> {
-    let y_head = Tensor::from_inner(y_head);
-    let s_head = Tensor::from_inner(s_head);
-    (y_bnlhp * y_head).sum() + (final_state_bhpr * s_head).sum()
+    let y_head_bnlhp = Tensor::from_inner(y_head_bnlhp);
+    let s_head_bhpr = Tensor::from_inner(s_head_bhpr);
+    einsum!("bnlhp,bnlhp->", y_bnlhp, y_head_bnlhp) + einsum!("bhpr,bhpr->", final_state_bhpr, s_head_bhpr)
 }
 
 /// Run a single SSD path and extract the gradients of all 7 inputs.

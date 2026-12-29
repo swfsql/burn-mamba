@@ -97,19 +97,21 @@ fn run_with_grads(
     heads: &Heads,
     forward: impl FnOnce(&Mamba2, Tensor<3>) -> (Tensor<3>, Mamba2Cache),
 ) -> RunGrads {
-    let (out, cache) = forward(model, input.val());
-    let out_inner = out.clone().inner();
-    let conv = cache.conv_bvk;
-    let ssm = cache.ssm_bhpr;
-    let final_conv = conv.clone().inner();
-    let final_ssm = ssm.clone().inner();
+    let (out_bsd, cache) = forward(model, input.val());
+    let out_inner = out_bsd.clone().inner();
+    let conv_bvk = cache.conv_bvk;
+    let ssm_bhpr = cache.ssm_bhpr;
+    let final_conv = conv_bvk.clone().inner();
+    let final_ssm = ssm_bhpr.clone().inner();
 
     // Loss couples the output and the final cache (each via its own random
     // head) so parameter gradients reflect both the output and state paths.
-    let out_head = Tensor::from_inner(heads.out.clone());
-    let conv_head = Tensor::from_inner(heads.conv.clone());
-    let ssm_head = Tensor::from_inner(heads.ssm.clone());
-    let loss = (out * out_head).sum() + (conv * conv_head).sum() + (ssm * ssm_head).sum();
+    let out_head_bsd = Tensor::from_inner(heads.out.clone());
+    let conv_head_bvk = Tensor::from_inner(heads.conv.clone());
+    let ssm_head_bhpr = Tensor::from_inner(heads.ssm.clone());
+    let loss = einsum!("bsd,bsd->", out_bsd, out_head_bsd)
+        + einsum!("bvk,bvk->", conv_bvk, conv_head_bvk)
+        + einsum!("bhpr,bhpr->", ssm_bhpr, ssm_head_bhpr);
     let grads = loss.backward();
 
     RunGrads {
