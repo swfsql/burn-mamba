@@ -28,7 +28,7 @@ use crate::mamba3::prelude::*;
 use crate::softmax_attention::prelude::*;
 use burn::module::{ModuleVisitor, Param};
 use burn::prelude::*;
-use burn::tensor::{Distribution, Gradients};
+use burn::tensor::{Distribution, Gradients, einsum};
 use burn_stack::modules::{CacheTensors, TensorZip};
 #[cfg(feature = "mamba3")]
 use burn_stack::modules::{LatentNetworkBuilder, LayersBuilder};
@@ -190,9 +190,10 @@ fn check_each_row_alone<C: CacheTensors, M: Module>(
     // Both runs read these leaves. The two losses then share no graph step, so
     // each one can have its own backward.
     let cache0 = cache_leaves(forward(x0, None, None).1);
-    let (y, cache) = forward(x.clone(), Some(cache0.clone()), Some(pad_mask(&LENS, padded, &device)));
+    let (y_bsd, cache) = forward(x.clone(), Some(cache0.clone()), Some(pad_mask(&LENS, padded, &device)));
     let fields_padded = fields(&cache);
-    let weight_y = Tensor::<3>::random([1, padded, D_MODEL], normal, &device);
+    let weight_y_bsd = Tensor::<3>::random([1, padded, D_MODEL], normal, &device);
+    // In the loss seeds, the subscript `i` is the flattened axis of a cache field.
     let weights_c: Vec<Tensor<2>> = fields_padded
         .iter()
         .map(|f| Tensor::random([1, f.dims()[1]], normal, &device))
@@ -205,31 +206,31 @@ fn check_each_row_alone<C: CacheTensors, M: Module>(
         let cache_b = match len {
             0 => cache0_b,
             _ => {
-                let (y_b, cache_b) =
+                let (y_b_bsd, cache_b) =
                     forward(x.clone().narrow(0, b, 1).narrow(1, 0, len), Some(cache0_b), None);
-                let y_own = y.clone().narrow(0, b, 1).narrow(1, 0, len);
-                assert_close(y_own.clone(), y_b.clone(), VAL_TOL, &format!("row {b}'s outputs"));
-                let weight = weight_y.clone().narrow(1, 0, len);
-                loss_padded = loss_padded + (y_own * weight.clone()).sum();
-                loss_alone = loss_alone + (y_b * weight).sum();
+                let y_own_bsd = y_bsd.clone().narrow(0, b, 1).narrow(1, 0, len);
+                assert_close(y_own_bsd.clone(), y_b_bsd.clone(), VAL_TOL, &format!("row {b}'s outputs"));
+                let weight_bsd = weight_y_bsd.clone().narrow(1, 0, len);
+                loss_padded = loss_padded + einsum!("bsd,bsd->", y_own_bsd, &weight_bsd);
+                loss_alone = loss_alone + einsum!("bsd,bsd->", y_b_bsd, weight_bsd);
                 cache_b
             }
         };
         let fields_b = fields(&cache_b);
         assert_eq!(fields_padded.len(), fields_b.len());
-        for (k, ((f, f_b), w)) in fields_padded.iter().zip(fields_b).zip(&weights_c).enumerate() {
-            let f_own = f.clone().narrow(0, b, 1);
-            assert_close(f_own.clone(), f_b.clone(), VAL_TOL, &format!("row {b}'s cache field {k}"));
+        for (k, ((f, f_b_bi), w_bi)) in fields_padded.iter().zip(fields_b).zip(&weights_c).enumerate() {
+            let f_own_bi = f.clone().narrow(0, b, 1);
+            assert_close(f_own_bi.clone(), f_b_bi.clone(), VAL_TOL, &format!("row {b}'s cache field {k}"));
             assert_eq!(
-                f_own.is_autodiff(),
-                f_b.is_autodiff(),
+                f_own_bi.is_autodiff(),
+                f_b_bi.is_autodiff(),
                 "row {b}'s cache field {k}: autodiff padded {} / alone {}",
-                f_own.is_autodiff(),
-                f_b.is_autodiff(),
+                f_own_bi.is_autodiff(),
+                f_b_bi.is_autodiff(),
             );
-            if f_own.is_autodiff() {
-                loss_padded = loss_padded + (f_own * w.clone()).sum();
-                loss_alone = loss_alone + (f_b * w.clone()).sum();
+            if f_own_bi.is_autodiff() {
+                loss_padded = loss_padded + einsum!("bi,bi->", f_own_bi, w_bi);
+                loss_alone = loss_alone + einsum!("bi,bi->", f_b_bi, w_bi);
             }
         }
     }
@@ -310,12 +311,12 @@ fn check_padded_positions_are_zero(
     let normal = Distribution::Normal(0.0, 1.0);
     let x = Tensor::<3>::random([batch, padded, D_MODEL], normal, &device).require_grad();
     let pad = pad_mask(&LENS, padded, &device);
-    let y = forward(x.clone(), Some(pad.clone()));
-    let grads = (y.clone() * Tensor::<3>::random([batch, padded, D_MODEL], normal, &device)).sum().backward();
+    let y_bsd = forward(x.clone(), Some(pad.clone()));
+    let grads = einsum!("bsd,bsd->", &y_bsd, Tensor::<3>::random([batch, padded, D_MODEL], normal, &device)).backward();
     let grad_x = Tensor::from_inner(x.grad(&grads).expect("the input has a gradient"));
     let pad_bsd = pad.unsqueeze_dim::<3>(2).expand([batch, padded, D_MODEL]);
     let at_padding = |t: Tensor<3>| t.mask_fill(pad_bsd.clone().bool_not(), 0.0).abs().max().into_scalar::<f32>();
-    assert_eq!(at_padding(y), 0.0, "the padded outputs");
+    assert_eq!(at_padding(y_bsd), 0.0, "the padded outputs");
     assert_eq!(at_padding(grad_x), 0.0, "the gradients of the padded inputs");
 }
 
@@ -540,8 +541,9 @@ fn empty_row_returns_its_start_rotation() {
             assert_eq!(got.len(), names.len(), "{what}: the rotation tensors of the returned cache");
             assert_eq!(start_leaves.len(), names.len(), "{what}: the rotation tensors of the start cache");
             let weights: Vec<Tensor<2>> = got.iter().map(|t| Tensor::random(t.dims(), normal, &device)).collect();
-            let loss = got.iter().zip(&weights).fold(Tensor::<1>::zeros([1], &device), |loss, (t, w)| {
-                loss + (t.clone() * w.clone()).sum()
+            // The subscript `i` is the flattened axis of a rotation tensor (see `rotation_rows`).
+            let loss = got.iter().zip(&weights).fold(Tensor::<1>::zeros([1], &device), |loss, (t_bi, w_bi)| {
+                loss + einsum!("bi,bi->", t_bi, w_bi)
             });
             let grads = loss.backward();
             for (i, (got, w)) in got.into_iter().zip(weights).enumerate() {

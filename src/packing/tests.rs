@@ -29,7 +29,7 @@ use crate::mamba2::prelude::*;
 use crate::mamba3::prelude::*;
 use burn::module::{ModuleVisitor, Param};
 use burn::prelude::*;
-use burn::tensor::{Distribution, Gradients, TensorData};
+use burn::tensor::{Distribution, Gradients, TensorData, einsum};
 use burn_stack::modules::{CacheTensors, TensorZip};
 use burn_stack::utils::test_helpers::{dtype_tol, max_abs_diff};
 use burn_stack::utils::test_helpers::test_device;
@@ -460,26 +460,27 @@ fn check_streams<C: TestCache, M: Module>(
             let mut loss_packed = Tensor::<1>::zeros([1], &device);
             let mut loss_ref = Tensor::<1>::zeros([1], &device);
             for (seq, (y_p, y_r)) in y_packed.into_iter().zip(y_ref).enumerate() {
-                let (y_p, y_r) = match (y_p, y_r) {
+                let (y_p_bsd, y_r_bsd) = match (y_p, y_r) {
                     (Some(y_p), Some(y_r)) => (y_p, y_r),
                     (None, None) => continue,
                     _ => panic!("{what}: sequence {seq} has outputs in one run only"),
                 };
-                assert_close(y_p.clone(), y_r.clone(), VAL_TOL, &format!("{what}: sequence {seq}'s outputs"));
-                let weight = Tensor::<3>::random(y_r.dims(), normal, &device);
-                loss_packed = loss_packed + (y_p * weight.clone()).sum();
-                loss_ref = loss_ref + (y_r * weight).sum();
+                assert_close(y_p_bsd.clone(), y_r_bsd.clone(), VAL_TOL, &format!("{what}: sequence {seq}'s outputs"));
+                let weight_bsd = Tensor::<3>::random(y_r_bsd.dims(), normal, &device);
+                loss_packed = loss_packed + einsum!("bsd,bsd->", y_p_bsd, &weight_bsd);
+                loss_ref = loss_ref + einsum!("bsd,bsd->", y_r_bsd, weight_bsd);
             }
             for (row, &seq) in plan.last.iter().enumerate() {
                 let fields_p = fields(&cache_packed.clone().map(&Row(row)));
                 let fields_r = fields(&cache_ref.clone().map(&Row(seq)));
                 assert_eq!(fields_p.len(), fields_r.len());
-                for (k, (f_p, f_r)) in fields_p.into_iter().zip(fields_r).enumerate() {
+                // The subscript `i` is the flattened axis of a field (see `Rows`).
+                for (k, (f_p_bi, f_r_bi)) in fields_p.into_iter().zip(fields_r).enumerate() {
                     let field = format!("{what}: packed row {row}'s cache field {k}");
-                    assert_close(f_p.clone(), f_r.clone(), VAL_TOL, &field);
-                    let weight = Tensor::<2>::random(f_r.dims(), normal, &device);
-                    loss_packed = loss_packed + (f_p * weight.clone()).sum();
-                    loss_ref = loss_ref + (f_r * weight).sum();
+                    assert_close(f_p_bi.clone(), f_r_bi.clone(), VAL_TOL, &field);
+                    let weight_bi = Tensor::<2>::random(f_r_bi.dims(), normal, &device);
+                    loss_packed = loss_packed + einsum!("bi,bi->", f_p_bi, &weight_bi);
+                    loss_ref = loss_ref + einsum!("bi,bi->", f_r_bi, weight_bi);
                 }
             }
 
@@ -598,11 +599,11 @@ fn origin_heads_gradient_sums_over_the_chunks() {
     let x = Tensor::<3>::zeros([1, 2, len], &device);
     // Chunks 0 and 2 have a reset, chunk 1 does not.
     let reset_bn = Tensor::<2, Bool>::from_data(TensorData::new(vec![true, false, true], [1, nchunks]), &device);
-    let y = crate::packing::origin_heads(x, 2, head.clone(), &reset_bn, chunk_len);
-    let w = Tensor::<3>::random([1, 2, len], Distribution::Normal(0.0, 1.0), &device);
-    let grads = (y * w.clone()).sum().backward();
+    let y_bvs = crate::packing::origin_heads(x, 2, head.clone(), &reset_bn, chunk_len);
+    let w_bvs = Tensor::<3>::random([1, 2, len], Distribution::Normal(0.0, 1.0), &device);
+    let grads = einsum!("bvs,bvs->", y_bvs, &w_bvs).backward();
     let got = Tensor::<3>::from_inner(head.grad(&grads).unwrap());
-    let w_host: Vec<f32> = w.to_data().try_into_vec_as().unwrap();
+    let w_host: Vec<f32> = w_bvs.to_data().try_into_vec_as().unwrap();
     let want: Vec<f32> = (0..2)
         .flat_map(|v| (0..width).map(move |j| (v, j)))
         .map(|(v, j)| [0, 2].iter().map(|c| w_host[v * len + c * chunk_len + j]).sum())

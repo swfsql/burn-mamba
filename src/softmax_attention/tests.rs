@@ -23,6 +23,8 @@ use burn::prelude::*;
 use burn::tensor::module::attention;
 use burn::tensor::ops::AttentionModuleOptions;
 use burn::tensor::{DType, Distribution, FloatDType};
+#[cfg(feature = "autodiff")]
+use burn::tensor::einsum;
 use burn_stack::utils::test_helpers::{dtype_tol, max_abs_diff, max_rel_diff, test_device};
 
 const VAL_TOL: f32 = 1e-4;
@@ -256,10 +258,10 @@ fn a_query_with_no_readable_pair_gives_zero() {
     let block = SoftmaxAttentionConfig::new(settings(16)).init(&device);
     let x_bsd = randn([2, 3, D_MODEL], &device).require_grad();
     let pad = pad_mask(&[3, 0], 3, &device);
-    let (y, _) = block.forward(x_bsd.clone(), None, SoftmaxAttentionOptions::default(), Some(pad));
-    let empty = y.clone().narrow(0, 1, 1);
+    let (y_bsd, _) = block.forward(x_bsd.clone(), None, SoftmaxAttentionOptions::default(), Some(pad));
+    let empty = y_bsd.clone().narrow(0, 1, 1);
     assert_eq!(empty.abs().max().into_scalar::<f32>(), 0.0, "the outputs of the empty row");
-    let grads = (y * randn([2, 3, D_MODEL], &device)).sum().backward();
+    let grads = einsum!("bsd,bsd->", y_bsd, randn([2, 3, D_MODEL], &device)).backward();
     let grad_x = x_bsd.grad(&grads).expect("the input gets a gradient");
     assert!(is_all_finite(grad_x.clone()), "the gradient of the input is not finite");
     assert_eq!(grad_x.narrow(0, 1, 1).abs().max().into_scalar::<f32>(), 0.0, "the gradient of the empty row");
@@ -519,9 +521,9 @@ fn run<B: burn_stack::modules::Block<Cache = SoftmaxAttentionCache, Options = So
 ) -> Run {
     let x_bsd = x_bsd.clone().detach().require_grad();
     let (y_bsd, cache) = block.block_forward(x_bsd.clone(), cache.clone(), options, pad_bs.clone());
-    let loss = (y_bsd.clone() * weights.y_bsd.clone()).sum()
-        + (cache.k_bhcd.clone() * weights.k_bhcd.clone()).sum()
-        + (cache.v_bhcd.clone() * weights.v_bhcd.clone()).sum();
+    let loss = einsum!("bsd,bsd->", &y_bsd, &weights.y_bsd)
+        + einsum!("bhcd,bhcd->", &cache.k_bhcd, &weights.k_bhcd)
+        + einsum!("bhcd,bhcd->", &cache.v_bhcd, &weights.v_bhcd);
     let grads = loss.backward();
     let mut param_grads = ParamGrads { grads: &grads, out: Vec::new() };
     block.visit(&mut param_grads);
@@ -678,10 +680,10 @@ fn the_fast_path_gives_exact_zeros_at_padding() {
     let (y, _) = block.forward(x_bsd.clone(), None, fast_path(), Some(pad_bs));
     zeros.push(("`SoftmaxAttention`", x_bsd, y));
 
-    for (what, x_bsd, y) in zeros {
-        let padded = y.clone().mask_fill(real_bsd.clone(), 0.0).abs().max().into_scalar::<f32>();
+    for (what, x_bsd, y_bsd) in zeros {
+        let padded = y_bsd.clone().mask_fill(real_bsd.clone(), 0.0).abs().max().into_scalar::<f32>();
         assert_eq!(padded, 0.0, "{what}: the padded outputs");
-        let grads = (y * randn([BATCH, s, D_MODEL], &device)).sum().backward();
+        let grads = einsum!("bsd,bsd->", y_bsd, randn([BATCH, s, D_MODEL], &device)).backward();
         let grad = x_bsd.grad(&grads).expect("the input gets a gradient");
         let padded = grad.mask_fill(real_bsd.clone(), 0.0).abs().max().into_scalar::<f32>();
         assert_eq!(padded, 0.0, "{what}: the gradients of the padded inputs");

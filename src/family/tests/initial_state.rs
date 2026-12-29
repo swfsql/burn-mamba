@@ -19,7 +19,7 @@ use super::D_MODEL;
 use crate::prelude::*;
 use burn::module::{ModuleVisitor, Param};
 use burn::prelude::*;
-use burn::tensor::{Distribution, Gradients, TensorData};
+use burn::tensor::{Distribution, Gradients, TensorData, einsum};
 use burn_stack::utils::test_helpers::{dtype_tol, max_rel_diff, test_device};
 
 const BATCH: usize = 2;
@@ -175,7 +175,7 @@ fn check_cache_start<C>(case: &Case<C>) {
             let start = (case.with_state)(leaf_hpr.clone(), BATCH);
             let (y_bsd, cache) = (case.forward)(x_bsd.clone(), Some(start), None, ssd_path, None, None);
             let state_bhpr = (case.state)(&cache);
-            let loss = (y_bsd.clone() * w_y_bsd.clone()).sum() + (state_bhpr.clone() * w_state_bhpr.clone()).sum();
+            let loss = einsum!("bsd,bsd->", &y_bsd, &w_y_bsd) + einsum!("bhpr,bhpr->", &state_bhpr, &w_state_bhpr);
             let grad_hpr = grad_of(&leaf_hpr, &loss.backward());
             (ssd_path, y_bsd, state_bhpr, grad_hpr)
         })
@@ -253,8 +253,8 @@ fn check_origin_start<C>(case: &Case<C>) {
             let y_packed_bsd = y_bsd.clone().narrow(0, row, 1).narrow(1, start, len);
             let outputs = what(format!("segment {k}'s outputs"));
             assert_close(y_packed_bsd.clone(), y_alone_bsd.clone(), VAL_TOL, &outputs);
-            loss_packed = loss_packed + (y_packed_bsd * w_bsd.clone()).sum();
-            loss_alone = loss_alone + (y_alone_bsd * w_bsd.clone()).sum();
+            loss_packed = loss_packed + einsum!("bsd,bsd->", y_packed_bsd, w_bsd);
+            loss_alone = loss_alone + einsum!("bsd,bsd->", y_alone_bsd, w_bsd);
         }
         let grad_packed_hpr = grad_of(&packed_leaf_hpr, &loss_packed.backward());
         let grad_alone_hpr = grad_of(&alone_leaf_hpr, &loss_alone.backward());
@@ -292,7 +292,7 @@ fn check_constant_start<C>(case: &Case<C>) {
         assert!(!(case.state)(&constant).is_autodiff(), "{what}: the constant start has autodiff");
         let (y_constant_bsd, _) = (case.forward)(x_bsd.clone(), Some(constant), None, ssd_path, None, None);
         assert!(y_constant_bsd.is_tracked(), "{what}: the outputs have no graph");
-        let grads = (y_constant_bsd.clone() * w_bsd.clone()).sum().backward();
+        let grads = einsum!("bsd,bsd->", &y_constant_bsd, &w_bsd).backward();
         let present = (case.has_grads)(&grads);
         assert!(present.iter().all(|&p| p), "{what}: a parameter has no gradient: {present:?}");
 
