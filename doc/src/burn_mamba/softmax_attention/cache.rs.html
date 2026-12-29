@@ -34,7 +34,7 @@
 <a href=#34 id=34 data-nosnippet>34</a>
 <a href=#35 id=35 data-nosnippet>35</a></span><span class="kw">use </span><span class="kw">crate</span>::softmax_attention::prelude::<span class="kw-2">*</span>;
 <a href=#36 id=36 data-nosnippet>36</a><span class="kw">use </span>burn::prelude::<span class="kw-2">*</span>;
-<a href=#37 id=37 data-nosnippet>37</a><span class="kw">use </span>burn::tensor::{DType, FloatDType};
+<a href=#37 id=37 data-nosnippet>37</a><span class="kw">use </span>burn::tensor::{DType, FloatDType, einsum};
 <a href=#38 id=38 data-nosnippet>38</a><span class="kw">use </span>burn_stack::modules::sanity <span class="kw">as </span>san;
 <a href=#39 id=39 data-nosnippet>39</a><span class="kw">use </span>burn_stack::modules::{CacheTensors, TensorZip};
 <a href=#40 id=40 data-nosnippet>40</a>
@@ -179,12 +179,11 @@
 <a href=#179 id=179 data-nosnippet>179</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>rotary_rows(positions_bl: Tensor&lt;<span class="number">2</span>&gt;, inv_freq_bi: Tensor&lt;<span class="number">2</span>&gt;) -&gt; Tensor&lt;<span class="number">4</span>&gt; {
 <a href=#180 id=180 data-nosnippet>180</a>    <span class="kw">let </span>[batch, l] = positions_bl.dims();
 <a href=#181 id=181 data-nosnippet>181</a>    <span class="kw">let </span>[<span class="kw">_</span>, i] = inv_freq_bi.dims();
-<a href=#182 id=182 data-nosnippet>182</a>    <span class="kw">let </span>angle_bli = positions_bl.unsqueeze_dim::&lt;<span class="number">3</span>&gt;(<span class="number">2</span>).expand([batch, l, i])
-<a href=#183 id=183 data-nosnippet>183</a>        * inv_freq_bi.unsqueeze_dim::&lt;<span class="number">3</span>&gt;(<span class="number">1</span>).expand([batch, l, i]);
-<a href=#184 id=184 data-nosnippet>184</a>    <span class="kw">let </span>cos_sin_bli2: Tensor&lt;<span class="number">4</span>&gt; = Tensor::stack(<span class="macro">vec!</span>[angle_bli.clone().cos(), angle_bli.sin()], <span class="number">3</span>);
-<a href=#185 id=185 data-nosnippet>185</a>    cos_sin_bli2
-<a href=#186 id=186 data-nosnippet>186</a>        .unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">3</span>)
-<a href=#187 id=187 data-nosnippet>187</a>        .repeat_dim(<span class="number">3</span>, <span class="number">2</span>)
-<a href=#188 id=188 data-nosnippet>188</a>        .reshape([batch, l, <span class="number">2 </span>* i, <span class="number">2</span>])
-<a href=#189 id=189 data-nosnippet>189</a>}
+<a href=#182 id=182 data-nosnippet>182</a>    <span class="kw">let </span>angle_bli: Tensor&lt;<span class="number">3</span>&gt; = <span class="macro">einsum!</span>(<span class="string">"bl,bi-&gt;bli"</span>, positions_bl, inv_freq_bi);
+<a href=#183 id=183 data-nosnippet>183</a>    <span class="kw">let </span>cos_sin_bli2: Tensor&lt;<span class="number">4</span>&gt; = Tensor::stack(<span class="macro">vec!</span>[angle_bli.clone().cos(), angle_bli.sin()], <span class="number">3</span>);
+<a href=#184 id=184 data-nosnippet>184</a>    cos_sin_bli2
+<a href=#185 id=185 data-nosnippet>185</a>        .unsqueeze_dim::&lt;<span class="number">5</span>&gt;(<span class="number">3</span>)
+<a href=#186 id=186 data-nosnippet>186</a>        .repeat_dim(<span class="number">3</span>, <span class="number">2</span>)
+<a href=#187 id=187 data-nosnippet>187</a>        .reshape([batch, l, <span class="number">2 </span>* i, <span class="number">2</span>])
+<a href=#188 id=188 data-nosnippet>188</a>}
 </code></pre></div></section></main></body></html>
