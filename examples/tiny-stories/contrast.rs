@@ -67,6 +67,7 @@ use crate::dataset::{FIRST_LETTER, Split, VOCAB, VOCAB_SIZE, pair, stories};
 use burn::config::Config;
 use burn::prelude::*;
 use burn::tensor::activation::{log_sigmoid, sigmoid};
+use burn::tensor::einsum;
 use burn_mamba::prelude::{MambaScanOptions, MambaVocabNet, MambaVocabNetConfig};
 use burn_stack::utils::ClassCursors;
 use rand::{Rng, RngExt, SeedableRng};
@@ -684,7 +685,7 @@ fn roll_back(other_kn: Tensor<2>) -> Tensor<2> {
 /// H(case)`, because a symbol has no case.
 fn entropy(log_p_knv: Tensor<3>) -> Tensor<2> {
     let [k, n, _] = log_p_knv.dims();
-    let h = |log_p: Tensor<3>| (log_p.clone().exp() * log_p).sum_dim(2).neg().reshape([k, n]);
+    let h = |log_p_knv: Tensor<3>| -> Tensor<2> { einsum!("knv,knv->kn", log_p_knv.clone().exp(), log_p_knv).neg() };
     let ids = log_p_knv.clone().narrow(2, 0, VOCAB_SIZE);
     let letters = ids.clone().narrow(2, FIRST_LETTER, VOCAB_SIZE - FIRST_LETTER);
     let p_letter = letters.exp().sum_dim(2).reshape([k, n]);
@@ -705,9 +706,11 @@ pub fn scored(own_kn: Tensor<2>, other_kn: Tensor<2>, skip: usize) -> (Tensor<1>
     let device = own_kn.device();
     let m = n - skip;
     let delta_km = (own_kn - other_kn).narrow(1, skip, m);
-    // `Δ_≤t = Σ_{s ≤ t} Δ_s`: a product with the upper triangle of ones.
+    // `Δ_≤t = Σ_{s ≤ t} Δ_s`: a product with the upper triangle of ones. In
+    // the subscripts, `s` is the source and `t` is the target position of
+    // `upper_mm`, each of size `m`.
     let upper_mm = Tensor::<2>::ones([m, m], &device).triu(0);
-    let prefix_km = delta_km.clone().matmul(upper_mm);
+    let prefix_km: Tensor<2> = einsum!("ks,st->kt", delta_km.clone(), upper_mm);
     let contrast = log_sigmoid(prefix_km.clone()).neg().mean();
     // The push on `Δ_s` sums `σ(−Δ_≤t)` over the `t ≥ s`. So the prefix of
     // index `t` (from 0) counts `t + 1` times. At chance, this mean is

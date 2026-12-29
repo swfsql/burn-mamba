@@ -64,6 +64,7 @@
 use super::tiny_stories::dataset::{FIRST_LETTER, Split, VOCAB, VOCAB_SIZE, pair, stories};
 use burn::prelude::*;
 use burn::tensor::activation::log_softmax;
+use burn::tensor::einsum;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -281,7 +282,8 @@ pub fn score(
             let far_b1 = nll_bc.clone().narrow(1, join, c - join).sum_dim(1);
             let mut sums = vec![near_b1, far_b1];
             if let Some(mask_bmc) = &mask_bmc {
-                sums.push((nll_bc.reshape([b, 1, c]) * mask_bmc.clone()).sum_dim(2).reshape([b, m]));
+                // `b` is the row, `m` is the mark set and `c` is the character.
+                sums.push(einsum!("bc,bmc->bm", nll_bc, mask_bmc.clone()));
             }
             Tensor::cat(sums, 1)
         };

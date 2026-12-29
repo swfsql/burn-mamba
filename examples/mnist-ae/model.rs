@@ -40,6 +40,7 @@ use crate::common::model::ModelConfigExt;
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
+use burn::tensor::einsum;
 use burn_mamba::prelude::{
     BidiBlockConfig, BlockConfig, ClassLatent, Mamba3Config, Mamba3ScanOptions, Mamba3Untied,
     MambaBidiLayers, MambaBidiLayersConfig, MambaBlockConfig, MambaScanOptions, NetworkShape,
@@ -68,11 +69,13 @@ pub fn patchify(img_bhw1: Tensor<4>, patch: usize) -> Tensor<3> {
     assert_eq!(h % patch, 0, "patch must divide height");
     assert_eq!(w % patch, 0, "patch must divide width");
     let (n_h, n_w) = (h / patch, w / patch);
-    img_bhw1
+    let tiles_bnpmq = img_bhw1
         .reshape([b, h, w]) // drop the trailing channel
-        .reshape([b, n_h, patch, n_w, patch]) // split rows & cols into patches
-        .swap_dims(2, 3) // [b, n_h, n_w, patch, patch]
-        .reshape([b, n_h * n_w, patch * patch]) // [b, npatch, patch²]
+        .reshape([b, n_h, patch, n_w, patch]); // split rows & cols into patches
+    // `n` and `m` are the patch row and column. `p` and `q` are the pixel row
+    // and column inside a patch.
+    let tiles_bnmpq: Tensor<5> = einsum!("bnpmq->bnmpq", tiles_bnpmq);
+    tiles_bnmpq.reshape([b, n_h * n_w, patch * patch]) // [b, npatch, patch²]
 }
 
 /// Inverse of [`patchify`]: lay a `[batch, npatch, patch²]` sequence back onto a
@@ -80,10 +83,10 @@ pub fn patchify(img_bhw1: Tensor<4>, patch: usize) -> Tensor<3> {
 pub fn unpatchify(x_bnp: Tensor<3>, patch: usize, height: usize, width: usize) -> Tensor<2> {
     let [b, _np, _pp] = x_bnp.dims();
     let (n_h, n_w) = (height / patch, width / patch);
-    x_bnp
-        .reshape([b, n_h, n_w, patch, patch])
-        .swap_dims(2, 3) // [b, n_h, patch, n_w, patch]
-        .reshape([b, height * width]) // [b, height*width]
+    let tiles_bnmpq = x_bnp.reshape([b, n_h, n_w, patch, patch]);
+    // The subscripts of [`patchify`].
+    let tiles_bnpmq: Tensor<5> = einsum!("bnmpq->bnpmq", tiles_bnmpq);
+    tiles_bnpmq.reshape([b, height * width]) // [b, height*width]
 }
 
 /// A symmetric bidirectional MNIST **patch** autoencoder (see the module docs).

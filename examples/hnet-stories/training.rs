@@ -262,7 +262,7 @@ impl Settings {
                 None => sq_err.mean(),
                 Some(pad_bs) => {
                     let real = pad_bs.clone().bool_not().float();
-                    (sq_err * real.clone()).sum() / real.sum().clamp_min(1.0)
+                    burn::tensor::einsum!("bs,bs->", sq_err, &real) / real.sum().clamp_min(1.0)
                 }
             };
             loss * self.cab_weight
