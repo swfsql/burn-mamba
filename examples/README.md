@@ -68,7 +68,8 @@
   learns where its chunks end: the stages run on the characters, and the main
   stack runs on the chunks. The default is a 2-stage H-Net of 984,479
   parameters, from a parameter search below 1,000,000 parameters. Its second
-  stage learns word-level chunks. The example also takes `-- --context-use`
+  stage cuts at word ends, but it keeps a new word whole from its first
+  mention, unlike the Cartesia H-Net. The example also takes `-- --context-use`
   and `-- --long-stories`, the measures of `tiny-stories`. Its README covers
   these topics:
   - the 2-stage and 1-stage configs of the search, and their results,

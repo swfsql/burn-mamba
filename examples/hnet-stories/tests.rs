@@ -6,8 +6,8 @@
 use crate::cli::ModelFlags;
 use crate::dataset::{TinyStoriesBatch, TinyStoriesBatcher, TinyStoriesItem, VOCAB, VOCAB_SIZE};
 use crate::inference::{
-    CHUNK_PROBE_STORIES, PhraseUnits, ProbeRouting, phrase_units, repeated_names, show_chunks, valid_probe_picks,
-    word_occurrences,
+    CHUNK_PROBE_STORIES, PhraseUnits, ProbeRouting, name_mention_lines, phrase_unit_lines, phrase_units,
+    repeated_names, show_chunks, valid_probe_picks, word_occurrences,
 };
 use crate::model::{HNetStoriesConfig, model_config};
 use crate::training::{RatioAnneal, Settings, check_training_capacity};
@@ -706,6 +706,7 @@ fn probe_routing_counts_and_marks_end_mode() {
             vec![false, false, false, false, false, true],
         ],
         prob: vec![vec![None; 6]; 2],
+        bits: vec![0.0; 6],
     };
     assert_eq!(r.render(0..6), "a┆b ┆cd │");
     assert_eq!((r.kept_in(0, 0..6), r.kept_in(1, 0..6)), (3, 1));
@@ -723,6 +724,7 @@ fn probe_routing_spans_are_positions_and_short_ranges_have_no_splits() {
         chars: text.iter().map(|c| c.to_string()).collect(),
         kept: vec![vec![true; text.len()]; modes.len()],
         prob: vec![vec![None; text.len()]; modes.len()],
+        bits: vec![0.0; text.len()],
         modes,
     };
     let r = routing(&["½", "B", "o", "b", " ", "a", " ", "B", "o", "b", "."], vec![RoutingMode::End]);
@@ -753,9 +755,109 @@ fn probe_routing_spans_of_a_key_of_several_words_count_the_inner_cuts() {
     }
     kept[0] = kept[1].clone();
     kept[0][5] = true;
-    let r = ProbeRouting { chars, modes: vec![RoutingMode::End; 2], kept, prob: vec![vec![None; n]; 2] };
+    let r = ProbeRouting { chars, modes: vec![RoutingMode::End; 2], kept, prob: vec![vec![None; n]; 2], bits: vec![0.0; n] };
     assert_eq!(r.name_spans("New Borvexila Bay"), [1..18, 23..40]);
     assert_eq!(r.render(1..18), "New │B┆orvexila │Bay│");
     assert_eq!([r.splits_in(0, 1..18), r.splits_in(1, 1..18)], [3, 2]);
     assert_eq!([r.splits_in(0, 23..40), r.splits_in(1, 23..40)], [0, 0]);
+}
+
+/// The value of `key=` in `line`, up to the first character of `stops`.
+fn field<'a>(line: &'a str, key: &str, stops: &[char]) -> &'a str {
+    let (_, rest) = line.split_once(key).unwrap_or_else(|| panic!("no {key:?} in {line:?}"));
+    rest.split(stops).next().unwrap()
+}
+
+/// The values of the list `bits=[a, b, …]` at the end of `line`.
+fn bits_list_of(line: &str) -> Vec<f64> {
+    let (_, rest) = line.rsplit_once(" bits=[").unwrap_or_else(|| panic!("no bits list in {line:?}"));
+    let list = rest.strip_suffix(']').unwrap_or_else(|| panic!("the bits list ends {line:?}"));
+    list.split(", ").map(|b| b.parse().unwrap()).collect()
+}
+
+/// The bits of each character of a probe text agree with the validation loss
+/// (`lm_output`) of the text, on a small hybrid H-Net with start embeddings:
+///
+/// - The sum of the first `k + 1` bits is the loss of `lm_output` over its
+///   first `k + 1` scored positions. So character `t` has the loss of the
+///   readout before it.
+/// - The mean of all the bits is the loss of the validation window.
+///
+/// The mention lines and the unit lines give the mean bits of each span. The
+/// bits of a mention are in its parenthesis, and its probability list stays
+/// the last item of the line.
+#[test]
+fn probe_bits_are_the_validation_loss_of_each_character() {
+    let device = test_device();
+    device.seed(5);
+    let net = tiny_hybrid_config().model.init(&device);
+    let settings = tiny_settings(2);
+    let text = "Bob ran. Bob sat. Bob hid.";
+    let n = text.len();
+    let r = ProbeRouting::route(&net, &settings, &device, text);
+    assert_eq!(r.bits.len(), n);
+    assert!(r.bits.iter().all(|b| b.is_finite() && *b > 0.0), "bits {:?}", r.bits);
+
+    // One window of `n − 1` scored positions. `lm_output` also scores the
+    // first character, from the last start embedding.
+    let batch = stories_batch(&[text], n - 1);
+    assert_eq!((batch.num_windows(), batch.scored.as_slice()), (1, [n - 1].as_slice()));
+    let (logits, _, _) = net.forward_opened(batch.inputs.clone(), settings.fresh_options(), None);
+    let ln2 = std::f64::consts::LN_2;
+    let want: Vec<f32> = (0..n)
+        .map(|k| {
+            let output = lm_output(logits.clone(), batch.inputs.clone(), batch.targets.clone(), &[k]);
+            let loss: Vec<f64> = output.loss.into_data().try_into_vec_as().unwrap();
+            ((k + 1) as f64 * loss[0] / ln2) as f32
+        })
+        .collect();
+    let got: Vec<f32> = r.bits.iter().scan(0.0, |sum, b| {
+        *sum += b;
+        Some(*sum as f32)
+    }).collect();
+    let tensor = |v: &[f32]| Tensor::<1>::from_floats(v, &device);
+    assert_close(tensor(&got), tensor(&want), "the summed bits of each prefix");
+    let window = settings.forward_window(&net, batch, None, &mut ClassCursors::stream(), None);
+    let mean = r.mean_bits(0..n) * ln2;
+    assert_close(Tensor::<1>::from_floats([mean as f32], &device), window.output.loss, "the mean bits");
+
+    let spans = r.name_spans("Bob");
+    assert_eq!(spans, [0..3, 9..12, 18..21]);
+    let lines = name_mention_lines(&r, "Bob");
+    assert_eq!(lines.len(), 2 + spans.len());
+    assert_eq!(lines[0], "  name=Bob:");
+    for (k, span) in spans.iter().enumerate() {
+        let line = &lines[1 + k];
+        assert!(line.starts_with(&format!("    occ#{} [@", k + 1)), "{line:?}");
+        let inside = field(line, "  (", &[')']);
+        let items: Vec<&str> = inside.split(' ').collect();
+        assert!(items.len() == 3 && items[0].starts_with("s0_splits=") && items[1].starts_with("s1_splits="), "{line:?}");
+        assert_eq!(items[2], format!("bits={:.3}", r.mean_bits(span.clone())));
+        // The probability list is the last bracket of the line.
+        assert!(line.ends_with(']') && line.rfind('[') > line.rfind(')'), "{line:?}");
+    }
+    let summary = lines.last().unwrap();
+    assert!(summary.starts_with("    per occurrence: s0_splits=["), "{summary:?}");
+    let want: Vec<f64> = spans.iter().map(|s| format!("{:.3}", r.mean_bits(s.clone())).parse().unwrap()).collect();
+    assert_eq!(bits_list_of(summary), want);
+
+    let units = r.unit_spans(PhraseUnits::Sentences("Bob "));
+    assert_eq!(units, [0..9, 9..18, 18..26]);
+    let lines = phrase_unit_lines(&r, &units);
+    assert_eq!(lines.len(), 1 + units.len());
+    for (k, unit) in units.iter().enumerate() {
+        let line = &lines[k];
+        assert!(line.starts_with(&format!("  unit#{} [@", k + 1)), "{line:?}");
+        assert!(line.find("s1_chunks=") < line.find(" bits="), "{line:?}");
+        let bits = field(line, " bits=", &[' ']);
+        assert_eq!(bits, format!("{:.3}", r.mean_bits(unit.clone())));
+        assert!(line.contains(&format!(" bits={bits}  \"")), "{line:?}");
+    }
+    let summary = lines.last().unwrap();
+    assert!(summary.starts_with("    per unit: s0_chunks=["), "{summary:?}");
+    let want: Vec<f64> = units.iter().map(|s| format!("{:.3}", r.mean_bits(s.clone())).parse().unwrap()).collect();
+    assert_eq!(bits_list_of(summary), want);
+    for line in name_mention_lines(&r, "Bob").iter().chain(&lines) {
+        println!("{line}");
+    }
 }

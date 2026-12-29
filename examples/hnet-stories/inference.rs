@@ -31,6 +31,11 @@
 //! probes validation stories that repeat a character name
 //! (`-- --chunk-probe-valid <N>`).
 //!
+//! The same `forward` gives the loss of each character in bits
+//! (`position_bits`). The probe prints the mean bits of each mention and of
+//! each repetition. A lower value at a later mention shows that the model
+//! copies the earlier mention.
+//!
 //! **Attention.** The network is a hybrid H-Net. Each `forward_opened` here
 //! starts from fresh caches, so it takes the fast path of attention
 //! ([`Settings::fresh_options`]). The step of an attention layer reads its KV
@@ -41,8 +46,8 @@
 //! capacity.
 
 use crate::AppArgs;
-use crate::common::context::{CONTINUATION, PROMPT};
-use crate::dataset::{Split, VOCAB, pair, stories};
+use crate::common::context::{CONTINUATION, PROMPT, cased_log_probs};
+use crate::dataset::{FIRST_LETTER, Split, VOCAB, VOCAB_SIZE, pair, stories};
 use crate::model::{HNetStoriesConfig, check_sequence_capacity, has_attention};
 use crate::training::Settings;
 use burn::prelude::*;
@@ -537,15 +542,60 @@ pub struct ProbeRouting {
     /// It is `None` where stage `s` does not route `c` (an earlier stage did
     /// not keep `c`).
     pub prob: Vec<Vec<Option<f32>>>,
+    /// `bits[c]`: the loss of character `c` in bits (see [`position_bits`]).
+    pub bits: Vec<f64>,
+}
+
+/// The loss of each character of `text_tokens` in bits, from the `logits`
+/// `[1, lead + n, VOCAB_SIZE + 1]` of one `forward_opened` over the `n`
+/// characters. The `lead` start embeddings come first, and `lead` must be at
+/// least 1.
+///
+/// Convention: the loss of character `t` scores the readout of opened position
+/// `lead + t − 1` against character `t`. That readout reads only the start
+/// embeddings and the characters `0..t`. So the readout of the last start
+/// embedding scores character 0, and the readout of the last character scores
+/// nothing.
+///
+/// The loss of a character is the loss of the validation (`lm_output`). It is
+/// the cross-entropy of the id, plus the cross-entropy of the case flag when
+/// the character is a letter. The function divides that loss by `ln 2`.
+pub fn position_bits(logits: Tensor<3>, text_tokens: &[u8]) -> Vec<f64> {
+    let n = text_tokens.len();
+    let [1, out_len, width] = logits.dims() else {
+        panic!("the logits of one text are [1, lead + n, VOCAB_SIZE + 1]: {:?}", logits.dims())
+    };
+    assert_eq!(width, VOCAB_SIZE + 1, "the logits are the vocab logits and the case logit");
+    assert!(out_len > n, "no start embedding: no readout scores character 0");
+    let lead = out_len - n;
+    let device = logits.device();
+    let log_p_1nv = cased_log_probs(logits.narrow(1, lead - 1, n));
+    // Per character: the column of its id, the column of its case, and whether
+    // the case counts (a letter).
+    let (mut id_cols, mut case_cols, mut letters) = (Vec::new(), Vec::new(), Vec::new());
+    for &t in text_tokens {
+        let [id, flag] = pair(t);
+        id_cols.push(id);
+        case_cols.push(VOCAB_SIZE as i32 + flag);
+        letters.push(f32::from(u8::from(id as usize >= FIRST_LETTER)));
+    }
+    let column = |cols: Vec<i32>| Tensor::<1, Int>::from_ints(cols.as_slice(), &device).reshape([1, n, 1]);
+    let id_1n = log_p_1nv.clone().gather(2, column(id_cols)).reshape([1, n]);
+    let case_1n = log_p_1nv.gather(2, column(case_cols)).reshape([1, n]);
+    let letter_1n = Tensor::<1>::from_floats(letters.as_slice(), &device).reshape([1, n]);
+    let nats: Vec<f64> = (id_1n + case_1n * letter_1n).neg().into_data().try_into_vec_as().unwrap();
+    nats.into_iter().map(|nats| nats / std::f64::consts::LN_2).collect()
 }
 
 impl ProbeRouting {
     /// Run one `forward_opened` over the start embeddings and `text`. Stage
-    /// `s + 1` routes the positions that stage `s` keeps.
-    fn route(model: &MambaHybridHNetVocabNet, settings: &Settings, device: &Device, text: &str) -> Self {
+    /// `s + 1` routes the positions that stage `s` keeps. The logits of that
+    /// `forward` give the bits of each character ([`position_bits`]).
+    pub fn route(model: &MambaHybridHNetVocabNet, settings: &Settings, device: &Device, text: &str) -> Self {
         let text_tokens = VOCAB.encode_cased(text);
         let chars: Vec<String> = text_tokens.iter().map(|&t| VOCAB.decode(&[t])).collect();
-        let (_, _, routing) = model.forward_opened(tokens(&text_tokens, device), settings.fresh_options(), None);
+        let (logits, _, routing) = model.forward_opened(tokens(&text_tokens, device), settings.fresh_options(), None);
+        let bits = position_bits(logits, &text_tokens);
         let n_start = model.n_start();
         let total = n_start + chars.len();
         let mut kept = vec![vec![false; total]; routing.len()];
@@ -570,7 +620,14 @@ impl ProbeRouting {
             modes: model.hnet.stages.iter().map(|stage| stage.routing_mode).collect(),
             kept: kept.into_iter().map(|k| k[n_start..].to_vec()).collect(),
             prob: prob.into_iter().map(|p| p[n_start..].to_vec()).collect(),
+            bits,
         }
+    }
+
+    /// The mean bits per character of the positions in `range`.
+    pub fn mean_bits(&self, range: Range<usize>) -> f64 {
+        let n = range.len() as f64;
+        self.bits[range].iter().sum::<f64>() / n
     }
 
     /// The text of the positions, and the position of each byte offset of that
@@ -669,17 +726,39 @@ fn print_probe_text(label: &str, r: &ProbeRouting) {
     println!("{}", r.render(0..len));
 }
 
-/// Print one line for each mention of `name`. The line shows the marked name
-/// and the character after it, and the boundaries of each stage inside the
-/// name (`sN_splits`). It also shows the probabilities of stage 0 and stage 1
-/// on each character. Then print the `sN_splits` of each stage over all the
-/// mentions.
+/// `[a, b, …]`: the values of `bits`, with 3 decimals.
+fn bits_list(bits: &[f64]) -> String {
+    let values: Vec<String> = bits.iter().map(|b| format!("{b:.3}")).collect();
+    format!("[{}]", values.join(", "))
+}
+
+/// Print the lines of [`name_mention_lines`].
 fn print_name_mentions(r: &ProbeRouting, name: &str) {
+    for line in name_mention_lines(r, name) {
+        println!("{line}");
+    }
+}
+
+/// The probe lines of the mentions of `name`. A line for each mention shows
+/// these items:
+///
+/// 1. The marked name and the character after it.
+/// 2. The boundaries of each stage inside the name (`sN_splits`).
+/// 3. The mean bits per character of the name (`bits`). The name does not
+///    include the character after it.
+/// 4. The probabilities of stage 0 and stage 1 on each character. This list
+///    is the last item of the line.
+///
+/// The last line gives the `sN_splits` of each stage and the `bits` over all
+/// the mentions.
+pub fn name_mention_lines(r: &ProbeRouting, name: &str) -> Vec<String> {
     let n_stages = r.kept.len();
     let mut per_mention: Vec<Vec<usize>> = vec![Vec::new(); n_stages];
-    println!("  name={name}:");
+    let mut bits_per_mention = Vec::new();
+    let mut lines = vec![format!("  name={name}:")];
     for (k, Range { start, end }) in r.name_spans(name).into_iter().enumerate() {
         let splits: Vec<usize> = (0..n_stages).map(|s| r.splits_in(s, start..end)).collect();
+        let bits = r.mean_bits(start..end);
         let show_end = (end + 1).min(r.chars.len());
         let probs: Vec<String> = (start..show_end)
             .map(|c| {
@@ -693,33 +772,63 @@ fn print_name_mentions(r: &ProbeRouting, name: &str) {
             .collect();
         let split_str: Vec<String> = splits.iter().enumerate().map(|(s, n)| format!("s{s}_splits={n}")).collect();
         let seg = r.render(start..show_end);
-        println!("    occ#{} [@{start:3}]: \"{seg}\"  ({})  [{}]", k + 1, split_str.join(" "), probs.join(" "));
+        lines.push(format!(
+            "    occ#{} [@{start:3}]: \"{seg}\"  ({} bits={bits:.3})  [{}]",
+            k + 1,
+            split_str.join(" "),
+            probs.join(" "),
+        ));
         for (s, n) in splits.into_iter().enumerate() {
             per_mention[s].push(n);
         }
+        bits_per_mention.push(bits);
     }
     let summary: Vec<String> = per_mention.iter().enumerate().map(|(s, v)| format!("s{s}_splits={v:?}")).collect();
-    println!("    per occurrence: {}", summary.join(" "));
+    lines.push(format!("    per occurrence: {} bits={}", summary.join(" "), bits_list(&bits_per_mention)));
+    lines
 }
 
-/// Print one line for each unit of a phrase probe. The line shows the chunks
-/// of each stage that end (or start) in the unit (`sN_chunks`), and the marked
-/// unit (`⏎` for `\n`). Then print the `sN_chunks` of each stage over all the
-/// units.
+/// Print the lines of [`phrase_unit_lines`].
 fn print_phrase_units(r: &ProbeRouting, units: &[Range<usize>]) {
+    for line in phrase_unit_lines(r, units) {
+        println!("{line}");
+    }
+}
+
+/// The probe lines of the units of a phrase probe. A line for each unit shows
+/// these items:
+///
+/// 1. The chunks of each stage that end (or start) in the unit (`sN_chunks`).
+/// 2. The mean bits per character of the unit (`bits`).
+/// 3. The marked unit (`⏎` for `\n`).
+///
+/// The last line gives the `sN_chunks` of each stage and the `bits` over all
+/// the units.
+pub fn phrase_unit_lines(r: &ProbeRouting, units: &[Range<usize>]) -> Vec<String> {
     let n_stages = r.kept.len();
     let mut per_unit: Vec<Vec<usize>> = vec![Vec::new(); n_stages];
+    let mut bits_per_unit = Vec::new();
+    let mut lines = Vec::new();
     for (k, range) in units.iter().enumerate() {
         let counts: Vec<usize> = (0..n_stages).map(|s| r.kept_in(s, range.clone())).collect();
         let count_str: Vec<String> = counts.iter().enumerate().map(|(s, c)| format!("s{s}_chunks={c:2}")).collect();
+        let bits = r.mean_bits(range.clone());
         let seg = r.render(range.clone()).replace('\n', "⏎");
-        println!("  unit#{} [@{:3}] {:2} ch  {}  \"{seg}\"", k + 1, range.start, range.len(), count_str.join(" "));
+        lines.push(format!(
+            "  unit#{} [@{:3}] {:2} ch  {} bits={bits:.3}  \"{seg}\"",
+            k + 1,
+            range.start,
+            range.len(),
+            count_str.join(" "),
+        ));
         for (s, c) in counts.into_iter().enumerate() {
             per_unit[s].push(c);
         }
+        bits_per_unit.push(bits);
     }
     let summary: Vec<String> = per_unit.iter().enumerate().map(|(s, v)| format!("s{s}_chunks={v:?}")).collect();
-    println!("    per unit: {}", summary.join(" "));
+    lines.push(format!("    per unit: {} bits={}", summary.join(" "), bits_list(&bits_per_unit)));
+    lines
 }
 
 /// Load the trained H-Net and print the chunks of each stage on the probe
@@ -732,6 +841,9 @@ fn print_phrase_units(r: &ProbeRouting, units: &[Range<usize>]) {
 /// 3. `valid_stories` validation stories that repeat a character name (see
 ///    [`valid_probe_picks`]): the boundaries inside each mention of the name.
 ///    0 skips this part.
+///
+/// Each mention and each repetition also shows its mean bits per character
+/// ([`position_bits`]).
 pub fn chunk_probe(
     model_config: HNetStoriesConfig,
     device: Device,

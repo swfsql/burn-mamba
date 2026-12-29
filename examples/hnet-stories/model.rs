@@ -9,7 +9,10 @@
 //! - **2 stages** (the default, 984,479 parameters): 3 characters per stage-0
 //!   chunk and 2 stage-0 chunks per stage-1 chunk (6× in total). The router
 //!   of each stage reads one position (`MlpPredictor`) and ends a chunk after
-//!   it (`End` mode). Stage 1 cuts after the space of a word (`word␣│`).
+//!   it (`End` mode). Stage 1 cuts after the space of a word (`word␣│`), but
+//!   it keeps a new word whole from its first mention. The Cartesia H-Net
+//!   splits a new word at its first mention, so this config does not chunk
+//!   as that H-Net does (see the README).
 //! - **1 stage** (`--stages 1`, 998,776 parameters): 1.25 characters per
 //!   chunk, a `DeltaMlp` router, and a deeper main stack.
 //!
@@ -308,7 +311,8 @@ fn vocab_shape(flags: &ModelFlags, hnet: HNetShape) -> HNetVocabShape {
 /// Notes on the 2-stage config:
 /// - The second real layer of the stage-1 encoder makes the stage-1 cuts
 ///   fall after the space of a word (`word␣│`). The stage-1 router reads only
-///   that encoder.
+///   that encoder. The cuts follow the spaces: a new word stays one chunk
+///   from its first mention.
 /// - `expand = 1` in the main stack frees the parameters of the extra stage
 ///   layers. In the search, a stage layer gained more than the main width
 ///   that paid for it.

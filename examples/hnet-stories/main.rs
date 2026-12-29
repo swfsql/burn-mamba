@@ -11,7 +11,8 @@
 //! The default is a 2-stage H-Net of 984,479 parameters ([`model`]), and
 //! [`training_recipe`] trains it in [`TRAINING_STEPS`] steps. A parameter
 //! search below 1,000,000 parameters chose both. Its second stage cuts after
-//! the space of a word (`word␣│`).
+//! the space of a word (`word␣│`), but it keeps a new word whole from its
+//! first mention, unlike the Cartesia H-Net.
 //!
 //! [TinyStories-GPT4-clean]: https://huggingface.co/datasets/karpathy/tinystories-gpt4-clean
 //!

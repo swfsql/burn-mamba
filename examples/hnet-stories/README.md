@@ -4,7 +4,9 @@ A character-level [H-Net](https://arxiv.org/abs/2507.07955) on the cased
 TinyStories corpus of the [`tiny-stories`](../tiny-stories/README.md)
 example. The default is a 2-stage H-Net of 984,479 parameters. A parameter
 search below 1,000,000 parameters chose it and its training recipe. Its second
-stage learns word-level chunks that end after the space (`word␣│`).
+stage ends its chunks after the space of a word (`word␣│`). But it does not
+chunk as the Cartesia H-Net does. It keeps a new word whole from its first
+mention (see [What the chunks learn](#what-the-chunks-learn)).
 
 An H-Net does not read a fixed tokenization. Each **stage** runs a stack at
 the resolution of its input, and a router marks each chunk end (or chunk
@@ -119,7 +121,8 @@ The VRAM peak is the peak of the `--profile` lines with
 of CUDA context.
 
 The 2-stage H-Net pays ~0.035 bits per character for its chunks against the
-1-stage H-Net. In return, its stage 1 learns word-level tokens.
+1-stage H-Net. In return, its stage 1 cuts at word ends, but by a whitespace
+rule, not by the context-based chunking of the Cartesia H-Net (next section).
 
 ### What the chunks learn
 
@@ -131,11 +134,21 @@ chunk end of both stages. A sample of the default at 9600 steps
 O|n|ce |upon |a |time, |th|ere ‖was ‖a |little |girl ‖named| ‖L|ily.| ‖She ‖had ‖a |big| |red |ball ‖th|at ‖she ‖loved ‖to |play ‖with|.|
 ```
 
-- **Word-level stage 1, with the space at the end.** Of the stage-1 chunk
-  ends in the `--chunk-probe` texts, 97.1% follow the space after a word
+- **Stage 1 cuts after the space of a word.** Of the stage-1 chunk ends in
+  the `--chunk-probe` texts, 97.1% follow the space after a word
   (`word␣‖`). 0.2% fall after the first letter of a word (the lookahead cut
   `␣w‖ord`), and 0.7% fall inside a word. These shares hold from 3230 to
   9600 steps.
+- **The cuts follow the spaces, not the context. This is a failure.** At its
+  first mention, the Cartesia H-Net splits a new word into several chunks,
+  as a tokenizer splits an unknown string (`borv‖ex|ila`). Over the next
+  mentions, it merges the word into fewer chunks.
+
+  The default keeps a new word whole from its first mention: `borvexila` has
+  no cut inside it at any of its 5 mentions. Its router probabilities inside
+  a name do not change over the mentions. On text with no spaces, stage 1
+  makes no cut. So stage 1 learned which spaces to keep, and the in-context
+  behavior below has nothing to start from.
 - **Stage 0** ends 60% of its chunks after a space. It splits a capital or a
   common first letter from the rest of a word (`L|ily`, `th|e`, `T|h|e`).
 - **Early collapse and recovery.** At the first training steps, both stages
@@ -169,7 +182,9 @@ prompt (`-- --prompt <TEXT>`, repeatable).
   probabilities. It reads built-in texts that repeat a new name, a new
   entity of 3 words or more (`New Borvexila Bay`) or a phrase.
   It also reads validation stories that repeat a character name
-  (`-- --chunk-probe-valid N`, default 5).
+  (`-- --chunk-probe-valid N`, default 5). The `bits` of each mention and
+  each repetition is its mean validation loss per character. A lower value at
+  a later mention shows that the model copies the earlier mention.
 
 ## Changing the model
 
